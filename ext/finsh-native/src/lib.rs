@@ -19,11 +19,12 @@ use std::thread;
 
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_core::{
-    ClientIdentity, ItemId, LibraryQuery, LibrarySort, PlaybackReport, PlaybackRequest, SortOrder,
+    ClientIdentity, ItemId, LibraryQuery, LibrarySort, MediaKind, PlaybackReport, PlaybackRequest,
+    SortOrder, SubtitleSelection,
 };
 use finsh_core::{DeviceProfile, ServerProfile};
 #[cfg(not(target_arch = "wasm32"))]
-use finsh_engine::NativeEngine;
+use finsh_engine::{NativeEngine, urls};
 use nsh_core::prelude::*;
 use serde::Serialize;
 
@@ -161,7 +162,7 @@ impl FinshMeta {
 
 #[derive(Debug, Default)]
 struct SessionMeta {
-    server_url: Option<String>,
+    server: Option<ServerProfile>,
     username: Option<String>,
 }
 
@@ -196,14 +197,27 @@ fn clone_meta(this: &Instance<FinshSession>) -> Arc<Mutex<SessionMeta>> {
 )]
 #[class]
 impl FinshSession {
-    /// Creates an unauthenticated [`FinshSession`] backed by the native engine.
+    /// Creates a [`FinshSession`] backed by the native engine, restoring any saved session.
     pub fn new() -> Self {
         #[cfg(not(target_arch = "wasm32"))]
-        let engine = NativeEngine::open_native(default_identity(), &default_data_dir())
-            .ok()
-            .map(|eng| Arc::new(Mutex::new(eng)));
+        let (engine, initial_meta) =
+            match NativeEngine::open_native(default_identity(), &default_data_dir()) {
+                Ok(eng) => {
+                    let meta = match eng.session() {
+                        Some(summary) => SessionMeta {
+                            server: Some(summary.server.clone()),
+                            username: Some(summary.username.clone()),
+                        },
+                        None => SessionMeta::default(),
+                    };
+                    (Some(Arc::new(Mutex::new(eng))), meta)
+                }
+                Err(_) => (None, SessionMeta::default()),
+            };
+        #[cfg(target_arch = "wasm32")]
+        let initial_meta = SessionMeta::default();
         Self {
-            meta: Arc::new(Mutex::new(SessionMeta::default())),
+            meta: Arc::new(Mutex::new(initial_meta)),
             #[cfg(not(target_arch = "wasm32"))]
             engine,
         }
@@ -214,7 +228,7 @@ impl FinshSession {
         match ServerProfile::new("active", "Server", raw) {
             Ok(profile) => {
                 if let Ok(mut meta) = self.meta.lock() {
-                    meta.server_url = Some(profile.base_url);
+                    meta.server = Some(profile);
                     true
                 } else {
                     false
@@ -230,7 +244,7 @@ impl FinshSession {
         self.meta
             .lock()
             .ok()
-            .and_then(|meta| meta.server_url.clone())
+            .and_then(|meta| meta.server.as_ref().map(|s| s.base_url.clone()))
             .unwrap_or_default()
     }
 
@@ -303,7 +317,7 @@ impl FinshSession {
                 match guard.sign_in(profile, &username, &password) {
                     Ok(summary) => {
                         if let Ok(mut m) = meta.lock() {
-                            m.server_url = Some(summary.server.base_url.clone());
+                            m.server = Some(summary.server.clone());
                             m.username = Some(summary.username.clone());
                         }
                         encode_ok(summary)
@@ -405,7 +419,7 @@ impl FinshSession {
                 match guard.complete_quick_connect(profile, &secret) {
                     Ok(summary) => {
                         if let Ok(mut m) = meta.lock() {
-                            m.server_url = Some(summary.server.base_url.clone());
+                            m.server = Some(summary.server.clone());
                             m.username = Some(summary.username.clone());
                         }
                         encode_ok(summary)
@@ -499,17 +513,11 @@ impl FinshSession {
                 let query = LibraryQuery {
                     parent_id: (!parent_id.is_empty()).then_some(ItemId(parent_id)),
                     search_term: (!search_term.is_empty()).then_some(search_term),
-                    sort_by: match sort_by.as_str() {
-                        "date_created" => LibrarySort::DateCreated,
-                        "premiere_date" => LibrarySort::PremiereDate,
-                        "community_rating" => LibrarySort::CommunityRating,
-                        _ => LibrarySort::Name,
-                    },
-                    sort_order: if sort_order == "desc" {
-                        SortOrder::Descending
-                    } else {
-                        SortOrder::Ascending
-                    },
+                    include_item_types: vec![MediaKind::Movie, MediaKind::Series, MediaKind::Album],
+                    genres: Vec::new(),
+                    is_played: None,
+                    sort_by: parse_sort_by(&sort_by),
+                    sort_order: parse_sort_order(&sort_order),
                     start_index,
                     limit,
                 };
@@ -529,6 +537,84 @@ impl FinshSession {
                 this,
                 parent_id,
                 search_term,
+                sort_by,
+                sort_order,
+                start_index,
+                limit,
+            );
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Queries paginated library items with explicit item-type, genre, and watched filters.
+    /// `include_types`: comma-separated (`"movie,series,album"`); empty defaults to browsable items.
+    /// `genres`: comma-separated genre names; `watched_filter`: `""`, `"watched"`, or `"unwatched"`.
+    #[expect(clippy::too_many_arguments, reason = "JS FFI bridge signature")]
+    pub async fn query_items_filtered_json(
+        this: Instance<Self>,
+        parent_id: String,
+        search_term: String,
+        include_types: String,
+        genres: String,
+        watched_filter: String,
+        sort_by: String,
+        sort_order: String,
+        start_index: u32,
+        limit: u32,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let parsed_types = parse_media_kinds(&include_types);
+                let include_item_types = if parsed_types.is_empty() {
+                    vec![MediaKind::Movie, MediaKind::Series, MediaKind::Album]
+                } else {
+                    parsed_types
+                };
+                let parsed_genres: Vec<String> = genres
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                let is_played = match watched_filter.as_str() {
+                    "watched" => Some(true),
+                    "unwatched" => Some(false),
+                    _ => None,
+                };
+                let query = LibraryQuery {
+                    parent_id: (!parent_id.is_empty()).then_some(ItemId(parent_id)),
+                    search_term: (!search_term.is_empty()).then_some(search_term),
+                    include_item_types,
+                    genres: parsed_genres,
+                    is_played,
+                    sort_by: parse_sort_by(&sort_by),
+                    sort_order: parse_sort_order(&sort_order),
+                    start_index,
+                    limit,
+                };
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.query_items(&query) {
+                    Ok(page) => encode_ok(page),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (
+                this,
+                parent_id,
+                search_term,
+                include_types,
+                genres,
+                watched_filter,
                 sort_by,
                 sort_order,
                 start_index,
@@ -619,7 +705,8 @@ impl FinshSession {
     }
 
     /// Negotiates a playable stream (`PlaybackPlan`) via Jellyfin `PlaybackInfo`.
-    /// Pass negative `audio_index` / `subtitle_index` for server defaults.
+    /// `audio_index`: `< 0` uses server default.
+    /// `subtitle_index`: `-1` uses server default, `<= -2` explicitly disables subtitles (`Off`), `>= 0` selects track index.
     pub async fn resolve_playback_json(
         this: Instance<Self>,
         item_id: String,
@@ -647,12 +734,18 @@ impl FinshSession {
                 } else {
                     0
                 };
+                let subtitle_selection = match subtitle_index {
+                    ..=-2 => SubtitleSelection::Off,
+                    -1 => SubtitleSelection::Default,
+                    idx => u32::try_from(idx)
+                        .map_or(SubtitleSelection::Default, SubtitleSelection::Track),
+                };
                 let request = PlaybackRequest {
                     item_id: ItemId(item_id),
                     device_profile: DeviceProfile::for_platform(&platform),
                     start_position_ms: start_ms,
                     audio_stream_index: u32::try_from(audio_index).ok(),
-                    subtitle_stream_index: u32::try_from(subtitle_index).ok(),
+                    subtitle_selection,
                 };
                 let Ok(guard) = engine.lock() else {
                     return encode_err("engine lock poisoned");
@@ -717,21 +810,19 @@ impl FinshSession {
         }
     }
 
-    /// Returns a primary poster image URL for `item_id` on the active server.
+    /// Returns a primary poster image URL for `item_id` on the active server (never blocks on HTTP).
     pub fn primary_image_url(&self, item_id: String, tag: String, max_width: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = &self.engine else {
+            let Ok(meta) = self.meta.lock() else {
                 return String::new();
             };
-            let Ok(guard) = engine.lock() else {
+            let Some(server) = &meta.server else {
                 return String::new();
             };
             let tag_opt = (!tag.is_empty()).then_some(tag.as_str());
             let width_opt = (max_width > 0).then_some(max_width);
-            guard
-                .primary_image_url(&ItemId(item_id), tag_opt, width_opt)
-                .unwrap_or_default()
+            urls::primary_image_url(server, &ItemId(item_id), tag_opt, width_opt)
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -740,21 +831,19 @@ impl FinshSession {
         }
     }
 
-    /// Returns a backdrop image URL for `item_id` on the active server.
+    /// Returns a backdrop image URL for `item_id` on the active server (never blocks on HTTP).
     pub fn backdrop_image_url(&self, item_id: String, tag: String, max_width: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = &self.engine else {
+            let Ok(meta) = self.meta.lock() else {
                 return String::new();
             };
-            let Ok(guard) = engine.lock() else {
+            let Some(server) = &meta.server else {
                 return String::new();
             };
             let tag_opt = (!tag.is_empty()).then_some(tag.as_str());
             let width_opt = (max_width > 0).then_some(max_width);
-            guard
-                .backdrop_image_url(&ItemId(item_id), tag_opt, width_opt)
-                .unwrap_or_default()
+            urls::backdrop_image_url(server, &ItemId(item_id), tag_opt, width_opt)
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -763,7 +852,7 @@ impl FinshSession {
         }
     }
 
-    /// Returns an external subtitle URL for the active server.
+    /// Returns an external subtitle URL for the active server (never blocks on HTTP).
     pub fn subtitle_url(
         &self,
         item_id: String,
@@ -773,15 +862,19 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = &self.engine else {
+            let Ok(meta) = self.meta.lock() else {
                 return String::new();
             };
-            let Ok(guard) = engine.lock() else {
+            let Some(server) = &meta.server else {
                 return String::new();
             };
-            guard
-                .subtitle_url(&ItemId(item_id), &media_source_id, stream_index, &format)
-                .unwrap_or_default()
+            urls::subtitle_url(
+                server,
+                &ItemId(item_id),
+                &media_source_id,
+                stream_index,
+                &format,
+            )
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -790,19 +883,17 @@ impl FinshSession {
         }
     }
 
-    /// Returns a trickplay sprite tile URL for timeline scrubbing previews.
+    /// Returns a trickplay sprite tile URL for timeline scrubbing previews (never blocks on HTTP).
     pub fn trickplay_tile_url(&self, item_id: String, width: u32, tile_index: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = &self.engine else {
+            let Ok(meta) = self.meta.lock() else {
                 return String::new();
             };
-            let Ok(guard) = engine.lock() else {
+            let Some(server) = &meta.server else {
                 return String::new();
             };
-            guard
-                .trickplay_tile_url(&ItemId(item_id), width, tile_index)
-                .unwrap_or_default()
+            urls::trickplay_tile_url(server, &ItemId(item_id), width, tile_index)
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -810,4 +901,38 @@ impl FinshSession {
             String::new()
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_sort_by(raw: &str) -> LibrarySort {
+    match raw {
+        "date_created" => LibrarySort::DateCreated,
+        "premiere_date" => LibrarySort::PremiereDate,
+        "community_rating" => LibrarySort::CommunityRating,
+        _ => LibrarySort::Name,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_sort_order(raw: &str) -> SortOrder {
+    if raw == "desc" {
+        SortOrder::Descending
+    } else {
+        SortOrder::Ascending
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_media_kinds(raw: &str) -> Vec<MediaKind> {
+    raw.split(',')
+        .filter_map(|token| match token.trim().to_ascii_lowercase().as_str() {
+            "movie" => Some(MediaKind::Movie),
+            "series" => Some(MediaKind::Series),
+            "season" => Some(MediaKind::Season),
+            "episode" => Some(MediaKind::Episode),
+            "album" | "musicalbum" => Some(MediaKind::Album),
+            "audio" => Some(MediaKind::Audio),
+            _ => None,
+        })
+        .collect()
 }

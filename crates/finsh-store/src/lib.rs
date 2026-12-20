@@ -5,7 +5,7 @@ mod sqlite;
 
 use std::collections::BTreeMap;
 
-use finsh_core::{LibraryView, MediaItem, ServerId, ServerProfile};
+use finsh_core::{LibraryView, MediaItem, ServerId, ServerProfile, SessionSummary};
 use thiserror::Error;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,6 +70,20 @@ pub trait CacheStore {
     ///
     /// Returns [`StoreError`] if reading fails.
     fn load_resume_items(&self, server_id: &ServerId) -> Result<Vec<MediaItem>, StoreError>;
+
+    /// Persists or clears the active signed-in session summary for restart recovery.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if persistence fails.
+    fn save_active_session(&mut self, session: Option<&SessionSummary>) -> Result<(), StoreError>;
+
+    /// Loads the last active signed-in session summary, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if reading fails.
+    fn load_active_session(&self) -> Result<Option<SessionSummary>, StoreError>;
 }
 
 /// Deterministic in-memory [`CacheStore`] used in unit tests and web fallback.
@@ -78,6 +92,7 @@ pub struct MemoryStore {
     servers: BTreeMap<String, ServerProfile>,
     views: BTreeMap<String, Vec<LibraryView>>,
     resume_items: BTreeMap<String, Vec<MediaItem>>,
+    active_session: Option<SessionSummary>,
 }
 
 impl MemoryStore {
@@ -125,5 +140,14 @@ impl CacheStore for MemoryStore {
             .get(&server_id.0)
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn save_active_session(&mut self, session: Option<&SessionSummary>) -> Result<(), StoreError> {
+        self.active_session = session.cloned();
+        Ok(())
+    }
+
+    fn load_active_session(&self) -> Result<Option<SessionSummary>, StoreError> {
+        Ok(self.active_session.clone())
     }
 }

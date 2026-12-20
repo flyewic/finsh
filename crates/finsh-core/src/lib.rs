@@ -223,6 +223,10 @@ pub struct MediaItem {
     pub season_number: Option<u32>,
     /// Episode index number for Episodes.
     pub episode_number: Option<u32>,
+    /// Parent series ID for Seasons and Episodes.
+    pub series_id: Option<ItemId>,
+    /// Short synopsis / overview text (populated on episodes and details).
+    pub overview: Option<String>,
     /// Primary poster/thumb image tag for cache-busted URLs.
     pub primary_image_tag: Option<String>,
     /// Backdrop image tag for hero banners.
@@ -269,6 +273,8 @@ pub struct ItemDetail {
     pub audio_tracks: Vec<TrackInfo>,
     /// Available subtitle tracks.
     pub subtitle_tracks: Vec<TrackInfo>,
+    /// Chapter markers, if available.
+    pub chapters: Vec<ChapterInfo>,
 }
 
 /// Sort field for library queries.
@@ -302,6 +308,12 @@ pub struct LibraryQuery {
     pub parent_id: Option<ItemId>,
     /// Optional search term.
     pub search_term: Option<String>,
+    /// Item types to include (empty = server default).
+    pub include_item_types: Vec<MediaKind>,
+    /// Optional genre filters.
+    pub genres: Vec<String>,
+    /// Optional watched-state filter (`Some(true)` = watched, `Some(false)` = unwatched).
+    pub is_played: Option<bool>,
     /// Sort field.
     pub sort_by: LibrarySort,
     /// Sort direction.
@@ -317,6 +329,9 @@ impl Default for LibraryQuery {
         Self {
             parent_id: None,
             search_term: None,
+            include_item_types: vec![MediaKind::Movie, MediaKind::Series, MediaKind::Album],
+            genres: Vec::new(),
+            is_played: None,
             sort_by: LibrarySort::Name,
             sort_order: SortOrder::Ascending,
             start_index: 0,
@@ -527,6 +542,19 @@ pub struct ChapterInfo {
     pub start_ms: u64,
 }
 
+/// Subtitle track selection mode for `PlaybackInfo` negotiation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleSelection {
+    /// Let Jellyfin choose the user's default subtitle track.
+    #[default]
+    Default,
+    /// Explicitly disable subtitles (`SubtitleStreamIndex = -1`).
+    Off,
+    /// Select a specific subtitle stream index.
+    Track(u32),
+}
+
 /// Request parameters for `POST /Items/{itemId}/PlaybackInfo`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybackRequest {
@@ -538,8 +566,8 @@ pub struct PlaybackRequest {
     pub start_position_ms: u64,
     /// Optional explicit audio track index.
     pub audio_stream_index: Option<u32>,
-    /// Optional explicit subtitle track index.
-    pub subtitle_stream_index: Option<u32>,
+    /// Subtitle selection mode (default, explicitly off, or specific track).
+    pub subtitle_selection: SubtitleSelection,
 }
 
 /// Negotiated playback plan returned by Jellyfin `PlaybackInfo`.

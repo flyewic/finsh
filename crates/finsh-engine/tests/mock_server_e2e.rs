@@ -5,8 +5,8 @@
 mod tests {
     use finsh_api::HttpJellyfinClient;
     use finsh_core::{
-        ClientIdentity, DeviceProfile, ItemId, LibraryQuery, LibrarySort, PlayMethod,
-        PlaybackReport, PlaybackRequest, ServerProfile, SortOrder,
+        ClientIdentity, DeviceProfile, ItemId, LibraryQuery, LibrarySort, MediaKind, PlayMethod,
+        PlaybackReport, PlaybackRequest, ServerProfile, SortOrder, SubtitleSelection,
     };
     use finsh_engine::Engine;
     use finsh_mock::{MockConfig, MockJellyfinServer};
@@ -85,6 +85,7 @@ mod tests {
         assert!(detail.people.iter().any(|p| p.name == "Ryan Gosling"));
         assert_ne!(detail.audio_tracks.len(), 0);
         assert_ne!(detail.subtitle_tracks.len(), 0);
+        assert_ne!(detail.chapters.len(), 0);
 
         let seasons = engine
             .get_seasons(&ItemId("ser-severance".to_owned()))
@@ -96,11 +97,19 @@ mod tests {
         assert_eq!(episodes.len(), 3);
         assert_eq!(episodes[0].season_number, Some(1));
         assert_eq!(episodes[0].episode_number, Some(1));
+        assert_eq!(
+            episodes[0].series_id.as_ref().map(|s| s.0.as_str()),
+            Some("ser-severance")
+        );
+        assert!(episodes[0].overview.is_some());
 
         let search_page = engine
             .query_items(&LibraryQuery {
                 parent_id: None,
                 search_term: Some("frieren".to_owned()),
+                include_item_types: vec![MediaKind::Series],
+                genres: vec!["Anime".to_owned()],
+                is_played: Some(false),
                 sort_by: LibrarySort::CommunityRating,
                 sort_order: SortOrder::Descending,
                 start_index: 0,
@@ -132,11 +141,19 @@ mod tests {
                 device_profile: DeviceProfile::for_platform("web"),
                 start_position_ms: 0,
                 audio_stream_index: None,
-                subtitle_stream_index: None,
+                subtitle_selection: SubtitleSelection::Off,
             })
             .expect("web playback plan");
         assert_ne!(web_plan.play_method, PlayMethod::DirectPlay);
         assert!(web_plan.stream_url.contains("master.m3u8"));
+        assert_ne!(web_plan.chapters.len(), 0);
+
+        // Verify HLS playlist is actually served by finsh-mock
+        let mut hls_resp = ureq::get(&web_plan.stream_url)
+            .call()
+            .expect("fetch hls master");
+        let hls_body = hls_resp.body_mut().read_to_string().expect("hls text");
+        assert!(hls_body.starts_with("#EXTM3U"));
 
         let mpv_plan = engine
             .resolve_playback(&PlaybackRequest {
@@ -144,10 +161,17 @@ mod tests {
                 device_profile: DeviceProfile::for_platform("mpv"),
                 start_position_ms: 0,
                 audio_stream_index: None,
-                subtitle_stream_index: None,
+                subtitle_selection: SubtitleSelection::Default,
             })
             .expect("mpv playback plan");
         assert_eq!(mpv_plan.play_method, PlayMethod::DirectPlay);
+
+        // Verify DirectPlay MP4 supports HTTP Range 206 Partial Content
+        let range_resp = ureq::get(&mpv_plan.stream_url)
+            .header("Range", "bytes=0-63")
+            .call()
+            .expect("fetch range mp4");
+        assert_eq!(range_resp.status().as_u16(), 206);
 
         engine
             .report_playback_progress(&PlaybackReport {
@@ -169,5 +193,43 @@ mod tests {
                 .iter()
                 .any(|i| i.id.0 == "mov-dune-part-two" && i.resume_ms == 1_800_000)
         );
+    }
+
+    #[test]
+    fn e2e_native_engine_restores_session_across_restart() {
+        let mock = MockJellyfinServer::spawn(MockConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            latency_ms: 0,
+            quick_connect_auto_approve_polls: 0,
+        })
+        .expect("spawn mock");
+        let dir = std::env::temp_dir().join(format!("finsh-e2e-restore-{}", std::process::id()));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).expect("clean prior dir");
+        }
+        let identity = ClientIdentity {
+            client: "Finsh".to_owned(),
+            device: "Test".to_owned(),
+            device_id: "test-restore".to_owned(),
+            version: "0.1.0".to_owned(),
+        };
+        let server = ServerProfile::new("mock", "Mock", mock.base_url()).expect("valid url");
+
+        {
+            let mut engine = finsh_engine::NativeEngine::open_native(identity.clone(), &dir)
+                .expect("open native");
+            assert!(engine.session().is_none());
+            engine.sign_in(server, "alice", "pass").expect("sign in");
+        }
+        {
+            let mut restored =
+                finsh_engine::NativeEngine::open_native(identity, &dir).expect("reopen native");
+            let session = restored.session().expect("session restored on launch");
+            assert_eq!(session.username, "alice");
+            let hub = restored.load_home_hub(6).expect("hub works after restore");
+            assert_eq!(hub.libraries.len(), 4);
+        }
+
+        std::fs::remove_dir_all(&dir).expect("clean test dir");
     }
 }

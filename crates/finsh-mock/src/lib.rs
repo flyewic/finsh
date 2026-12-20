@@ -21,6 +21,9 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use crate::artwork::{ArtworkKind, render_png};
 use crate::catalog::{MockCatalog, MockItem, MockQuickConnect};
 
+const SAMPLE_MP4: &[u8] = include_bytes!("../assets/sample.mp4");
+const SAMPLE_TS: &[u8] = include_bytes!("../assets/sample.mpegts");
+
 /// Errors returned by [`MockJellyfinServer`].
 #[derive(Debug, Error)]
 pub enum MockServerError {
@@ -149,7 +152,13 @@ fn serve_loop(
 #[expect(clippy::too_many_lines, reason = "central HTTP route dispatch table")]
 fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &MockConfig) {
     let method = req.method().clone();
+    let is_head = method == Method::Head;
     let full_url = req.url().to_owned();
+    let range_header = req
+        .headers()
+        .iter()
+        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case("Range"))
+        .map(|h| h.value.as_str().to_owned());
     let (path, query_str) = full_url.split_once('?').unwrap_or((full_url.as_str(), ""));
     let query = parse_query(query_str);
 
@@ -376,6 +385,36 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
             let seed = format!("trickplay-{item_id}-{tile}");
             respond_png(req, &render_png(&seed, ArtworkKind::Backdrop));
         }
+        (Method::Get | Method::Head, ["Videos", _item_id, file]) if file.starts_with("stream.") => {
+            respond_range_bytes(
+                req,
+                "video/mp4",
+                SAMPLE_MP4,
+                range_header.as_deref(),
+                is_head,
+            );
+        }
+        (Method::Get, ["Videos", item_id, "master.m3u8"]) => {
+            let playlist = format!(
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=320x180\n/Videos/{item_id}/main.m3u8\n"
+            );
+            respond_text(req, 200, "application/vnd.apple.mpegurl", &playlist);
+        }
+        (Method::Get, ["Videos", item_id, "main.m3u8"]) => {
+            let playlist = format!(
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.0,\n/Videos/{item_id}/seg0.ts\n#EXT-X-ENDLIST\n"
+            );
+            respond_text(req, 200, "application/vnd.apple.mpegurl", &playlist);
+        }
+        (Method::Get | Method::Head, ["Videos", _item_id, "seg0.ts"]) => {
+            respond_range_bytes(
+                req,
+                "video/mp2t",
+                SAMPLE_TS,
+                range_header.as_deref(),
+                is_head,
+            );
+        }
         (Method::Get, ["Videos", _item_id, _ms_id, "Subtitles", _idx, "0", file]) => {
             let is_ass = std::path::Path::new(file)
                 .extension()
@@ -526,6 +565,32 @@ fn handle_query_items(
 ) {
     let parent_id = query.get("ParentId").map(String::as_str);
     let search_term = query.get("SearchTerm").map(|s| s.to_lowercase());
+    let include_types: Vec<String> = query
+        .get("IncludeItemTypes")
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let genre_filters: Vec<String> = query
+        .get("Genres")
+        .map(|raw| {
+            raw.split('|')
+                .flat_map(|part| part.split(','))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_lowercase)
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_played_filter: Option<bool> = query.get("IsPlayed").and_then(|raw| match raw.as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    });
     let sort_by = query.get("SortBy").map_or("SortName", String::as_str);
     let descending = query.get("SortOrder").is_some_and(|s| s == "Descending");
     let start_index = parse_usize(query.get("StartIndex"), 0);
@@ -537,8 +602,13 @@ fn handle_query_items(
             g.items
                 .iter()
                 .filter(|item| {
-                    let is_browsable =
-                        matches!(item.item_type.as_str(), "Movie" | "Series" | "MusicAlbum");
+                    let type_ok = if include_types.is_empty() {
+                        matches!(item.item_type.as_str(), "Movie" | "Series" | "MusicAlbum")
+                    } else {
+                        include_types
+                            .iter()
+                            .any(|t| t.eq_ignore_ascii_case(&item.item_type))
+                    };
                     let parent_ok =
                         parent_id.is_none_or(|pid| item.parent_library_id.as_str() == pid);
                     let search_ok = search_term.as_ref().is_none_or(|term| {
@@ -552,7 +622,14 @@ fn handle_query_items(
                                 .iter()
                                 .any(|genre| genre.to_lowercase().contains(term))
                     });
-                    is_browsable && parent_ok && search_ok
+                    let genre_ok = genre_filters.is_empty()
+                        || item.genres.iter().any(|genre| {
+                            let lower = genre.to_lowercase();
+                            genre_filters.iter().any(|wanted| wanted == &lower)
+                        });
+                    let played_ok =
+                        is_played_filter.is_none_or(|wanted| item.user_data.played == wanted);
+                    type_ok && parent_ok && search_ok && genre_ok && played_ok
                 })
                 .cloned()
                 .collect()
@@ -627,7 +704,8 @@ fn handle_playback_info(req: Request, state: &Arc<Mutex<MockCatalog>>, item_id: 
                 "SupportsDirectPlay": supports_direct_play,
                 "SupportsDirectStream": !supports_direct_play,
                 "TranscodingUrl": transcoding_url,
-                "MediaStreams": item.media_streams
+                "MediaStreams": item.media_streams,
+                "Chapters": item.chapters
             }]
         }),
     );
@@ -738,6 +816,66 @@ fn respond_png(req: Request, bytes: &[u8]) {
 
 fn respond_empty(req: Request, status: u16) {
     let mut resp = Response::empty(StatusCode(status));
+    for h in cors_headers() {
+        resp = resp.with_header(h);
+    }
+    drop(req.respond(resp));
+}
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "internal helper taking head_only flag"
+)]
+fn respond_range_bytes(
+    req: Request,
+    content_type: &str,
+    data: &[u8],
+    range_header: Option<&str>,
+    head_only: bool,
+) {
+    let total = data.len();
+    let parsed_range = range_header
+        .and_then(|h| h.strip_prefix("bytes="))
+        .and_then(|spec| spec.split_once('-'))
+        .and_then(|(start_s, end_s)| {
+            let start = start_s.trim().parse::<usize>().ok()?;
+            let end = if end_s.trim().is_empty() {
+                total.saturating_sub(1)
+            } else {
+                end_s
+                    .trim()
+                    .parse::<usize>()
+                    .ok()?
+                    .min(total.saturating_sub(1))
+            };
+            (start <= end && start < total).then_some((start, end))
+        });
+
+    let (status, slice, content_range) = match parsed_range {
+        Some((start, end)) => {
+            let slice = data.get(start..=end).unwrap_or(&[]);
+            (206, slice, Some(format!("bytes {start}-{end}/{total}")))
+        }
+        None => (200, data, None),
+    };
+
+    let body = if head_only {
+        Vec::new()
+    } else {
+        slice.to_vec()
+    };
+    let mut resp = Response::from_data(body).with_status_code(StatusCode(status));
+    if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes()) {
+        resp = resp.with_header(h);
+    }
+    if let Ok(h) = Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]) {
+        resp = resp.with_header(h);
+    }
+    if let Some(cr) = content_range
+        && let Ok(h) = Header::from_bytes(&b"Content-Range"[..], cr.as_bytes())
+    {
+        resp = resp.with_header(h);
+    }
     for h in cors_headers() {
         resp = resp.with_header(h);
     }

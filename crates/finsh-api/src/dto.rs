@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use finsh_core::{
     ChapterInfo, DeviceProfile, ItemDetail, ItemId, LibraryKind, LibraryView, MediaItem, MediaKind,
     PagedResult, PersonInfo, PlayMethod, PlaybackPlan, PlaybackReport, PlaybackRequest,
-    QuickConnectState, ServerId, ServerInfo, ServerProfile, TrackInfo, UserId, ms_to_ticks,
-    ticks_to_ms,
+    QuickConnectState, ServerId, ServerInfo, ServerProfile, SubtitleSelection, TrackInfo, UserId,
+    ms_to_ticks, ticks_to_ms,
 };
 use serde::{Deserialize, Serialize};
 
@@ -111,6 +111,8 @@ pub(crate) struct BaseItemDto {
     #[serde(default)]
     pub(crate) collection_type: Option<String>,
     #[serde(default)]
+    pub(crate) series_id: Option<String>,
+    #[serde(default)]
     pub(crate) series_name: Option<String>,
     #[serde(default)]
     pub(crate) parent_index_number: Option<u32>,
@@ -144,6 +146,17 @@ pub(crate) struct BaseItemDto {
     pub(crate) backdrop_image_tags: Vec<String>,
     #[serde(default)]
     pub(crate) media_streams: Vec<MediaStreamDto>,
+    #[serde(default)]
+    pub(crate) chapters: Vec<ChapterDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct ChapterDto {
+    #[serde(default)]
+    pub(crate) name: Option<String>,
+    #[serde(default)]
+    pub(crate) start_position_ticks: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -257,6 +270,8 @@ impl BaseItemDto {
             unplayed_count,
             season_number,
             episode_number,
+            series_id: self.series_id.map(ItemId),
+            overview: self.overview,
             primary_image_tag,
             backdrop_image_tag,
         }
@@ -317,6 +332,19 @@ impl BaseItemDto {
                 primary_image_tag: p.primary_image_tag.clone(),
             })
             .collect();
+        let chapters = self
+            .chapters
+            .iter()
+            .enumerate()
+            .map(|(idx, ch)| ChapterInfo {
+                name: ch
+                    .name
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("Chapter {}", idx + 1)),
+                start_ms: ticks_to_ms(ch.start_position_ticks),
+            })
+            .collect();
         let item = self.into_media_item();
 
         ItemDetail {
@@ -331,6 +359,7 @@ impl BaseItemDto {
             people,
             audio_tracks,
             subtitle_tracks,
+            chapters,
         }
     }
 }
@@ -359,7 +388,7 @@ pub(crate) struct PlaybackInfoRequestDto<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) audio_stream_index: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) subtitle_stream_index: Option<u32>,
+    pub(crate) subtitle_stream_index: Option<i32>,
     pub(crate) auto_open_live_stream: bool,
     pub(crate) device_profile: DeviceProfileDto,
 }
@@ -437,12 +466,17 @@ impl From<&DeviceProfile> for DeviceProfileDto {
 
 impl<'a> PlaybackInfoRequestDto<'a> {
     pub(crate) fn from_request(user_id: &'a UserId, request: &PlaybackRequest) -> Self {
+        let subtitle_stream_index = match request.subtitle_selection {
+            SubtitleSelection::Default => None,
+            SubtitleSelection::Off => Some(-1),
+            SubtitleSelection::Track(idx) => i32::try_from(idx).ok(),
+        };
         Self {
             user_id: &user_id.0,
             start_time_ticks: ms_to_ticks(request.start_position_ms),
             max_streaming_bitrate: request.device_profile.max_bitrate_bps,
             audio_stream_index: request.audio_stream_index,
-            subtitle_stream_index: request.subtitle_stream_index,
+            subtitle_stream_index,
             auto_open_live_stream: true,
             device_profile: DeviceProfileDto::from(&request.device_profile),
         }
@@ -474,6 +508,8 @@ pub(crate) struct MediaSourceInfoDto {
     pub(crate) transcoding_url: Option<String>,
     #[serde(default)]
     pub(crate) media_streams: Vec<MediaStreamDto>,
+    #[serde(default)]
+    pub(crate) chapters: Vec<ChapterDto>,
 }
 
 impl PlaybackInfoResponseDto {
@@ -541,6 +577,23 @@ impl PlaybackInfoResponseDto {
             }
         }
 
+        let resolved_chapters = if chapters.is_empty() {
+            source
+                .chapters
+                .into_iter()
+                .enumerate()
+                .map(|(idx, ch)| ChapterInfo {
+                    name: ch
+                        .name
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| format!("Chapter {}", idx + 1)),
+                    start_ms: ticks_to_ms(ch.start_position_ticks),
+                })
+                .collect()
+        } else {
+            chapters
+        };
+
         Some(PlaybackPlan {
             item_id: item_id.clone(),
             play_session_id: self.play_session_id,
@@ -550,7 +603,7 @@ impl PlaybackInfoResponseDto {
             duration_ms: source.run_time_ticks.map_or(0, ticks_to_ms),
             audio_tracks,
             subtitle_tracks,
-            chapters,
+            chapters: resolved_chapters,
         })
     }
 }

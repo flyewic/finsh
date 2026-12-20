@@ -64,6 +64,13 @@ pub(crate) struct MockStream {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "PascalCase")]
+pub(crate) struct MockChapter {
+    pub(crate) name: String,
+    pub(crate) start_position_ticks: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "PascalCase")]
 pub(crate) struct MockUserData {
     pub(crate) playback_position_ticks: u64,
     pub(crate) played: bool,
@@ -76,7 +83,7 @@ pub(crate) struct MockItem {
     pub(crate) id: String,
     #[serde(skip_serializing)]
     pub(crate) parent_library_id: String,
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) series_id: Option<String>,
     #[serde(skip_serializing)]
     pub(crate) season_id: Option<String>,
@@ -104,6 +111,7 @@ pub(crate) struct MockItem {
     pub(crate) image_tags: BTreeMap<String, String>,
     pub(crate) backdrop_image_tags: Vec<String>,
     pub(crate) media_streams: Vec<MockStream>,
+    pub(crate) chapters: Vec<MockChapter>,
 }
 
 impl MockCatalog {
@@ -514,7 +522,27 @@ fn movie(
         image_tags,
         backdrop_image_tags: vec![format!("bd-{id}")],
         media_streams: default_streams(StreamPreset::Standard),
+        chapters: default_chapters(runtime_min),
     }
+}
+
+fn default_chapters(runtime_min: u64) -> Vec<MockChapter> {
+    let mid_min = (runtime_min / 2).max(1);
+    let end_min = runtime_min.saturating_sub(5).max(mid_min);
+    vec![
+        MockChapter {
+            name: "Opening".to_owned(),
+            start_position_ticks: 0,
+        },
+        MockChapter {
+            name: "Act II".to_owned(),
+            start_position_ticks: ms_to_ticks(mid_min * 60_000),
+        },
+        MockChapter {
+            name: "Credits".to_owned(),
+            start_position_ticks: ms_to_ticks(end_min * 60_000),
+        },
+    ]
 }
 
 #[expect(clippy::too_many_arguments, reason = "internal fixture builder")]
@@ -570,6 +598,7 @@ fn series(
         image_tags,
         backdrop_image_tags: vec![format!("bd-{id}")],
         media_streams: vec![],
+        chapters: vec![],
     }
 }
 
@@ -613,6 +642,7 @@ fn season(
         image_tags,
         backdrop_image_tags: vec![],
         media_streams: vec![],
+        chapters: vec![],
     }
 }
 
@@ -669,6 +699,7 @@ fn episode(
         image_tags,
         backdrop_image_tags: vec![format!("bd-{id}")],
         media_streams: default_streams(preset),
+        chapters: default_chapters(runtime_min),
     }
 }
 
@@ -720,5 +751,6 @@ fn album(
         image_tags,
         backdrop_image_tags: vec![format!("bd-{id}")],
         media_streams: vec![],
+        chapters: vec![],
     }
 }
