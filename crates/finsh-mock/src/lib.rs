@@ -316,7 +316,30 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                 .ok()
                 .and_then(|g| g.items.iter().find(|i| i.id == *item_id).cloned());
             match found {
-                Some(item) => respond_json(req, 200, &json!(item)),
+                Some(item) => {
+                    let mut val = json!(item);
+                    if matches!(item.item_type.as_str(), "Movie" | "Episode")
+                        && let Some(obj) = val.as_object_mut()
+                    {
+                        let ms_id = format!("ms-{}", item.id);
+                        obj.insert(
+                            "Trickplay".to_owned(),
+                            json!({
+                                ms_id: {
+                                    "320": {
+                                        "Width": 320,
+                                        "Height": 180,
+                                        "TileWidth": 5,
+                                        "TileHeight": 5,
+                                        "ThumbnailCount": 25,
+                                        "Interval": 5000
+                                    }
+                                }
+                            }),
+                        );
+                    }
+                    respond_json(req, 200, &val);
+                }
                 None => respond_empty(req, 404),
             }
         }
@@ -799,13 +822,10 @@ fn handle_query_items(
                 .collect()
         })
         .unwrap_or_default();
-    let is_played_filter: Option<bool> = query.get("IsPlayed").and_then(|raw| match raw.as_str() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    });
+    let is_played_filter = parse_bool_query(query, &["IsPlayed", "isPlayed"]);
+    let is_favorite_filter = parse_bool_query(query, &["IsFavorite", "isFavorite"]);
     let sort_by = query.get("SortBy").map_or("SortName", String::as_str);
-    let descending = query.get("SortOrder").is_some_and(|s| s == "Descending");
+    let sort_order = query.get("SortOrder").map_or("Ascending", String::as_str);
     let start_index = parse_usize(query.get("StartIndex"), 0);
     let limit = parse_usize(query.get("Limit"), 40);
 
@@ -842,28 +862,25 @@ fn handle_query_items(
                         });
                     let played_ok =
                         is_played_filter.is_none_or(|wanted| item.user_data.played == wanted);
+                    let favorite_ok = is_favorite_filter
+                        .is_none_or(|wanted| item.user_data.is_favorite == wanted);
                     let person_ok = person_id.is_none_or(|pid| {
                         item.people.iter().any(|person| person.id.as_str() == pid)
                     });
-                    type_ok && parent_ok && search_ok && genre_ok && played_ok && person_ok
+                    type_ok
+                        && parent_ok
+                        && search_ok
+                        && genre_ok
+                        && played_ok
+                        && favorite_ok
+                        && person_ok
                 })
                 .cloned()
                 .collect()
         })
         .unwrap_or_default();
 
-    filtered.sort_by(|a, b| {
-        let ord = match sort_by {
-            "DateCreated" => a.date_created_order.cmp(&b.date_created_order),
-            "PremiereDate" => a.production_year.cmp(&b.production_year),
-            "CommunityRating" => a
-                .community_rating
-                .unwrap_or(0.0)
-                .total_cmp(&b.community_rating.unwrap_or(0.0)),
-            _ => a.name.cmp(&b.name),
-        };
-        if descending { ord.reverse() } else { ord }
-    });
+    sort_mock_items(&mut filtered, sort_by, sort_order);
 
     let total = filtered.len();
     let page: Vec<MockItem> = filtered.into_iter().skip(start_index).take(limit).collect();
@@ -877,6 +894,32 @@ fn handle_query_items(
             "StartIndex": start_index
         }),
     );
+}
+
+fn parse_bool_query(query: &BTreeMap<String, String>, keys: &[&str]) -> Option<bool> {
+    keys.iter()
+        .find_map(|k| query.get(*k))
+        .and_then(|raw| match raw.as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        })
+}
+
+fn sort_mock_items(items: &mut [MockItem], sort_by: &str, sort_order: &str) {
+    let descending = sort_order == "Descending";
+    items.sort_by(|a, b| {
+        let ord = match sort_by {
+            "DateCreated" => a.date_created_order.cmp(&b.date_created_order),
+            "PremiereDate" => a.production_year.cmp(&b.production_year),
+            "CommunityRating" => a
+                .community_rating
+                .unwrap_or(0.0)
+                .total_cmp(&b.community_rating.unwrap_or(0.0)),
+            _ => a.name.cmp(&b.name),
+        };
+        if descending { ord.reverse() } else { ord }
+    });
 }
 
 fn handle_playback_info(req: Request, state: &Arc<Mutex<MockCatalog>>, item_id: &str, body: &str) {

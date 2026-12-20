@@ -352,6 +352,10 @@ impl JellyfinClient for HttpJellyfinClient {
             url.push_str("&IsPlayed=");
             url.push_str(if played { "true" } else { "false" });
         }
+        if let Some(favorite) = query.is_favorite {
+            url.push_str("&IsFavorite=");
+            url.push_str(if favorite { "true" } else { "false" });
+        }
         let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
         Ok(envelope.into_paged_media())
     }
@@ -425,8 +429,26 @@ impl JellyfinClient for HttpJellyfinClient {
             "{}/Items/{}/PlaybackInfo",
             server.base_url, request.item_id.0
         );
-        let req_dto = PlaybackInfoRequestDto::from_request(user_id, request);
-        let resp: PlaybackInfoResponseDto = self.post_json(&url, Some(access_token), &req_dto)?;
+        let req_dto = PlaybackInfoRequestDto::from_request(
+            user_id,
+            request,
+            crate::dto::DirectPlayMode::Allow,
+        );
+        let mut resp: PlaybackInfoResponseDto =
+            self.post_json(&url, Some(access_token), &req_dto)?;
+        if request.device_profile.strip_embedded_subtitles && resp.needs_embedded_subtitle_remux() {
+            let remux_req = PlaybackInfoRequestDto::from_request(
+                user_id,
+                request,
+                crate::dto::DirectPlayMode::RemuxOnly,
+            );
+            if let Ok(remux_resp) =
+                self.post_json::<_, PlaybackInfoResponseDto>(&url, Some(access_token), &remux_req)
+                && !remux_resp.media_sources.is_empty()
+            {
+                resp = remux_resp;
+            }
+        }
         resp.into_plan(server, access_token, &request.item_id, Vec::new())
             .ok_or_else(|| {
                 ApiError::Protocol("PlaybackInfo returned no playable media sources".to_owned())

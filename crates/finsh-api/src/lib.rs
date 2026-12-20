@@ -349,26 +349,46 @@ pub fn subtitle_url(
     media_source_id: &str,
     stream_index: u32,
     format: &str,
+    api_key: Option<&str>,
 ) -> String {
-    format!(
+    let mut url = format!(
         "{}/Videos/{}/{}/Subtitles/{stream_index}/0/Stream.{format}",
         server.base_url,
         item_id.0,
         urlencoding::encode(media_source_id)
-    )
+    );
+    if let Some(token) = api_key.filter(|t| !t.is_empty()) {
+        url.push_str("?api_key=");
+        url.push_str(&urlencoding::encode(token));
+    }
+    url
 }
 
 /// Builds a Jellyfin trickplay sprite tile URL for timeline scrubbing previews.
 pub fn trickplay_tile_url(
     server: &ServerProfile,
     item_id: &ItemId,
+    media_source_id: Option<&str>,
     width: u32,
     tile_index: u32,
+    api_key: Option<&str>,
 ) -> String {
-    format!(
+    let mut url = format!(
         "{}/Videos/{}/Trickplay/{width}/{tile_index}.jpg",
         server.base_url, item_id.0
-    )
+    );
+    let mut has_query = false;
+    if let Some(ms_id) = media_source_id.filter(|s| !s.is_empty()) {
+        url.push_str("?mediaSourceId=");
+        url.push_str(&urlencoding::encode(ms_id));
+        has_query = true;
+    }
+    if let Some(token) = api_key.filter(|t| !t.is_empty()) {
+        url.push(if has_query { '&' } else { '?' });
+        url.push_str("api_key=");
+        url.push_str(&urlencoding::encode(token));
+    }
+    url
 }
 
 fn image_url(

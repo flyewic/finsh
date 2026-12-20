@@ -6,7 +6,7 @@ use finsh_core::{
     ChapterInfo, DeviceProfile, ItemDetail, ItemId, LibraryKind, LibraryView, MediaItem, MediaKind,
     MediaSegment, MediaSegmentKind, PagedResult, PersonInfo, PlayMethod, PlaybackPlan,
     PlaybackReport, PlaybackRequest, PublicUser, QuickConnectState, ServerId, ServerInfo,
-    ServerProfile, SubtitleSelection, TrackInfo, UserId, ms_to_ticks, ticks_to_ms,
+    ServerProfile, SubtitleSelection, TrackInfo, TrickplayInfo, UserId, ms_to_ticks, ticks_to_ms,
 };
 use serde::{Deserialize, Serialize};
 
@@ -176,6 +176,25 @@ pub(crate) struct BaseItemDto {
     pub(crate) chapters: Vec<ChapterDto>,
     #[serde(default)]
     pub(crate) provider_ids: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) trickplay: BTreeMap<String, BTreeMap<String, TrickplayEntryDto>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct TrickplayEntryDto {
+    #[serde(default)]
+    pub(crate) width: u32,
+    #[serde(default)]
+    pub(crate) height: u32,
+    #[serde(default)]
+    pub(crate) tile_width: u32,
+    #[serde(default)]
+    pub(crate) tile_height: u32,
+    #[serde(default)]
+    pub(crate) thumbnail_count: u32,
+    #[serde(default)]
+    pub(crate) interval: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -272,6 +291,8 @@ pub(crate) struct MediaStreamDto {
     pub(crate) codec: Option<String>,
     #[serde(default)]
     pub(crate) is_default: bool,
+    #[serde(default)]
+    pub(crate) is_external: bool,
 }
 
 impl BaseItemDto {
@@ -414,6 +435,7 @@ impl BaseItemDto {
             })
             .collect();
         let provider_ids = self.provider_ids.clone();
+        let trickplay = pick_trickplay(&self.trickplay);
         let item = self.into_media_item();
 
         ItemDetail {
@@ -430,8 +452,30 @@ impl BaseItemDto {
             subtitle_tracks,
             chapters,
             provider_ids,
+            trickplay,
         }
     }
+}
+
+fn pick_trickplay(
+    map: &BTreeMap<String, BTreeMap<String, TrickplayEntryDto>>,
+) -> Option<TrickplayInfo> {
+    let (media_source_id, resolutions) = map.iter().find(|(_, res)| !res.is_empty())?;
+    let entry = resolutions
+        .values()
+        .filter(|e| {
+            e.width > 0 && e.height > 0 && e.tile_width > 0 && e.tile_height > 0 && e.interval > 0
+        })
+        .min_by_key(|e| e.width.abs_diff(320))?;
+    Some(TrickplayInfo {
+        media_source_id: media_source_id.clone(),
+        width: entry.width,
+        height: entry.height,
+        tile_width: entry.tile_width,
+        tile_height: entry.tile_height,
+        thumbnail_count: entry.thumbnail_count,
+        interval_ms: entry.interval,
+    })
 }
 
 impl ItemsEnvelopeDto {
@@ -490,14 +534,21 @@ pub(crate) struct TranscodingProfileDto {
     pub(crate) container: &'static str,
     #[serde(rename = "Type")]
     pub(crate) media_type: &'static str,
-    pub(crate) video_codec: &'static str,
-    pub(crate) audio_codec: &'static str,
+    pub(crate) video_codec: String,
+    pub(crate) audio_codec: String,
     pub(crate) protocol: &'static str,
     pub(crate) context: &'static str,
     pub(crate) max_audio_channels: &'static str,
     pub(crate) min_segments: u32,
     pub(crate) segment_length: u32,
     pub(crate) break_on_non_key_frames: bool,
+    pub(crate) copy_timestamps: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirectPlayMode {
+    Allow,
+    RemuxOnly,
 }
 
 #[derive(Debug, Serialize)]
@@ -507,43 +558,73 @@ pub(crate) struct SubtitleProfileDto {
     pub(crate) method: &'static str,
 }
 
-impl From<&DeviceProfile> for DeviceProfileDto {
-    fn from(profile: &DeviceProfile) -> Self {
-        Self {
-            name: profile.name.clone(),
-            max_streaming_bitrate: profile.max_bitrate_bps,
-            direct_play_profiles: vec![DirectPlayProfileDto {
+impl DeviceProfileDto {
+    pub(crate) fn from_profile(profile: &DeviceProfile, mode: DirectPlayMode) -> Self {
+        let direct_play_profiles = match mode {
+            DirectPlayMode::Allow => vec![DirectPlayProfileDto {
                 container: profile.direct_play_containers.join(","),
                 media_type: "Video",
                 video_codec: profile.video_codecs.join(","),
                 audio_codec: profile.audio_codecs.join(","),
             }],
+            DirectPlayMode::RemuxOnly => Vec::new(),
+        };
+        let video_codec = if profile.video_codecs.is_empty() {
+            "h264".to_owned()
+        } else {
+            profile.video_codecs.join(",")
+        };
+        let audio_codec = if profile.audio_codecs.is_empty() {
+            "aac,mp3".to_owned()
+        } else {
+            profile.audio_codecs.join(",")
+        };
+        Self {
+            name: profile.name.clone(),
+            max_streaming_bitrate: profile.max_bitrate_bps,
+            direct_play_profiles,
             transcoding_profiles: vec![TranscodingProfileDto {
                 container: "ts",
                 media_type: "Video",
-                video_codec: "h264",
-                audio_codec: "aac,mp3",
+                video_codec,
+                audio_codec,
                 protocol: "hls",
                 context: "Streaming",
                 max_audio_channels: "2",
                 min_segments: 1,
                 segment_length: 6,
                 break_on_non_key_frames: true,
+                copy_timestamps: true,
             }],
-            subtitle_profiles: profile
-                .subtitle_formats
-                .iter()
-                .map(|format| SubtitleProfileDto {
-                    format: format.clone(),
-                    method: "External",
-                })
-                .collect(),
+            subtitle_profiles: {
+                let mut profiles: Vec<SubtitleProfileDto> = profile
+                    .subtitle_formats
+                    .iter()
+                    .map(|format| SubtitleProfileDto {
+                        format: format.clone(),
+                        method: "External",
+                    })
+                    .collect();
+                for image_fmt in ["pgssub", "pgs", "dvdsub", "dvbsub", "vobsub"] {
+                    if !profile.subtitle_formats.iter().any(|f| f == image_fmt) {
+                        profiles.push(SubtitleProfileDto {
+                            format: image_fmt.to_owned(),
+                            method: "Encode",
+                        });
+                    }
+                }
+                profiles
+            },
         }
     }
 }
 
 impl<'a> PlaybackInfoRequestDto<'a> {
-    pub(crate) fn from_request(user_id: &'a UserId, request: &PlaybackRequest) -> Self {
+    pub(crate) fn from_request(
+        user_id: &'a UserId,
+        request: &PlaybackRequest,
+        mode: DirectPlayMode,
+    ) -> Self {
         let subtitle_stream_index = match request.subtitle_selection {
             SubtitleSelection::Default => None,
             SubtitleSelection::Off => Some(-1),
@@ -556,7 +637,7 @@ impl<'a> PlaybackInfoRequestDto<'a> {
             audio_stream_index: request.audio_stream_index,
             subtitle_stream_index,
             auto_open_live_stream: true,
-            device_profile: DeviceProfileDto::from(&request.device_profile),
+            device_profile: DeviceProfileDto::from_profile(&request.device_profile, mode),
         }
     }
 }
@@ -591,6 +672,16 @@ pub(crate) struct MediaSourceInfoDto {
 }
 
 impl PlaybackInfoResponseDto {
+    pub(crate) fn needs_embedded_subtitle_remux(&self) -> bool {
+        self.media_sources.first().is_some_and(|source| {
+            source.supports_direct_play
+                && source
+                    .media_streams
+                    .iter()
+                    .any(|s| s.stream_type == "Subtitle" && !s.is_external)
+        })
+    }
+
     pub(crate) fn into_plan(
         self,
         server: &ServerProfile,

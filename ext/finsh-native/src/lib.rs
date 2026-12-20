@@ -200,6 +200,7 @@ impl FinshMeta {
 struct SessionMeta {
     server: Option<ServerProfile>,
     username: Option<String>,
+    access_token: Option<String>,
 }
 
 /// Stateful bridge handle owned by the TSX UI.
@@ -243,6 +244,7 @@ impl FinshSession {
                         Some(summary) => SessionMeta {
                             server: Some(summary.server.clone()),
                             username: Some(summary.username.clone()),
+                            access_token: eng.active_access_token(),
                         },
                         None => SessionMeta::default(),
                     };
@@ -375,6 +377,7 @@ impl FinshSession {
                         if let Ok(mut m) = meta.lock() {
                             m.server = Some(summary.server.clone());
                             m.username = Some(summary.username.clone());
+                            m.access_token = guard.active_access_token();
                         }
                         encode_ok(summary)
                     }
@@ -412,6 +415,7 @@ impl FinshSession {
                             && let Ok(mut m) = meta.lock()
                         {
                             m.username = None;
+                            m.access_token = None;
                         }
                         encode_ok(true)
                     }
@@ -482,6 +486,7 @@ impl FinshSession {
                         if let Ok(mut m) = meta.lock() {
                             m.server = Some(summary.server.clone());
                             m.username = Some(summary.username.clone());
+                            m.access_token = guard.active_access_token();
                         }
                         encode_ok(summary)
                     }
@@ -584,6 +589,7 @@ impl FinshSession {
                         if let Ok(mut m) = meta.lock() {
                             m.server = Some(summary.server.clone());
                             m.username = Some(summary.username.clone());
+                            m.access_token = guard.active_access_token();
                         }
                         encode_ok(summary)
                     }
@@ -616,6 +622,7 @@ impl FinshSession {
                 }
                 if let Ok(mut m) = meta.lock() {
                     m.username = None;
+                    m.access_token = None;
                 }
                 encode_ok(true)
             })
@@ -679,6 +686,7 @@ impl FinshSession {
                     include_item_types: vec![MediaKind::Movie, MediaKind::Series, MediaKind::Album],
                     genres: Vec::new(),
                     is_played: None,
+                    is_favorite: None,
                     sort_by: parse_sort_by(&sort_by),
                     sort_order: parse_sort_order(&sort_order),
                     start_index,
@@ -754,6 +762,7 @@ impl FinshSession {
                     include_item_types,
                     genres: parsed_genres,
                     is_played,
+                    is_favorite: None,
                     sort_by: parse_sort_by(&sort_by),
                     sort_order: parse_sort_order(&sort_order),
                     start_index,
@@ -783,6 +792,39 @@ impl FinshSession {
                 start_index,
                 limit,
             );
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Queries paginated library items using a JSON-encoded [`LibraryQuery`] (supports `is_favorite`, `is_played`, `genres`, `include_item_types`, `parent_id`, `search_term`, `sort_by`, `sort_order`, `start_index`, `limit`).
+    pub async fn query_items_query_json(this: Instance<Self>, query_json: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let mut query: LibraryQuery = match serde_json::from_str(&query_json) {
+                    Ok(q) => q,
+                    Err(err) => return encode_err(format!("invalid library query: {err}")),
+                };
+                if query.include_item_types.is_empty() {
+                    query.include_item_types =
+                        vec![MediaKind::Movie, MediaKind::Series, MediaKind::Album];
+                }
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.query_items(&query) {
+                    Ok(page) => encode_ok(page),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, query_json);
             encode_err("native http client is not available on wasm32")
         }
     }
@@ -1646,6 +1688,7 @@ impl FinshSession {
                 &media_source_id,
                 stream_index,
                 &format,
+                meta.access_token.as_deref(),
             )
         }
         #[cfg(target_arch = "wasm32")]
@@ -1665,11 +1708,51 @@ impl FinshSession {
             let Some(server) = &meta.server else {
                 return String::new();
             };
-            urls::trickplay_tile_url(server, &ItemId(item_id), width, tile_index)
+            urls::trickplay_tile_url(
+                server,
+                &ItemId(item_id),
+                None,
+                width,
+                tile_index,
+                meta.access_token.as_deref(),
+            )
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (item_id, width, tile_index);
+            String::new()
+        }
+    }
+
+    /// Returns a trickplay sprite tile URL scoped to a specific `media_source_id` (never blocks on HTTP).
+    pub fn trickplay_tile_for_source_url(
+        &self,
+        item_id: String,
+        media_source_id: String,
+        width: u32,
+        tile_index: u32,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Ok(meta) = self.meta.lock() else {
+                return String::new();
+            };
+            let Some(server) = &meta.server else {
+                return String::new();
+            };
+            let ms = (!media_source_id.is_empty()).then_some(media_source_id.as_str());
+            urls::trickplay_tile_url(
+                server,
+                &ItemId(item_id),
+                ms,
+                width,
+                tile_index,
+                meta.access_token.as_deref(),
+            )
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (item_id, media_source_id, width, tile_index);
             String::new()
         }
     }
