@@ -32,6 +32,7 @@ export interface PlayRequest {
   itemId: string;
   title: string;
   subtitle?: string;
+  seriesId?: string;
   startMs: number;
 }
 export interface ConnectPrefill {
@@ -109,17 +110,26 @@ export const openPerson = (person: { id: string; name: string }) =>
 export const openFavorites = () => nav.push({ name: "favorites" });
 export const openLibrary = (id: string) => nav.push({ name: "library", id });
 
+function playRequest(item: MediaItem, startMs: number): PlayRequest {
+  return {
+    itemId: item.id,
+    title: item.kind === "episode" && item.subtitle ? item.subtitle : item.title,
+    subtitle: item.kind === "episode" ? `S${item.seasonNumber} E${item.episodeNumber} · ${item.title}` : undefined,
+    seriesId: item.kind === "episode" ? item.seriesId : undefined,
+    startMs,
+  };
+}
+
 /** Opens the player, where `item` was left off unless `startMs` says otherwise. */
 export const play = (item: MediaItem, startMs = item.resumeMs) =>
-  rootNav.push({
-    name: "player",
-    request: {
-      itemId: item.id,
-      title: item.kind === "episode" && item.subtitle ? item.subtitle : item.title,
-      subtitle: item.kind === "episode" ? `S${item.seasonNumber} E${item.episodeNumber} · ${item.title}` : undefined,
-      startMs,
-    },
-  });
+  rootNav.push({ name: "player", request: playRequest(item, startMs) });
+
+/** Replaces the open player with another episode without stacking player routes. */
+export const playReplace = (item: MediaItem, startMs = 0) => {
+  const routes = rootNav.routes();
+  const base = routes.length > 1 && routes.at(-1)?.name === "player" ? routes.slice(0, -1) : routes;
+  rootNav.setRoutes([...base, { name: "player", request: playRequest(item, startMs) }]);
+};
 
 function enter(next: Account) {
   batch(() => {

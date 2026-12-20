@@ -15,17 +15,19 @@ import {
 } from "nsh";
 import { Slider } from "nsh/base";
 import { currentWindow, isAvailable as hasWindows } from "nsh/desktop";
-import { clock } from "../format";
+import { episodeCode, clock } from "../format";
 import { InfoPanel } from "../player/InfoPanel";
 import { createPlayback, QUALITY_OPTIONS } from "../player/playback";
 import { SeekPreview } from "../player/SeekPreview";
 import { TrackMenu } from "../player/TrackMenu";
+import { loadAdjacentEpisodes } from "../player/upNext";
 import { WindowBar } from "../shell/WindowBar";
-import { type PlayRequest, rootNav } from "../store";
+import { type PlayRequest, playReplace, rootNav, source } from "../store";
 import { bindArrows, moveFocus, releaseFocus } from "../focus";
 import { isCompact, isTv, scale } from "../layout";
-import type { SegmentKind } from "../types";
+import type { MediaItem, SegmentKind } from "../types";
 import { pageInset } from "../theme";
+import { Artwork } from "../ui/Artwork";
 import { Button, focusRing } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
 import { Spinner } from "../ui/Status";
@@ -36,6 +38,8 @@ const infoShown = signal(false);
 
 const HIDE_AFTER_MS = 3000;
 const SKIP_MS = 10_000;
+const UP_NEXT_LEAD_MS = 20_000;
+const UP_NEXT_COUNTDOWN_S = 10;
 const NO_SUBTITLES = -1;
 const skipLabel: Record<SegmentKind, string> = {
   intro: "Skip Intro",
@@ -73,9 +77,65 @@ export function Player(props: { request: PlayRequest }) {
   const scrub = signal<number | null>(null);
   const menus = signal(0);
   const awake = signal(true);
+  const prevEpisode = signal<MediaItem | null>(null);
+  const nextEpisode = signal<MediaItem | null>(null);
+  const upNextDismissed = signal(false);
+  const ended = signal(false);
+  const countdown = signal<number | null>(null);
   const window = hasWindows ? currentWindow() : undefined;
   const fullScreen = () => window?.state()?.mode === "fullScreen";
   const wasFullScreen = untracked(fullScreen);
+
+  let disposed = false;
+  let countdownTimer: ReturnType<typeof setInterval> | undefined;
+  void loadAdjacentEpisodes(source(), request.itemId, request.seriesId).then((adj) => {
+    if (disposed) return;
+    prevEpisode.set(adj.prev);
+    nextEpisode.set(adj.next);
+  });
+
+  const goToEpisode = (ep: MediaItem | null) => {
+    if (!ep) return;
+    clearInterval(countdownTimer);
+    playReplace(ep, 0);
+  };
+
+  const startUpNextCountdown = () => {
+    const next = nextEpisode();
+    if (!next || upNextDismissed()) {
+      close();
+      return;
+    }
+    ended.set(true);
+    countdown.set(UP_NEXT_COUNTDOWN_S);
+    clearInterval(countdownTimer);
+    countdownTimer = setInterval(() => {
+      const remaining = (countdown() ?? 1) - 1;
+      if (remaining <= 0) {
+        clearInterval(countdownTimer);
+        playReplace(next, 0);
+      } else {
+        countdown.set(remaining);
+      }
+    }, 1000);
+  };
+
+  const dismissUpNext = () => {
+    clearInterval(countdownTimer);
+    countdown.set(null);
+    upNextDismissed.set(true);
+    if (ended()) close();
+  };
+
+  const upNextVisible = computed(() => {
+    const next = nextEpisode();
+    if (!next || upNextDismissed()) return false;
+    if (ended()) return true;
+    if (playback.status() !== "ready") return false;
+    if (playback.segment()?.kind === "outro") return true;
+    const dur = playback.durationMs();
+    return dur > 60_000 && dur - playback.positionMs() <= UP_NEXT_LEAD_MS;
+  });
 
   // The controls stay while there's a reason to look at them, and leave a playing video alone.
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
@@ -99,7 +159,9 @@ export function Player(props: { request: PlayRequest }) {
   const close = () => rootNav.pop();
   const toggleFullScreen = () => window?.setMode(fullScreen() ? "normal" : "fullScreen");
   cleanup(() => {
+    disposed = true;
     clearTimeout(hideTimer);
+    clearInterval(countdownTimer);
     if (window && !wasFullScreen && fullScreen()) window.setMode("normal");
   });
 
@@ -150,6 +212,8 @@ export function Player(props: { request: PlayRequest }) {
     },
   );
   bind(["m"], () => muted.set(!muted()));
+  bind(["shift+p"], () => goToEpisode(prevEpisode()));
+  bind(["shift+n"], () => goToEpisode(nextEpisode()));
   const toggleInfo = () => infoShown.set(!infoShown());
   bind(["i"], toggleInfo);
   if (window) bind(["f"], toggleFullScreen);
@@ -220,7 +284,7 @@ export function Player(props: { request: PlayRequest }) {
             onError={({ message }) => playback.onError(message)}
             onEnd={() => {
               playback.onEnd();
-              close();
+              startUpNextCountdown();
             }}
           />
         )}
@@ -411,6 +475,17 @@ export function Player(props: { request: PlayRequest }) {
                 />
               </If>
             </View>
+            <If when={prevEpisode()}>
+              {(ep) => (
+                <HudButton
+                  testID="player-prev-episode"
+                  icon="chevronLeft"
+                  label={`Previous: ${ep().title}`}
+                  keys="shift+p"
+                  onPress={() => goToEpisode(ep())}
+                />
+              )}
+            </If>
             <HudButton icon="skipBack" label="Back 10 seconds" keys="left" onPress={() => playback.skip(-SKIP_MS)} />
             <HudButton
               large
@@ -421,6 +496,17 @@ export function Player(props: { request: PlayRequest }) {
               onPress={playback.togglePaused}
             />
             <HudButton icon="skipForward" label="Forward 10 seconds" keys="right" onPress={() => playback.skip(SKIP_MS)} />
+            <If when={nextEpisode()}>
+              {(ep) => (
+                <HudButton
+                  testID="player-next-episode"
+                  icon="chevronRight"
+                  label={`Next: ${ep().title}`}
+                  keys="shift+n"
+                  onPress={() => goToEpisode(ep())}
+                />
+              )}
+            </If>
             <View class="flex-1 flex-row justify-end">
               <If when={audioTracks().length > 0}>
                 <TrackMenu
@@ -464,7 +550,7 @@ export function Player(props: { request: PlayRequest }) {
       </If>
 
       {/* Always clear of the controls: one that moved when they appear would slip away from the pointer. */}
-      <If when={playback.status() === "ready" ? playback.segment() : undefined}>
+      <If when={!upNextVisible() && playback.status() === "ready" ? playback.segment() : undefined}>
         {(segment) => (
           <View
             class="absolute right-4 md:right-7"
@@ -479,6 +565,37 @@ export function Player(props: { request: PlayRequest }) {
               <Text class="text-sm font-semibold text-black">{skipLabel[segment().kind]}</Text>
               <Icon name="chevronRight" class="tint-black" />
             </Press>
+          </View>
+        )}
+      </If>
+
+      <If when={upNextVisible() ? nextEpisode() : null}>
+        {(next) => (
+          <View
+            testID="up-next-card"
+            class="absolute right-4 w-[320px] gap-3 rounded-lg border border-border-strong bg-card/95 p-4 shadow-lg md:right-7"
+            style={{ bottom: 190 * scale(), ...(isTv() && { right: pageInset() }) }}
+          >
+            <View class="flex-row items-center gap-3">
+              <Artwork
+                url={next().wideUrl ?? next().posterUrl}
+                art={next().art}
+                class="h-14 w-24 shrink-0 rounded-sm"
+              />
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Text class="text-xs font-semibold text-primary">
+                  {countdown() !== null ? `Up Next in ${countdown()}s` : "Up Next"}
+                </Text>
+                <Text class="truncate text-sm font-semibold text-foreground-strong">{next().title}</Text>
+                <If when={episodeCode(next())}>
+                  {(code) => <Text class="text-xs text-muted-foreground">{code()}</Text>}
+                </If>
+              </View>
+            </View>
+            <View class="flex-row gap-2">
+              <Button variant="primary" icon="play" label="Play Now" onPress={() => goToEpisode(next())} class="flex-1" />
+              <Button variant="ghost" label="Cancel" onPress={dismissUpNext} />
+            </View>
           </View>
         )}
       </If>
