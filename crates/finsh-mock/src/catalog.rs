@@ -10,8 +10,10 @@ use serde::Serialize;
 pub(crate) struct MockCatalog {
     pub(crate) libraries: Vec<MockLibrary>,
     pub(crate) items: Vec<MockItem>,
+    pub(crate) collection_members: BTreeMap<String, Vec<String>>,
     pub(crate) quick_connect: BTreeMap<String, MockQuickConnect>,
     pub(crate) next_qc_seq: u32,
+    pub(crate) next_playlist_seq: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -341,14 +343,81 @@ impl MockCatalog {
                 &["Virgin Records"],
                 12,
             ),
+            collection_item(
+                "col-scifi-epics",
+                "Sci-Fi Epics",
+                "BoxSet",
+                "A curated set of modern sci-fi cinema.",
+            ),
+            collection_item(
+                "pl-weekend-watch",
+                "Weekend Watchlist",
+                "Playlist",
+                "Queued up for the weekend.",
+            ),
         ];
+
+        let mut collection_members = BTreeMap::new();
+        collection_members.insert(
+            "col-scifi-epics".to_owned(),
+            vec![
+                "mov-dune-part-two".to_owned(),
+                "mov-blade-runner-2049".to_owned(),
+                "mov-arrival".to_owned(),
+            ],
+        );
+        collection_members.insert(
+            "pl-weekend-watch".to_owned(),
+            vec!["mov-dune-part-two".to_owned()],
+        );
 
         Self {
             libraries,
             items,
+            collection_members,
             quick_connect: BTreeMap::new(),
             next_qc_seq: 1,
+            next_playlist_seq: 1,
         }
+    }
+}
+
+pub(crate) fn collection_item(id: &str, name: &str, item_type: &str, overview: &str) -> MockItem {
+    let mut image_tags = BTreeMap::new();
+    image_tags.insert("Primary".to_owned(), format!("tag-{id}"));
+    MockItem {
+        id: id.to_owned(),
+        parent_library_id: "lib-collections".to_owned(),
+        series_id: None,
+        season_id: None,
+        container: "mp4".to_owned(),
+        date_created_order: 100,
+        name: name.to_owned(),
+        item_type: item_type.to_owned(),
+        series_name: None,
+        parent_index_number: None,
+        index_number: None,
+        production_year: None,
+        run_time_ticks: None,
+        overview: Some(overview.to_owned()),
+        taglines: Vec::new(),
+        official_rating: None,
+        community_rating: None,
+        critic_rating: None,
+        genres: Vec::new(),
+        studios: Vec::new(),
+        people: Vec::new(),
+        user_data: MockUserData {
+            playback_position_ticks: 0,
+            played: false,
+            is_favorite: false,
+            unplayed_item_count: None,
+        },
+        image_tags,
+        backdrop_image_tags: vec![format!("bd-{id}")],
+        media_streams: Vec::new(),
+        chapters: Vec::new(),
+        provider_ids: BTreeMap::new(),
     }
 }
 

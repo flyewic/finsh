@@ -5,7 +5,7 @@ import { Avatar } from "../ui/Avatar";
 import { focusRing } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { openPalette } from "./Palette";
-import { adminLinks, discoverLinks, favorites, home, linkKey, type SectionLink, settings, useLibraryLinks } from "./sections";
+import { adminLinks, collections, discoverLinks, favorites, home, linkKey, type SectionLink, settings, useLibraryLinks } from "./sections";
 import { WindowBar } from "./WindowBar";
 import { Press } from "../ui/Press";
 
@@ -58,7 +58,7 @@ export function Sidebar() {
         </Press>
       </View>
       <Scroll class="flex-1" contentClass="gap-0.5 px-2 py-2">
-        <Each of={[home, favorites, ...discoverLinks()]} key={linkKey}>
+        <Each of={[home, favorites, collections, ...discoverLinks()]} key={linkKey}>
           {(link) => <NavRow link={link()} />}
         </Each>
         <If when={libraries().length > 0}>

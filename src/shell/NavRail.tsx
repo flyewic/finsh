@@ -6,7 +6,7 @@ import { focusRing } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Press } from "../ui/Press";
 import { AccountButton } from "./AccountButton";
-import { adminLinks, discoverLinks, favorites, home, linkKey, search, type SectionLink, settings, useLibraryLinks } from "./sections";
+import { adminLinks, collections, discoverLinks, favorites, home, linkKey, search, type SectionLink, settings, useLibraryLinks } from "./sections";
 import { WindowBar } from "./WindowBar";
 
 function RailButton(props: { link: SectionLink }) {
@@ -45,7 +45,7 @@ export function NavRail() {
     >
       <WindowBar />
       <Scroll class="flex-1" contentClass="gap-1 px-2 py-2">
-        <Each of={[home, search, favorites, ...discoverLinks(), ...libraries(), ...adminLinks()]} key={linkKey}>
+        <Each of={[home, search, favorites, collections, ...discoverLinks(), ...libraries(), ...adminLinks()]} key={linkKey}>
           {(link) => <RailButton link={link()} />}
         </Each>
       </Scroll>

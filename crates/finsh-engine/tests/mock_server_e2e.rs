@@ -571,5 +571,35 @@ mod tests {
         engine
             .admin_refresh_item(&ItemId("mov-dune-part-two".to_owned()))
             .expect("refresh item metadata");
+
+        // Collections & Playlists browse + create + add items
+        let collections = engine
+            .query_items(&LibraryQuery {
+                include_item_types: vec![MediaKind::BoxSet],
+                ..LibraryQuery::default()
+            })
+            .expect("query box sets");
+        assert_eq!(collections.total_count, 1);
+        let col_items = engine
+            .query_items(&LibraryQuery {
+                parent_id: Some(collections.items[0].id.clone()),
+                ..LibraryQuery::default()
+            })
+            .expect("query box set members");
+        assert_eq!(col_items.total_count, 3);
+
+        let pl_id = engine
+            .create_playlist("Night Watch", &[ItemId("mov-arrival".to_owned())])
+            .expect("create playlist");
+        engine
+            .add_to_playlist(&pl_id, &[ItemId("mov-dune-part-two".to_owned())])
+            .expect("add to playlist");
+        let pl_items = engine
+            .query_items(&LibraryQuery {
+                parent_id: Some(pl_id),
+                ..LibraryQuery::default()
+            })
+            .expect("query playlist members");
+        assert_eq!(pl_items.total_count, 2);
     }
 }

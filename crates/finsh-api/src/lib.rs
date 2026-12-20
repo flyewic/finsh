@@ -563,6 +563,38 @@ pub trait JellyfinClient {
     ) -> Result<(), ApiError> {
         Ok(())
     }
+
+    /// Creates a new Jellyfin playlist (`POST /Playlists`) and returns its created item ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn create_playlist(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _user_id: &UserId,
+        _name: &str,
+        _item_ids: &[ItemId],
+    ) -> Result<ItemId, ApiError> {
+        Ok(ItemId(String::new()))
+    }
+
+    /// Adds items to an existing Jellyfin playlist (`POST /Playlists/{id}/Items`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn add_to_playlist(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _user_id: &UserId,
+        _playlist_id: &ItemId,
+        _item_ids: &[ItemId],
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
 }
 
 /// Builds deterministic Jellyfin primary image URLs with optional cache tags and max width.

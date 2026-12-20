@@ -1,7 +1,7 @@
 // View models the screens draw. Field names follow the `finsh_core` structs in
 // camelCase. `data/bridge.ts` maps server data to them, `data/demo.ts` the sample library.
 
-export type MediaKind = "movie" | "series" | "season" | "episode" | "album" | "audio" | "other";
+export type MediaKind = "movie" | "series" | "season" | "episode" | "album" | "audio" | "box_set" | "playlist" | "other";
 export type LibraryKind = "movies" | "shows" | "music" | "live_tv" | "other";
 
 /** Stand-in artwork colors, drawn until (or instead of) the server's images. */

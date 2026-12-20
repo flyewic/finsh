@@ -422,6 +422,12 @@ export function liveSource(session: FinshSession): Source {
     async setFavorite(id, favorite) {
       await call(session.setFavoriteJson(id, favorite ? "favorite" : "unfavorite"));
     },
+    async createPlaylist(name, itemIds) {
+      return call<string>(session.createPlaylistJson(name, itemIds.join(",")));
+    },
+    async addToPlaylist(playlistId, itemIds) {
+      await call(session.addToPlaylistJson(playlistId, itemIds.join(",")));
+    },
     similar: async (id) => (await call<WireItem[]>(session.getSimilarItemsJson(id, SIMILAR_LIMIT))).map(item),
     personItems: async (id) => (await call<WireItem[]>(session.getPersonItemsJson(id, PERSON_LIMIT))).map(item),
     segments: async (id) =>
