@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { computed, Text, View } from "nsh";
 import { artFor } from "../data/bridge";
 import { libraryIcon, useLibraries } from "../shell/sections";
 import { Hub, openItem, openLibrary } from "../store";
@@ -66,8 +66,16 @@ function LatestRail(props: { library: LibraryView; items: MediaItem[] }) {
 export function Home() {
   const hub = Hub()!;
   const libraries = useLibraries();
-  const latest = () => (hub()?.latest ?? []).filter(({ library }) => library.kind !== "live_tv");
-  const newest = (id: string) => latest().find(({ library }) => library.id === id)?.items[0];
+  const latest = computed(() => (hub()?.latest ?? []).filter(({ library }) => library.kind !== "live_tv"));
+  const newestByLibrary = computed(() => {
+    const map = new Map<string, MediaItem>();
+    for (const row of latest()) {
+      const first = row.items[0];
+      if (first) map.set(row.library.id, first);
+    }
+    return map;
+  });
+  const newest = (id: string) => newestByLibrary().get(id);
 
   return (
     <Page testID="home" title={isCompact() ? "Home" : undefined} corner={<AccountButton size={32} class="size-11" />}>

@@ -13,9 +13,9 @@ use std::path::PathBuf;
 use std::pin::Pin;
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 use std::process::Command;
-#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-use std::sync::OnceLock;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{OnceLock, mpsc};
 #[cfg(not(target_arch = "wasm32"))]
 use std::task::{Context, Poll, Waker};
 #[cfg(not(target_arch = "wasm32"))]
@@ -30,7 +30,10 @@ use finsh_core::{
 };
 use finsh_core::{DeviceProfile, ServerProfile};
 #[cfg(not(target_arch = "wasm32"))]
-use finsh_engine::{NativeEngine, urls};
+use finsh_engine::{
+    HttpJellyfinClient, HttpRatingsClient, HttpSeerrClient, JellyfinClient as _, NativeEngine,
+    fetch_home_hub, resolve_server_profile_with_api, urls,
+};
 use nsh_core::prelude::*;
 use serde::Serialize;
 
@@ -88,7 +91,44 @@ impl<T> Future for BlockingFuture<T> {
     }
 }
 
-/// Runs a blocking closure on a dedicated OS thread without blocking the UI or async executor.
+#[cfg(not(target_arch = "wasm32"))]
+const WORKER_POOL_SIZE: usize = 6;
+
+#[cfg(not(target_arch = "wasm32"))]
+type BlockingJob = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn blocking_pool() -> &'static Mutex<mpsc::Sender<BlockingJob>> {
+    static POOL: OnceLock<Mutex<mpsc::Sender<BlockingJob>>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<BlockingJob>();
+        let rx = Arc::new(Mutex::new(rx));
+        for idx in 0..WORKER_POOL_SIZE {
+            let worker_rx = Arc::clone(&rx);
+            drop(
+                thread::Builder::new()
+                    .name(format!("finsh-io-{idx}"))
+                    .spawn(move || {
+                        loop {
+                            let job = {
+                                let Ok(guard) = worker_rx.lock() else {
+                                    break;
+                                };
+                                match guard.recv() {
+                                    Ok(job) => job,
+                                    Err(_) => break,
+                                }
+                            };
+                            job();
+                        }
+                    }),
+            );
+        }
+        Mutex::new(tx)
+    })
+}
+
+/// Runs a blocking closure on the shared fixed-size I/O worker pool without blocking the UI thread.
 #[cfg(not(target_arch = "wasm32"))]
 fn offload_blocking<T, F>(work: F) -> BlockingFuture<T>
 where
@@ -100,7 +140,7 @@ where
         waker: None,
     }));
     let worker_slot = Arc::clone(&slot);
-    thread::spawn(move || {
+    let job: BlockingJob = Box::new(move || {
         let value = work();
         let waker = if let Ok(mut guard) = worker_slot.lock() {
             guard.result = Some(value);
@@ -112,7 +152,47 @@ where
             w.wake();
         }
     });
+    if let Ok(tx) = blocking_pool().lock() {
+        drop(tx.send(job));
+    }
     BlockingFuture { slot }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn snapshot_api(engine: &Mutex<NativeEngine>) -> Result<HttpJellyfinClient, String> {
+    let guard = engine
+        .lock()
+        .map_err(|_poisoned| "engine lock poisoned".to_owned())?;
+    Ok(guard.clone_http_client())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn snapshot_creds(
+    engine: &Mutex<NativeEngine>,
+) -> Result<(HttpJellyfinClient, ServerProfile, UserId, String), String> {
+    let guard = engine
+        .lock()
+        .map_err(|_poisoned| "engine lock poisoned".to_owned())?;
+    let (server, user_id, token) = guard.active_credentials().map_err(|err| err.to_string())?;
+    Ok((guard.clone_http_client(), server, user_id, token))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn snapshot_seerr(engine: &Mutex<NativeEngine>) -> Result<HttpSeerrClient, String> {
+    let guard = engine
+        .lock()
+        .map_err(|_poisoned| "engine lock poisoned".to_owned())?;
+    guard
+        .seerr_client()
+        .ok_or_else(|| "seerr is not configured".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn snapshot_ratings(engine: &Mutex<NativeEngine>) -> Result<HttpRatingsClient, String> {
+    let guard = engine
+        .lock()
+        .map_err(|_poisoned| "engine lock poisoned".to_owned())?;
+    Ok(guard.ratings_client())
 }
 
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
@@ -207,7 +287,7 @@ struct SessionMeta {
 #[derive(Debug)]
 #[class]
 pub struct FinshSession {
-    meta: Arc<Mutex<SessionMeta>>,
+    meta: Arc<RwLock<SessionMeta>>,
     #[cfg(not(target_arch = "wasm32"))]
     engine: Option<Arc<Mutex<NativeEngine>>>,
 }
@@ -223,7 +303,7 @@ fn clone_engine(this: &Instance<FinshSession>) -> Option<Arc<Mutex<NativeEngine>
     this.with(|s| s.engine.as_ref().map(Arc::clone))
 }
 
-fn clone_meta(this: &Instance<FinshSession>) -> Arc<Mutex<SessionMeta>> {
+fn clone_meta(this: &Instance<FinshSession>) -> Arc<RwLock<SessionMeta>> {
     this.with(|s| Arc::clone(&s.meta))
 }
 
@@ -255,7 +335,7 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         let initial_meta = SessionMeta::default();
         Self {
-            meta: Arc::new(Mutex::new(initial_meta)),
+            meta: Arc::new(RwLock::new(initial_meta)),
             #[cfg(not(target_arch = "wasm32"))]
             engine,
         }
@@ -265,7 +345,7 @@ impl FinshSession {
     pub fn set_server_url(&self, raw: String) -> bool {
         match ServerProfile::new("active", "Server", raw) {
             Ok(profile) => {
-                if let Ok(mut meta) = self.meta.lock() {
+                if let Ok(mut meta) = self.meta.write() {
                     meta.server = Some(profile);
                     true
                 } else {
@@ -280,7 +360,7 @@ impl FinshSession {
     #[getter]
     pub fn server_url(&self) -> String {
         self.meta
-            .lock()
+            .read()
             .ok()
             .and_then(|meta| meta.server.as_ref().map(|s| s.base_url.clone()))
             .unwrap_or_default()
@@ -290,7 +370,7 @@ impl FinshSession {
     #[getter]
     pub fn username(&self) -> String {
         self.meta
-            .lock()
+            .read()
             .ok()
             .and_then(|meta| meta.username.clone())
             .unwrap_or_default()
@@ -299,7 +379,7 @@ impl FinshSession {
     /// Returns whether a user session is active.
     #[getter]
     pub fn is_signed_in(&self) -> bool {
-        self.meta.lock().is_ok_and(|meta| meta.username.is_some())
+        self.meta.read().is_ok_and(|meta| meta.username.is_some())
     }
 
     /// Lists publicly visible users on `raw_url` (`GET /Users/Public`) for profile-picker sign-in.
@@ -314,10 +394,11 @@ impl FinshSession {
                     Ok(p) => p,
                     Err(err) => return encode_err(err.to_string()),
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let api = match snapshot_api(&engine) {
+                    Ok(a) => a,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.get_public_users(&profile) {
+                match api.get_public_users(&profile) {
                     Ok(users) => encode_ok(users),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -374,7 +455,7 @@ impl FinshSession {
                 };
                 match guard.switch_account(&ServerId(server_id), &UserId(user_id)) {
                     Ok(summary) => {
-                        if let Ok(mut m) = meta.lock() {
+                        if let Ok(mut m) = meta.write() {
                             m.server = Some(summary.server.clone());
                             m.username = Some(summary.username.clone());
                             m.access_token = guard.active_access_token();
@@ -412,7 +493,7 @@ impl FinshSession {
                 match guard.remove_account(&ServerId(server_id), &UserId(user_id)) {
                     Ok(()) => {
                         if guard.session().is_none()
-                            && let Ok(mut m) = meta.lock()
+                            && let Ok(mut m) = meta.write()
                         {
                             m.username = None;
                             m.access_token = None;
@@ -443,10 +524,11 @@ impl FinshSession {
                     Ok(p) => p,
                     Err(err) => return encode_err(err.to_string()),
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let api = match snapshot_api(&engine) {
+                    Ok(a) => a,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.probe_server(&profile) {
+                match api.get_public_info(&profile) {
                     Ok(info) => encode_ok(info),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -478,12 +560,21 @@ impl FinshSession {
                     Ok(p) => p,
                     Err(err) => return encode_err(err.to_string()),
                 };
+                let api = match snapshot_api(&engine) {
+                    Ok(a) => a,
+                    Err(err) => return encode_err(err),
+                };
+                let server = resolve_server_profile_with_api(&api, profile);
+                let auth = match api.authenticate_by_name(&server, &username, &password) {
+                    Ok(a) => a,
+                    Err(err) => return encode_err(err.to_string()),
+                };
                 let Ok(mut guard) = engine.lock() else {
                     return encode_err("engine lock poisoned");
                 };
-                match guard.sign_in(profile, &username, &password) {
+                match guard.finish_sign_in(server, auth) {
                     Ok(summary) => {
-                        if let Ok(mut m) = meta.lock() {
+                        if let Ok(mut m) = meta.write() {
                             m.server = Some(summary.server.clone());
                             m.username = Some(summary.username.clone());
                             m.access_token = guard.active_access_token();
@@ -514,10 +605,11 @@ impl FinshSession {
                     Ok(p) => p,
                     Err(err) => return encode_err(err.to_string()),
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let api = match snapshot_api(&engine) {
+                    Ok(a) => a,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.initiate_quick_connect(&profile) {
+                match api.initiate_quick_connect(&profile) {
                     Ok(state) => encode_ok(state),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -547,10 +639,11 @@ impl FinshSession {
                     Ok(p) => p,
                     Err(err) => return encode_err(err.to_string()),
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let api = match snapshot_api(&engine) {
+                    Ok(a) => a,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.poll_quick_connect(&profile, &secret) {
+                match api.poll_quick_connect(&profile, &secret) {
                     Ok(state) => encode_ok(state),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -581,12 +674,21 @@ impl FinshSession {
                     Ok(p) => p,
                     Err(err) => return encode_err(err.to_string()),
                 };
+                let api = match snapshot_api(&engine) {
+                    Ok(a) => a,
+                    Err(err) => return encode_err(err),
+                };
+                let server = resolve_server_profile_with_api(&api, profile);
+                let auth = match api.authenticate_quick_connect(&server, &secret) {
+                    Ok(a) => a,
+                    Err(err) => return encode_err(err.to_string()),
+                };
                 let Ok(mut guard) = engine.lock() else {
                     return encode_err("engine lock poisoned");
                 };
-                match guard.complete_quick_connect(profile, &secret) {
+                match guard.finish_sign_in(server, auth) {
                     Ok(summary) => {
-                        if let Ok(mut m) = meta.lock() {
+                        if let Ok(mut m) = meta.write() {
                             m.server = Some(summary.server.clone());
                             m.username = Some(summary.username.clone());
                             m.access_token = guard.active_access_token();
@@ -620,7 +722,7 @@ impl FinshSession {
                         return encode_err(err.to_string());
                     }
                 }
-                if let Ok(mut m) = meta.lock() {
+                if let Ok(mut m) = meta.write() {
                     m.username = None;
                     m.access_token = None;
                 }
@@ -631,7 +733,7 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let meta = clone_meta(&this);
-            if let Ok(mut m) = meta.lock() {
+            if let Ok(mut m) = meta.write() {
                 m.username = None;
             }
             encode_ok(true)
@@ -646,12 +748,23 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(mut guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
                 let limit = usize::try_from(row_limit).unwrap_or(12);
-                match guard.load_home_hub(limit) {
-                    Ok(hub) => encode_ok(hub),
+                match fetch_home_hub(&api, &server, &user_id, &token, limit) {
+                    Ok(hub) => {
+                        if let Ok(mut guard) = engine.lock() {
+                            drop(guard.save_home_hub_cache(
+                                &server.id,
+                                &user_id,
+                                &hub.libraries,
+                                &hub.continue_watching,
+                            ));
+                        }
+                        encode_ok(hub)
+                    }
                     Err(err) => encode_err(err.to_string()),
                 }
             })
@@ -692,10 +805,11 @@ impl FinshSession {
                     start_index,
                     limit,
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.query_items(&query) {
+                match api.query_items(&server, &token, &user_id, &query) {
                     Ok(page) => encode_ok(page),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -768,10 +882,11 @@ impl FinshSession {
                     start_index,
                     limit,
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.query_items(&query) {
+                match api.query_items(&server, &token, &user_id, &query) {
                     Ok(page) => encode_ok(page),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -812,10 +927,11 @@ impl FinshSession {
                     query.include_item_types =
                         vec![MediaKind::Movie, MediaKind::Series, MediaKind::Album];
                 }
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.query_items(&query) {
+                match api.query_items(&server, &token, &user_id, &query) {
                     Ok(page) => encode_ok(page),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -837,10 +953,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.get_item_detail(&ItemId(item_id)) {
+                match api.get_item_detail(&server, &token, &user_id, &ItemId(item_id)) {
                     Ok(detail) => encode_ok(detail),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -862,10 +979,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.get_seasons(&ItemId(series_id)) {
+                match api.get_seasons(&server, &token, &user_id, &ItemId(series_id)) {
                     Ok(seasons) => encode_ok(seasons),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -891,11 +1009,18 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
                 let season = (!season_id.is_empty()).then_some(ItemId(season_id));
-                match guard.get_episodes(&ItemId(series_id), season.as_ref()) {
+                match api.get_episodes(
+                    &server,
+                    &token,
+                    &user_id,
+                    &ItemId(series_id),
+                    season.as_ref(),
+                ) {
                     Ok(episodes) => encode_ok(episodes),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -988,10 +1113,11 @@ impl FinshSession {
                     audio_stream_index: u32::try_from(audio_index).ok(),
                     subtitle_selection,
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.resolve_playback(&request) {
+                match api.resolve_playback(&server, &token, &user_id, &request) {
                     Ok(plan) => encode_ok(plan),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1029,13 +1155,14 @@ impl FinshSession {
                     Ok(r) => r,
                     Err(err) => return encode_err(format!("invalid playback report: {err}")),
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
                 let res = match event.as_str() {
-                    "start" => guard.report_playback_start(&report),
-                    "progress" => guard.report_playback_progress(&report),
-                    "stopped" => guard.report_playback_stopped(&report),
+                    "start" => api.report_playback_start(&server, &token, &report),
+                    "progress" => api.report_playback_progress(&server, &token, &report),
+                    "stopped" => api.report_playback_stopped(&server, &token, &report),
                     other => return encode_err(format!("unknown playback event `{other}`")),
                 };
                 match res {
@@ -1065,10 +1192,11 @@ impl FinshSession {
                 } else {
                     PlayedMark::Played
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.set_played(&ItemId(item_id), mark) {
+                match api.set_played(&server, &token, &user_id, &ItemId(item_id), mark) {
                     Ok(()) => encode_ok(true),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1095,10 +1223,11 @@ impl FinshSession {
                 } else {
                     FavoriteMark::Favorite
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.set_favorite(&ItemId(item_id), mark) {
+                match api.set_favorite(&server, &token, &user_id, &ItemId(item_id), mark) {
                     Ok(()) => encode_ok(true),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1124,11 +1253,12 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
                 let lim = usize::try_from(limit).unwrap_or(12);
-                match guard.get_similar_items(&ItemId(item_id), lim) {
+                match api.get_similar_items(&server, &token, &user_id, &ItemId(item_id), lim) {
                     Ok(items) => encode_ok(items),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1154,11 +1284,12 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
                 let lim = usize::try_from(limit).unwrap_or(24);
-                match guard.get_person_items(&ItemId(person_id), lim) {
+                match api.get_person_items(&server, &token, &user_id, &ItemId(person_id), lim) {
                     Ok(items) => encode_ok(items),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1180,10 +1311,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.get_media_segments(&ItemId(item_id)) {
+                match api.get_media_segments(&server, &token, &ItemId(item_id)) {
                     Ok(segments) => encode_ok(segments),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1292,10 +1424,20 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
+                let expected_key = {
+                    let Ok(guard) = engine.lock() else {
+                        return encode_err("engine lock poisoned");
+                    };
+                    guard.active_seerr_key()
+                };
+                let client = match HttpSeerrClient::authenticate_plex(&base_url, &plex_token) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err.to_string()),
+                };
                 let Ok(mut guard) = engine.lock() else {
                     return encode_err("engine lock poisoned");
                 };
-                match guard.seerr_auth_plex(&base_url, &plex_token) {
+                match guard.install_seerr_client(&expected_key, client) {
                     Ok(()) => encode_ok(true),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1322,10 +1464,21 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
+                let expected_key = {
+                    let Ok(guard) = engine.lock() else {
+                        return encode_err("engine lock poisoned");
+                    };
+                    guard.active_seerr_key()
+                };
+                let client = match HttpSeerrClient::authenticate_local(&base_url, &email, &password)
+                {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err.to_string()),
+                };
                 let Ok(mut guard) = engine.lock() else {
                     return encode_err("engine lock poisoned");
                 };
-                match guard.seerr_auth_local(&base_url, &email, &password) {
+                match guard.install_seerr_client(&expected_key, client) {
                     Ok(()) => encode_ok(true),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1352,10 +1505,21 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
+                let expected_key = {
+                    let Ok(guard) = engine.lock() else {
+                        return encode_err("engine lock poisoned");
+                    };
+                    guard.active_seerr_key()
+                };
+                let client =
+                    match HttpSeerrClient::authenticate_jellyfin(&base_url, &username, &password) {
+                        Ok(c) => c,
+                        Err(err) => return encode_err(err.to_string()),
+                    };
                 let Ok(mut guard) = engine.lock() else {
                     return encode_err("engine lock poisoned");
                 };
-                match guard.seerr_auth_jellyfin(&base_url, &username, &password) {
+                match guard.install_seerr_client(&expected_key, client) {
                     Ok(()) => encode_ok(true),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1382,10 +1546,11 @@ impl FinshSession {
                     "tv" => finsh_engine::SeerrDiscoverKind::Tv,
                     _ => finsh_engine::SeerrDiscoverKind::Trending,
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let client = match snapshot_seerr(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.seerr_discover(discover_kind, page) {
+                match client.discover(discover_kind, page) {
                     Ok(items) => encode_ok(items),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1407,10 +1572,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let client = match snapshot_seerr(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.seerr_search(&query, page) {
+                match client.search(&query, page) {
                     Ok(items) => encode_ok(items),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1459,10 +1625,11 @@ impl FinshSession {
                     .split(',')
                     .filter_map(|s| s.trim().parse::<u32>().ok())
                     .collect();
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let client = match snapshot_seerr(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.seerr_request(mt, id_u64, &seasons) {
+                match client.request_media(mt, id_u64, &seasons) {
                     Ok(req) => encode_ok(req),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1484,10 +1651,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let client = match snapshot_seerr(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.seerr_list_requests(take) {
+                match client.list_requests(take) {
                     Ok(reqs) => encode_ok(reqs),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1509,10 +1677,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let client = match snapshot_seerr(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.seerr_tv_seasons(tmdb_id) {
+                match client.get_tv_seasons(tmdb_id) {
                     Ok(seasons) => encode_ok(seasons),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1853,10 +2022,11 @@ impl FinshSession {
                 } else {
                     MediaKind::Series
                 };
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let client = match snapshot_ratings(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                encode_ok(guard.fetch_external_ratings(media_kind, &provider_ids))
+                encode_ok(client.fetch(media_kind, &provider_ids))
             })
             .await
         }
@@ -1871,7 +2041,7 @@ impl FinshSession {
     pub fn primary_image_url(&self, item_id: String, tag: String, max_width: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Ok(meta) = self.meta.lock() else {
+            let Ok(meta) = self.meta.read() else {
                 return String::new();
             };
             let Some(server) = &meta.server else {
@@ -1892,7 +2062,7 @@ impl FinshSession {
     pub fn backdrop_image_url(&self, item_id: String, tag: String, max_width: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Ok(meta) = self.meta.lock() else {
+            let Ok(meta) = self.meta.read() else {
                 return String::new();
             };
             let Some(server) = &meta.server else {
@@ -1919,7 +2089,7 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Ok(meta) = self.meta.lock() else {
+            let Ok(meta) = self.meta.read() else {
                 return String::new();
             };
             let Some(server) = &meta.server else {
@@ -1945,7 +2115,7 @@ impl FinshSession {
     pub fn trickplay_tile_url(&self, item_id: String, width: u32, tile_index: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Ok(meta) = self.meta.lock() else {
+            let Ok(meta) = self.meta.read() else {
                 return String::new();
             };
             let Some(server) = &meta.server else {
@@ -1977,7 +2147,7 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Ok(meta) = self.meta.lock() else {
+            let Ok(meta) = self.meta.read() else {
                 return String::new();
             };
             let Some(server) = &meta.server else {

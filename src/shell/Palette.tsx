@@ -1,4 +1,4 @@
-import { cleanup, keymap, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, keymap, signal, Text, untracked, View } from "nsh";
 import { Command, type CommandItem, Dialog } from "nsh/base";
 import { errorText } from "../data/bridge";
 import { createPager } from "../data/pager";
@@ -86,7 +86,7 @@ function Panel(props: { close: () => void }) {
   }
   const pager = createPager(() => (query() ? { search: query(), sort: "title" } : null), RESULTS);
 
-  const switches = () =>
+  const switches = computed(() =>
     otherAccounts().map(
       (saved, i): Entry => ({
         id: `account:${saved.id}`,
@@ -98,9 +98,10 @@ function Panel(props: { close: () => void }) {
         shortcut: i === 0 ? "mod+shift+p" : undefined,
         run: () => swapTo(saved),
       }),
-    );
+    ),
+  );
 
-  const commands = (): Entry[] => [
+  const commands = computed((): Entry[] => [
     ...(hub()?.continueWatching ?? []).slice(0, RESUMES).map(
       (item): Entry => ({
         id: `resume:${item.id}`,
@@ -193,10 +194,10 @@ function Panel(props: { close: () => void }) {
     mode() === "demo"
       ? { id: "leave", group: "Actions", label: "Leave Demo", keywords: ["sign in", "exit"], icon: "logOut", run: leaveDemo }
       : { id: "leave", group: "Actions", label: "Sign Out", keywords: ["log out", "exit"], icon: "logOut", run: signOut },
-  ];
+  ]);
 
   /** Too many to list before the user types. */
-  const hidden = (): Entry[] => [
+  const hidden = computed((): Entry[] => [
     ...switches().slice(QUICK_ACCOUNTS),
     { id: "add", group: "Accounts", label: "Add Account", keywords: ["server", "user", "sign"], icon: "plus", run: () => openConnect() },
     ...layoutChoices.map(({ value, label }): Entry => ({
@@ -207,15 +208,21 @@ function Panel(props: { close: () => void }) {
       icon: layoutChoice() === value ? "check" : "layout",
       run: () => chooseLayout(value),
     })),
-  ];
+  ]);
 
-  const entries = (): Entry[] => {
+  const searchable = computed(() =>
+    [...commands(), ...hidden()].map((item) => ({
+      entry: item,
+      tokens: [item.label, ...(item.keywords ?? [])].join(" ").toLowerCase().split(/\s+/),
+    })),
+  );
+
+  const entries = computed((): Entry[] => {
     const words = text().toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) return commands();
-    const matches = [...commands(), ...hidden()].filter((entry) => {
-      const hay = [entry.label, ...(entry.keywords ?? [])].join(" ").toLowerCase().split(/\s+/);
-      return words.every((word) => hay.some((candidate) => candidate.startsWith(word)));
-    });
+    const matches = searchable()
+      .filter(({ tokens }) => words.every((word) => tokens.some((candidate) => candidate.startsWith(word))))
+      .map(({ entry: item }) => item);
     const found = pager.items().map(
       (item): Entry => ({
         id: `item:${item.id}`,
@@ -246,8 +253,16 @@ function Panel(props: { close: () => void }) {
       });
     }
     return [...matches, ...found];
-  };
-  const entry = (id: string | null) => entries().find((candidate) => candidate.id === id);
+  });
+  const entryMap = computed(() => {
+    const map = new Map<string, Entry>();
+    for (const item of entries()) map.set(item.id, item);
+    return map;
+  });
+  const entry = (id: string | null) => (id === null ? undefined : entryMap().get(id));
+  const commandItems = computed(() =>
+    entries().map(({ id, label, group, keywords, shortcut }) => ({ id, label, group, keywords, shortcut })),
+  );
   const searching = () => text().trim() !== query() || pager.loading();
 
   async function choose(id: string) {
@@ -283,7 +298,7 @@ function Panel(props: { close: () => void }) {
       testID="palette"
       accessibilityLabel="Commands and library items"
       searchAccessibilityLabel="Search commands and your library"
-      items={entries().map(({ id, label, group, keywords, shortcut }) => ({ id, label, group, keywords, shortcut }))}
+      items={commandItems()}
       filterable={false}
       loading={searching()}
       query={text()}

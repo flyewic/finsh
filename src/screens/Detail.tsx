@@ -1,4 +1,4 @@
-import { type JSX, openUrl, platform, resource, safeArea, Scroll, signal, Text, untracked, View } from "nsh";
+import { computed, type JSX, openUrl, platform, resource, safeArea, Scroll, signal, Text, untracked, View } from "nsh";
 import { Avatar } from "nsh/base";
 import { errorText } from "../data/bridge";
 import { clock, episodeCode, percent, plural, runtime } from "../format";
@@ -23,6 +23,10 @@ import { Press } from "../ui/Press";
 
 /** More seasons than this go in a drop-down. */
 const MAX_SEASON_TABS = 5;
+const INITIAL_EPISODES = 25;
+const EPISODE_STEP = 25;
+const INITIAL_TRACKS = 30;
+const TRACK_STEP = 30;
 
 function Section(props: { title: string; children?: JSX.Element }) {
   return (
@@ -123,8 +127,15 @@ function EpisodeRow(props: { episode: MediaItem; onError: (error: unknown) => vo
 
 function Episodes(props: { model: Seasons; onError: (error: unknown) => void }) {
   const { model } = props;
-  const options = () => (model.seasons() ?? []).map((season) => ({ value: season.id, label: season.title }));
+  const options = computed(() => (model.seasons() ?? []).map((season) => ({ value: season.id, label: season.title })));
   const failed = () => model.seasons.error() ?? model.episodes.error();
+  const episodeLimit = signal(INITIAL_EPISODES);
+  const selectSeason = (id: string) => {
+    episodeLimit.set(INITIAL_EPISODES);
+    model.select(id);
+  };
+  const visibleEpisodes = computed(() => (model.current() ?? []).slice(0, episodeLimit()));
+  const remainingEpisodes = computed(() => Math.max(0, (model.current()?.length ?? 0) - visibleEpisodes().length));
   return (
     <Section title="Episodes">
       <If when={options().length > 1}>
@@ -132,11 +143,11 @@ function Episodes(props: { model: Seasons; onError: (error: unknown) => void }) 
           when={options().length <= MAX_SEASON_TABS && !isCompact()}
           else={
             <View class="flex-row">
-              <Select label="Season" options={options()} value={model.selected()} onChange={model.select} />
+              <Select label="Season" options={options()} value={model.selected()} onChange={selectSeason} />
             </View>
           }
         >
-          <Segmented label="Season" options={options()} value={model.selected()} onChange={model.select} />
+          <Segmented label="Season" options={options()} value={model.selected()} onChange={selectSeason} />
         </If>
       </If>
       <If
@@ -162,9 +173,16 @@ function Episodes(props: { model: Seasons; onError: (error: unknown) => void }) 
         }
       >
         <View class="gap-1">
-          <Each of={model.current()} key={(episode) => episode.id}>
+          <Each of={visibleEpisodes()} key={(episode) => episode.id}>
             {(episode) => <EpisodeRow episode={episode()} onError={props.onError} />}
           </Each>
+          <If when={remainingEpisodes() > 0}>
+            <Button
+              label={`Show ${Math.min(EPISODE_STEP, remainingEpisodes())} more episodes`}
+              onPress={() => episodeLimit.update((n) => n + EPISODE_STEP)}
+              class="mt-2 self-start"
+            />
+          </If>
         </View>
       </If>
     </Section>
@@ -178,6 +196,9 @@ function AlbumTracks(props: { id: string }) {
     const page = await library.items({ parentId: id, kinds: ["audio"], sort: "title", start: 0, limit: 200 });
     return page.items;
   });
+  const trackLimit = signal(INITIAL_TRACKS);
+  const visibleTracks = computed(() => (tracks() ?? []).slice(0, trackLimit()));
+  const remainingTracks = computed(() => Math.max(0, (tracks()?.length ?? 0) - visibleTracks().length));
   return (
     <Section title="Tracks">
       <If
@@ -192,7 +213,7 @@ function AlbumTracks(props: { id: string }) {
           {tracks()?.length ? "Finsh can't play music yet." : "The server lists no tracks for this album."}
         </Text>
         <View>
-          <Each of={tracks()} key={(track) => track.id}>
+          <Each of={visibleTracks()} key={(track) => track.id}>
             {(track, index) => (
               <View class="min-h-11 flex-row items-center gap-3">
                 <Text class="w-6 text-right text-sm tabular-nums text-muted-foreground">{index() + 1}</Text>
@@ -201,6 +222,13 @@ function AlbumTracks(props: { id: string }) {
               </View>
             )}
           </Each>
+          <If when={remainingTracks() > 0}>
+            <Button
+              label={`Show ${Math.min(TRACK_STEP, remainingTracks())} more tracks`}
+              onPress={() => trackLimit.update((n) => n + TRACK_STEP)}
+              class="mt-2 self-start"
+            />
+          </If>
         </View>
       </If>
     </Section>
@@ -210,7 +238,7 @@ function AlbumTracks(props: { id: string }) {
 function Cast(props: { people: Person[] }) {
   // One person can hold several credits.
   const personId = (key: string) => key.slice(key.indexOf(":") + 1);
-  const credits = () => props.people.map((person, i) => ({ ...person, id: `${i}:${person.id}` }));
+  const credits = computed(() => props.people.map((person, i) => ({ ...person, id: `${i}:${person.id}` })));
   return (
     <Rail title="Cast and Crew" items={credits()} shape="person">
       {(person) => (

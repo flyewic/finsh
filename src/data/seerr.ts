@@ -1,6 +1,7 @@
 // Seerr: finds and requests what the library doesn't have yet. Its sign-in belongs to the open account.
 import type { FinshSession } from "finsh-native";
 import type { Ratings, SeerrKind, SeerrSeason, SeerrStatus, SeerrTitle } from "../types";
+import { pause } from "./auth";
 import { artFor, BridgeError, call } from "./bridge";
 
 const POLL_MS = 2000;
@@ -97,7 +98,7 @@ export async function seerrPlexSignIn(
   const deadline = Date.now() + PIN_LIFETIME_MS;
   let failures = 0;
   while (!pin.auth_token) {
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    await pause(POLL_MS, signal);
     if (signal.aborted) return;
     if (Date.now() > deadline) throw new BridgeError("Plex didn't hear from you in time. Try again.", "pin expired");
     try {

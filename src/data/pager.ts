@@ -17,6 +17,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
   const error = signal<unknown>(undefined);
   let next = 0;
   let run = 0;
+  const seen = new Set<string>();
   let version = untracked(dataVersion);
 
   async function load(current: PagerQuery, start: number, limit = pageSize) {
@@ -30,10 +31,16 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
       if (id !== run) return;
       next = start + page.items.length;
       const kept = start ? items() : [];
-      const seen = new Set(kept.map((item) => item.id));
+      if (!start) seen.clear();
+      const added: MediaItem[] = [];
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        added.push(item);
+      }
       batch(() => {
         // A library that changed between pages can repeat an item.
-        items.set([...kept, ...page.items.filter((item) => !seen.has(item.id))]);
+        items.set(kept.length ? [...kept, ...added] : added);
         total.set(page.items.length ? page.total : next);
         state.set("ready");
       });
@@ -56,6 +63,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
       // Refreshing reloads everything already on screen, so the list doesn't shrink under the user.
       if (current) return void load(current, 0, refresh ? Math.max(pageSize, items().length) : pageSize);
       run++;
+      seen.clear();
       batch(() => {
         items.set([]);
         total.set(0);

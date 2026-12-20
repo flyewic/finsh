@@ -1,6 +1,7 @@
 import {
   batch,
   cleanup,
+  computed,
   effect,
   keymap,
   platform,
@@ -161,18 +162,33 @@ export function Player(props: { request: PlayRequest }) {
   const timelineWidth = signal(0);
   const hoverX = signal<number | null>(null);
   /** The moment the thumb is dragged to, or else the one under the mouse. */
-  const previewMs = () => {
+  const previewMs = computed(() => {
     const x = hoverX();
     if (scrub() !== null || x === null || !timelineWidth()) return scrub();
     return Math.max(0, Math.min(1, x / timelineWidth())) * playback.durationMs();
-  };
+  });
   const menuChange = (open: boolean) => {
     wake();
     menus.update((n) => Math.max(0, n + (open ? 1 : -1)));
   };
   const chapterAt = (ms: number) => playback.chapters().findLastIndex((chapter) => chapter.startMs <= ms);
-  const audioTracks = () => playback.plan()?.audioTracks ?? [];
-  const subtitleTracks = () => playback.plan()?.subtitleTracks ?? [];
+  const currentChapterIndex = computed(() => chapterAt(positionMs()));
+  const currentChapter = computed(() => playback.chapters()[currentChapterIndex()]);
+  const previewChapter = computed(() => playback.chapters()[chapterAt(previewMs() ?? 0)]);
+  const chapterMarkers = computed(() => playback.chapters().slice(1));
+  const chapterOptions = computed(() =>
+    playback.chapters().map((chapter, i) => ({
+      value: i,
+      title: `${clock(chapter.startMs)}  ${chapter.name}`,
+    })),
+  );
+  const audioTracks = computed(() => playback.plan()?.audioTracks ?? []);
+  const subtitleTracks = computed(() => playback.plan()?.subtitleTracks ?? []);
+  const audioOptions = computed(() => audioTracks().map((track) => ({ value: track.index, title: track.title })));
+  const subtitleOptions = computed(() => [
+    { value: NO_SUBTITLES, title: "Off" },
+    ...subtitleTracks().map((track) => ({ value: track.index, title: track.title })),
+  ]);
 
   return (
     <View
@@ -313,7 +329,7 @@ export function Player(props: { request: PlayRequest }) {
               </View>
             )}
           </If>
-          <If when={playback.chapters()[chapterAt(positionMs())]}>
+          <If when={currentChapter()}>
             {(chapter) => (
               <Text testID="player-chapter" class="truncate px-2 text-sm text-white/75">
                 {chapter().name}
@@ -335,7 +351,7 @@ export function Player(props: { request: PlayRequest }) {
                   ms={previewMs() ?? 0}
                   left={((previewMs() ?? 0) / Math.max(1, playback.durationMs())) * timelineWidth()}
                   width={timelineWidth()}
-                  chapter={playback.chapters()[chapterAt(previewMs() ?? 0)]}
+                  chapter={previewChapter()}
                   trickplay={playback.trickplay()}
                   sheetUrl={playback.previewSheet}
                 />
@@ -362,7 +378,7 @@ export function Player(props: { request: PlayRequest }) {
                 rangeClass="rounded-full bg-primary"
                 thumbClass={`size-4 rounded-full bg-white pointer-fine:size-3.5 ${focusRing}`}
               />
-              <Each of={playback.chapters().slice(1)}>
+              <Each of={chapterMarkers()}>
                 {(chapter) => (
                   <View
                     class="pointer-events-none absolute h-2 w-0.5 rounded-full bg-white/80"
@@ -388,11 +404,8 @@ export function Player(props: { request: PlayRequest }) {
                   icon="chapters"
                   label="Chapters"
                   align="start"
-                  options={playback.chapters().map((chapter, i) => ({
-                    value: i,
-                    title: `${clock(chapter.startMs)}  ${chapter.name}`,
-                  }))}
-                  value={chapterAt(positionMs())}
+                  options={chapterOptions()}
+                  value={currentChapterIndex()}
                   onChange={(index) => playback.seek(playback.chapters()[index]!.startMs)}
                   onOpenChange={menuChange}
                 />
@@ -413,7 +426,7 @@ export function Player(props: { request: PlayRequest }) {
                 <TrackMenu
                   icon="audioLines"
                   label="Audio"
-                  options={audioTracks().map((track) => ({ value: track.index, title: track.title }))}
+                  options={audioOptions()}
                   value={playback.audio() ?? audioTracks()[0]!.index}
                   onChange={playback.setAudio}
                   onOpenChange={menuChange}
@@ -423,10 +436,7 @@ export function Player(props: { request: PlayRequest }) {
                 <TrackMenu
                   icon="captions"
                   label="Subtitles"
-                  options={[
-                    { value: NO_SUBTITLES, title: "Off" },
-                    ...subtitleTracks().map((track) => ({ value: track.index, title: track.title })),
-                  ]}
+                  options={subtitleOptions()}
                   value={playback.subtitle() ?? NO_SUBTITLES}
                   onChange={(index) => playback.setSubtitle(index === NO_SUBTITLES ? null : index)}
                   onOpenChange={menuChange}

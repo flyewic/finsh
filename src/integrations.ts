@@ -1,5 +1,5 @@
 // The services next to Jellyfin: Seerr for requests, rating sites, and server admin capabilities.
-import { signal } from "nsh";
+import { batch, signal } from "nsh";
 import { adminApi, type AdminCapabilities } from "./data/admin";
 import {
   externalRatings,
@@ -37,10 +37,12 @@ let run = 0;
 /** Reads what the open account has set up. Without an answer the app works as if it had nothing. */
 export async function loadIntegrations() {
   const id = ++run;
-  account.set(null);
-  keys.set(NO_KEYS);
-  adminCaps.set(null);
-  requested.set({});
+  batch(() => {
+    account.set(null);
+    keys.set(NO_KEYS);
+    adminCaps.set(null);
+    requested.set({});
+  });
   if (mode() !== "signedIn") return;
   const [user, saved, caps] = await Promise.all([
     seerrAccount(session).catch(() => null),
@@ -48,9 +50,11 @@ export async function loadIntegrations() {
     admin.capabilities().catch(() => null),
   ]);
   if (id !== run) return;
-  account.set(user);
-  keys.set(saved);
-  adminCaps.set(caps);
+  batch(() => {
+    account.set(user);
+    keys.set(saved);
+    adminCaps.set(caps);
+  });
 }
 
 export async function connectSeerr(url: string, login: SeerrLogin) {

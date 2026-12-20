@@ -30,7 +30,10 @@ export function useFocusStop({ nav = false, primary = false } = {}): (ref: { nod
   const active = FocusScope();
   let stop: Stop | undefined;
   cleanup(() => {
-    if (stop) stops.delete(stop);
+    if (stop) {
+      stops.delete(stop);
+      if (stop === current) current = undefined;
+    }
   });
   return (ref) => {
     if (stop) stops.delete(stop);
@@ -119,19 +122,26 @@ export function releaseFocus() {
   current = undefined;
 }
 
+let moving = false;
 /** Moves the focus. With nothing focused on this page, it goes to the page's first control. */
 export async function moveFocus(direction: Direction) {
-  const found = await measured([...stops].filter((stop) => stop.active()));
-  const from = found.find(({ stop }) => stop === current);
-  if (!from) {
-    const page = found.filter(({ stop }) => !stop.nav);
-    const first =
-      page.find(({ stop }) => stop.primary) ??
-      (page.length ? page : found).sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x)[0];
-    if (first) focus(first.stop);
-    return;
+  if (moving) return;
+  moving = true;
+  try {
+    const found = await measured([...stops].filter((stop) => stop.active()));
+    const from = found.find(({ stop }) => stop === current);
+    if (!from) {
+      const page = found.filter(({ stop }) => !stop.nav);
+      const first =
+        page.find(({ stop }) => stop.primary) ??
+        (page.length ? page : found).sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x)[0];
+      if (first) focus(first.stop);
+      return;
+    }
+    const others = found.filter((entry) => entry !== from);
+    const next = others[nearest(from.box, others.map((entry) => entry.box), direction)];
+    if (next) focus(next.stop);
+  } finally {
+    moving = false;
   }
-  const others = found.filter((entry) => entry !== from);
-  const next = others[nearest(from.box, others.map((entry) => entry.box), direction)];
-  if (next) focus(next.stop);
 }

@@ -31,6 +31,8 @@ const haystack = (item: DemoItem) =>
     .join("\n")
     .toLowerCase();
 
+const haystacks = new Map<string, string>(allItems.map((item) => [item.id, haystack(item)]));
+
 const audioTracks: Track[] = [{ index: 1, title: "English AAC Stereo", language: "eng", codec: "aac", isDefault: true }];
 const subtitleTracks: Track[] = [{ index: 2, title: "English", language: "eng", codec: "vtt", isDefault: false }];
 
@@ -140,12 +142,14 @@ export function demoSource(): Source {
       }
       const words = search.toLowerCase().split(/\s+/).filter(Boolean);
       const found = (parentId ? (libraries.find((library) => library.id === parentId)?.items ?? []) : allItems)
-        .filter((item) => words.every((word) => haystack(item).includes(word)))
-        .filter((item) => !genre || item.genres.includes(genre))
-        .filter((item) => watched === "all" || toItem(item).played === (watched === "watched"))
-        .filter((item) => !onlyFavorites || favorites.has(item.id))
+        .filter((item) => (!genre || item.genres.includes(genre)) && (!onlyFavorites || favorites.has(item.id)))
+        .filter((item) => !words.length || words.every((word) => (haystacks.get(item.id) ?? "").includes(word)))
         .sort(compare[sort]);
-      return { items: found.slice(start, start + limit).map(toItem), total: found.length };
+      if (watched === "all") {
+        return { items: found.slice(start, start + limit).map(toItem), total: found.length };
+      }
+      const views = found.map(toItem).filter((item) => item.played === (watched === "watched"));
+      return { items: views.slice(start, start + limit), total: views.length };
     },
     async detail(id): Promise<ItemDetail> {
       const found = find(id);

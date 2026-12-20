@@ -1,5 +1,6 @@
 //! Native synchronous HTTP implementation of [`JellyfinClient`] backed by `ureq`.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use finsh_core::{
@@ -24,35 +25,62 @@ use crate::dto::{
 };
 use crate::{ApiError, AuthResult, JellyfinClient};
 
+const MAX_ERROR_BODY_BYTES: u64 = 16 * 1024;
+
 /// Native HTTP Jellyfin client using `ureq` + `rustls`.
 #[derive(Debug, Clone)]
 pub struct HttpJellyfinClient {
     agent: ureq::Agent,
-    identity: ClientIdentity,
+    auth_prefix: String,
 }
 
 impl HttpJellyfinClient {
     /// Creates an [`HttpJellyfinClient`] with sensible default timeouts.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "preserve public constructor signature taking ClientIdentity by value"
+    )]
     pub fn new(identity: ClientIdentity) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .http_status_as_error(false)
             .build();
+        let auth_prefix = identity.authorization_header(None);
         Self {
             agent: ureq::Agent::new_with_config(config),
-            identity,
+            auth_prefix,
         }
     }
 
-    fn auth_header(&self, token: Option<&str>) -> String {
-        self.identity.authorization_header(token)
+    fn auth_header(&self, token: Option<&str>) -> Cow<'_, str> {
+        match token {
+            Some(tok) if !tok.is_empty() => {
+                let mut out = String::with_capacity(self.auth_prefix.len() + tok.len() + 12);
+                out.push_str(&self.auth_prefix);
+                out.push_str(", Token=\"");
+                if tok.contains(['\\', '"']) {
+                    for ch in tok.chars() {
+                        if ch == '\\' || ch == '"' {
+                            out.push('\\');
+                        }
+                        out.push(ch);
+                    }
+                } else {
+                    out.push_str(tok);
+                }
+                out.push('"');
+                Cow::Owned(out)
+            }
+            Some(_) | None => Cow::Borrowed(&self.auth_prefix),
+        }
     }
 
     fn get_json<T: DeserializeOwned>(&self, url: &str, token: Option<&str>) -> Result<T, ApiError> {
+        let auth = self.auth_header(token);
         let mut response = self
             .agent
             .get(url)
-            .header("Authorization", self.auth_header(token))
+            .header("Authorization", auth.as_ref())
             .header("Accept", "application/json")
             .call()
             .map_err(|err| ApiError::Network(err.to_string()))?;
@@ -67,10 +95,11 @@ impl HttpJellyfinClient {
     ) -> Result<T, ApiError> {
         let payload =
             serde_json::to_string(body).map_err(|err| ApiError::Protocol(err.to_string()))?;
+        let auth = self.auth_header(token);
         let mut response = self
             .agent
             .post(url)
-            .header("Authorization", self.auth_header(token))
+            .header("Authorization", auth.as_ref())
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .send(payload)
@@ -83,10 +112,11 @@ impl HttpJellyfinClient {
         url: &str,
         token: Option<&str>,
     ) -> Result<T, ApiError> {
+        let auth = self.auth_header(token);
         let mut response = self
             .agent
             .post(url)
-            .header("Authorization", self.auth_header(token))
+            .header("Authorization", auth.as_ref())
             .header("Accept", "application/json")
             .send_empty()
             .map_err(|err| ApiError::Network(err.to_string()))?;
@@ -101,10 +131,11 @@ impl HttpJellyfinClient {
     ) -> Result<(), ApiError> {
         let payload =
             serde_json::to_string(body).map_err(|err| ApiError::Protocol(err.to_string()))?;
+        let auth = self.auth_header(Some(token));
         let mut response = self
             .agent
             .post(url)
-            .header("Authorization", self.auth_header(Some(token)))
+            .header("Authorization", auth.as_ref())
             .header("Content-Type", "application/json")
             .send(payload)
             .map_err(|err| ApiError::Network(err.to_string()))?;
@@ -112,20 +143,22 @@ impl HttpJellyfinClient {
     }
 
     fn post_empty_status(&self, url: &str, token: &str) -> Result<(), ApiError> {
+        let auth = self.auth_header(Some(token));
         let mut response = self
             .agent
             .post(url)
-            .header("Authorization", self.auth_header(Some(token)))
+            .header("Authorization", auth.as_ref())
             .send_empty()
             .map_err(|err| ApiError::Network(err.to_string()))?;
         check_empty_status(&mut response)
     }
 
     fn delete_empty_status(&self, url: &str, token: &str) -> Result<(), ApiError> {
+        let auth = self.auth_header(Some(token));
         let mut response = self
             .agent
             .delete(url)
-            .header("Authorization", self.auth_header(Some(token)))
+            .header("Authorization", auth.as_ref())
             .call()
             .map_err(|err| ApiError::Network(err.to_string()))?;
         check_empty_status(&mut response)
@@ -138,7 +171,12 @@ fn check_empty_status(response: &mut ureq::http::Response<ureq::Body>) -> Result
         return Err(ApiError::Unauthorized);
     }
     if !(200..300).contains(&status) {
-        let body_text = response.body_mut().read_to_string().unwrap_or_default();
+        let body_text = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ERROR_BODY_BYTES)
+            .read_to_string()
+            .unwrap_or_default();
         return Err(ApiError::Protocol(format!("HTTP {status}: {body_text}")));
     }
     Ok(())
@@ -151,14 +189,17 @@ fn decode_response<T: DeserializeOwned>(
     if status == 401 || status == 403 {
         return Err(ApiError::Unauthorized);
     }
-    let body = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|err| ApiError::Network(err.to_string()))?;
     if !(200..300).contains(&status) {
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ERROR_BODY_BYTES)
+            .read_to_string()
+            .unwrap_or_default();
         return Err(ApiError::Protocol(format!("HTTP {status}: {body}")));
     }
-    serde_json::from_str(&body).map_err(|err| ApiError::Protocol(err.to_string()))
+    serde_json::from_reader(response.body_mut().as_reader())
+        .map_err(|err| ApiError::Protocol(err.to_string()))
 }
 
 impl JellyfinClient for HttpJellyfinClient {
@@ -318,10 +359,9 @@ impl JellyfinClient for HttpJellyfinClient {
             server.base_url, user_id.0, query.start_index, query.limit
         );
         if !query.include_item_types.is_empty() {
-            let types: Vec<&str> = query
-                .include_item_types
-                .iter()
-                .filter_map(|kind| match kind {
+            let mut first = true;
+            for kind in &query.include_item_types {
+                let Some(label) = (match kind {
                     MediaKind::Movie => Some("Movie"),
                     MediaKind::Series => Some("Series"),
                     MediaKind::Season => Some("Season"),
@@ -329,11 +369,16 @@ impl JellyfinClient for HttpJellyfinClient {
                     MediaKind::Album => Some("MusicAlbum"),
                     MediaKind::Audio => Some("Audio"),
                     MediaKind::Other => None,
-                })
-                .collect();
-            if !types.is_empty() {
-                url.push_str("&IncludeItemTypes=");
-                url.push_str(&types.join(","));
+                }) else {
+                    continue;
+                };
+                if first {
+                    url.push_str("&IncludeItemTypes=");
+                    first = false;
+                } else {
+                    url.push(',');
+                }
+                url.push_str(label);
             }
         }
         if let Some(parent_id) = &query.parent_id {
@@ -348,12 +393,12 @@ impl JellyfinClient for HttpJellyfinClient {
         }
         if !query.genres.is_empty() {
             url.push_str("&Genres=");
-            let encoded: Vec<String> = query
-                .genres
-                .iter()
-                .map(|g| urlencoding::encode(g).into_owned())
-                .collect();
-            url.push_str(&encoded.join("|"));
+            for (idx, genre) in query.genres.iter().enumerate() {
+                if idx > 0 {
+                    url.push('|');
+                }
+                url.push_str(&urlencoding::encode(genre));
+            }
         }
         if let Some(played) = query.is_played {
             url.push_str("&IsPlayed=");
@@ -436,10 +481,16 @@ impl JellyfinClient for HttpJellyfinClient {
             "{}/Items/{}/PlaybackInfo",
             server.base_url, request.item_id.0
         );
+        let probe_mode = if request.device_profile.strip_embedded_subtitles {
+            crate::dto::LiveStreamMode::Probe
+        } else {
+            crate::dto::LiveStreamMode::AutoOpen
+        };
         let req_dto = PlaybackInfoRequestDto::from_request(
             user_id,
             request,
             crate::dto::DirectPlayMode::Allow,
+            probe_mode,
         );
         let mut resp: PlaybackInfoResponseDto =
             self.post_json(&url, Some(access_token), &req_dto)?;
@@ -448,6 +499,7 @@ impl JellyfinClient for HttpJellyfinClient {
                 user_id,
                 request,
                 crate::dto::DirectPlayMode::RemuxOnly,
+                crate::dto::LiveStreamMode::AutoOpen,
             );
             if let Ok(remux_resp) =
                 self.post_json::<_, PlaybackInfoResponseDto>(&url, Some(access_token), &remux_req)

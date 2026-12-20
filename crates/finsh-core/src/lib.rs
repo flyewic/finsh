@@ -1,5 +1,6 @@
 //! Pure synchronous domain types, protocol contracts, and config schema for Finsh.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -138,8 +139,18 @@ impl ClientIdentity {
     }
 }
 
-fn escape_header_value(raw: &str) -> String {
-    raw.replace('\\', "\\\\").replace('"', "\\\"")
+fn escape_header_value(raw: &str) -> Cow<'_, str> {
+    if !raw.contains(['\\', '"']) {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len() + 4);
+    for ch in raw.chars() {
+        if ch == '\\' || ch == '"' {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    Cow::Owned(out)
 }
 
 /// Active authenticated session summary safe to expose to UI layers.

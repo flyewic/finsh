@@ -2,7 +2,19 @@
 
 use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
+
+#[cfg(not(target_arch = "wasm32"))]
+const TVDB_TOKEN_TTL: Duration = Duration::from_hours(24);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenLookup {
+    Cached,
+    Refresh,
+}
 
 use finsh_core::{ExternalRatings, MediaKind, RatingsStatus};
 use serde::{Deserialize, Serialize};
@@ -28,12 +40,20 @@ pub struct RatingsConfig {
     pub mdblist_api_key: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct CachedToken {
+    token: String,
+    fetched_at: Instant,
+}
+
 /// Native HTTP ratings aggregator backed by `ureq`.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct HttpRatingsClient {
     agent: ureq::Agent,
     config: RatingsConfig,
+    tvdb_token: Arc<Mutex<Option<CachedToken>>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,6 +67,7 @@ impl HttpRatingsClient {
         Self {
             agent: ureq::Agent::new_with_config(cfg),
             config,
+            tvdb_token: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -125,11 +146,48 @@ impl HttpRatingsClient {
                 resp.status().as_u16()
             )));
         }
-        let body = resp
-            .body_mut()
-            .read_to_string()
+        serde_json::from_reader(resp.body_mut().as_reader())
+            .map_err(|err| RatingsError::Protocol(err.to_string()))
+    }
+
+    fn tvdb_token(&self, api_key: &str, lookup: TokenLookup) -> Result<String, RatingsError> {
+        if lookup == TokenLookup::Cached {
+            let guard = self
+                .tvdb_token
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(cached) = guard.as_ref()
+                && cached.fetched_at.elapsed() < TVDB_TOKEN_TTL
+            {
+                return Ok(cached.token.clone());
+            }
+        }
+        let login_payload = serde_json::to_string(&TvdbLoginRequest { apikey: api_key })
+            .map_err(|err| RatingsError::Protocol(err.to_string()))?;
+        let mut login_resp = self
+            .agent
+            .post("https://api4.thetvdb.com/v4/login")
+            .header("Content-Type", "application/json")
+            .send(login_payload)
             .map_err(|err| RatingsError::Network(err.to_string()))?;
-        serde_json::from_str(&body).map_err(|err| RatingsError::Protocol(err.to_string()))
+        let login_status = login_resp.status().as_u16();
+        if !(200..300).contains(&login_status) {
+            return Err(RatingsError::Protocol(format!(
+                "TVDB login HTTP {login_status}"
+            )));
+        }
+        let login: TvdbLoginDto = serde_json::from_reader(login_resp.body_mut().as_reader())
+            .map_err(|err| RatingsError::Protocol(err.to_string()))?;
+        let token = login.data.token;
+        let mut guard = self
+            .tvdb_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(CachedToken {
+            token: token.clone(),
+            fetched_at: Instant::now(),
+        });
+        Ok(token)
     }
 
     fn fetch_tvdb_score(
@@ -138,44 +196,43 @@ impl HttpRatingsClient {
         tvdb_id: &str,
         api_key: &str,
     ) -> Result<f32, RatingsError> {
-        let login_payload = serde_json::json!({ "apikey": api_key }).to_string();
-        let mut login_resp = self
-            .agent
-            .post("https://api4.thetvdb.com/v4/login")
-            .header("Content-Type", "application/json")
-            .send(login_payload)
-            .map_err(|err| RatingsError::Network(err.to_string()))?;
-        let login_body = login_resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|err| RatingsError::Network(err.to_string()))?;
-        let login: TvdbLoginDto = serde_json::from_str(&login_body)
-            .map_err(|err| RatingsError::Protocol(err.to_string()))?;
-
         let resource = if matches!(kind, MediaKind::Movie) {
             "movies"
         } else {
             "series"
         };
         let url = format!("https://api4.thetvdb.com/v4/{resource}/{tvdb_id}");
-        let mut resp = self
-            .agent
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", login.data.token))
-            .header("Accept", "application/json")
-            .call()
-            .map_err(|err| RatingsError::Network(err.to_string()))?;
-        let body = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|err| RatingsError::Network(err.to_string()))?;
-        let parsed: TvdbItemDto =
-            serde_json::from_str(&body).map_err(|err| RatingsError::Protocol(err.to_string()))?;
-        parsed
-            .data
-            .score
-            .ok_or_else(|| RatingsError::Protocol("TVDB item has no score".to_owned()))
+        for lookup in [TokenLookup::Cached, TokenLookup::Refresh] {
+            let token = self.tvdb_token(api_key, lookup)?;
+            let mut resp = self
+                .agent
+                .get(&url)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Accept", "application/json")
+                .call()
+                .map_err(|err| RatingsError::Network(err.to_string()))?;
+            let status = resp.status().as_u16();
+            if status == 401 && lookup == TokenLookup::Cached {
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                return Err(RatingsError::Protocol(format!("TVDB HTTP {status}")));
+            }
+            let parsed: TvdbItemDto = serde_json::from_reader(resp.body_mut().as_reader())
+                .map_err(|err| RatingsError::Protocol(err.to_string()))?;
+            return parsed
+                .data
+                .score
+                .ok_or_else(|| RatingsError::Protocol("TVDB item has no score".to_owned()));
+        }
+        Err(RatingsError::Protocol("TVDB HTTP 401".to_owned()))
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Serialize)]
+struct TvdbLoginRequest<'a> {
+    apikey: &'a str,
 }
 
 #[derive(Deserialize)]

@@ -45,7 +45,7 @@ pub trait CacheStore {
     fn save_library_views(
         &mut self,
         server_id: &ServerId,
-        views: Vec<LibraryView>,
+        views: &[LibraryView],
     ) -> Result<(), StoreError>;
 
     /// Reads cached library views for a server.
@@ -63,7 +63,7 @@ pub trait CacheStore {
     fn save_resume_items(
         &mut self,
         server_id: &ServerId,
-        items: Vec<MediaItem>,
+        items: &[MediaItem],
     ) -> Result<(), StoreError>;
 
     /// Reads cached resumeable items for a server.
@@ -139,9 +139,9 @@ impl CacheStore for MemoryStore {
     fn save_library_views(
         &mut self,
         server_id: &ServerId,
-        views: Vec<LibraryView>,
+        views: &[LibraryView],
     ) -> Result<(), StoreError> {
-        self.views.insert(server_id.0.clone(), views);
+        self.views.insert(server_id.0.clone(), views.to_vec());
         Ok(())
     }
 
@@ -152,9 +152,10 @@ impl CacheStore for MemoryStore {
     fn save_resume_items(
         &mut self,
         server_id: &ServerId,
-        items: Vec<MediaItem>,
+        items: &[MediaItem],
     ) -> Result<(), StoreError> {
-        self.resume_items.insert(server_id.0.clone(), items);
+        self.resume_items
+            .insert(server_id.0.clone(), items.to_vec());
         Ok(())
     }
 

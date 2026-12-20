@@ -4,11 +4,11 @@
 use std::path::Path;
 
 #[cfg(not(target_arch = "wasm32"))]
-use finsh_api::HttpJellyfinClient;
+pub use finsh_api::HttpJellyfinClient;
 use finsh_api::{
-    ApiError, JellyfinClient, backdrop_image_url, primary_image_url, subtitle_url,
-    trickplay_tile_url,
+    ApiError, backdrop_image_url, primary_image_url, subtitle_url, trickplay_tile_url,
 };
+pub use finsh_api::{AuthResult, JellyfinClient};
 use finsh_core::{
     AccountProfile, AdminCapabilities, AdminDashboard, ClientIdentity, ExternalRatings,
     FavoriteMark, HomeHub, ItemDetail, ItemId, LibraryLatest, LibraryQuery, LibraryView, MediaItem,
@@ -18,14 +18,16 @@ use finsh_core::{
     SessionSummary, UserId, account_vault_key,
 };
 use finsh_player::{MediaPlayer, MockPlayer, PlaybackSource, PlayerError};
+#[cfg(not(target_arch = "wasm32"))]
+pub use finsh_ratings::HttpRatingsClient;
+#[cfg(not(target_arch = "wasm32"))]
+use finsh_ratings::RatingsConfig;
 use finsh_ratings::RatingsError;
 #[cfg(not(target_arch = "wasm32"))]
-use finsh_ratings::{HttpRatingsClient, RatingsConfig};
+use finsh_seerr::SeerrConfig;
 use finsh_seerr::SeerrError;
 #[cfg(not(target_arch = "wasm32"))]
-pub use finsh_seerr::{DiscoverKind as SeerrDiscoverKind, PlexPin};
-#[cfg(not(target_arch = "wasm32"))]
-use finsh_seerr::{HttpSeerrClient, SeerrConfig};
+pub use finsh_seerr::{DiscoverKind as SeerrDiscoverKind, HttpSeerrClient, PlexPin};
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_store::SqliteStore;
 use finsh_store::{CacheStore, StoreError};
@@ -169,6 +171,96 @@ impl NativeEngine {
         engine.restore_integrations();
         Ok(engine)
     }
+
+    /// Returns a cloned [`HttpJellyfinClient`] sharing the underlying `ureq` connection pool.
+    pub fn clone_http_client(&self) -> HttpJellyfinClient {
+        self.api.clone()
+    }
+}
+
+/// Fills missing server `id`/`name` fields by probing `GET /System/Info/Public`.
+pub fn resolve_server_profile_with_api<A: JellyfinClient>(
+    api: &A,
+    mut server: ServerProfile,
+) -> ServerProfile {
+    let needs_id = server.id.0.is_empty() || server.id.0 == "active";
+    let needs_name = server.name.is_empty() || server.name == "Server";
+    if (needs_id || needs_name)
+        && let Ok(info) = api.get_public_info(&server)
+    {
+        if needs_id && !info.id.0.is_empty() {
+            server.id = info.id;
+        }
+        if needs_name && !info.name.is_empty() {
+            server.name = info.name;
+        }
+    }
+    server
+}
+
+/// Fetches the Home hub rows concurrently using scoped threads.
+///
+/// # Errors
+///
+/// Returns [`EngineError`] if any required Jellyfin request fails or a worker thread panics.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_home_hub<A: JellyfinClient + Sync>(
+    api: &A,
+    server: &ServerProfile,
+    user_id: &UserId,
+    token: &str,
+    row_limit: usize,
+) -> Result<HomeHub, EngineError> {
+    let libraries = api.get_library_views(server, token, user_id)?;
+    let (continue_watching, next_up, recently_added, latest_by_library) =
+        std::thread::scope(|s| {
+            let cw_handle = s.spawn(|| api.get_resume_items(server, token, user_id, row_limit));
+            let nu_handle = s.spawn(|| api.get_next_up(server, token, user_id, row_limit));
+            let ra_handle =
+                s.spawn(|| api.get_latest_items(server, token, user_id, None, row_limit));
+            #[expect(
+                clippy::needless_collect,
+                reason = "spawn all library requests before joining"
+            )]
+            let lib_handles: Vec<_> = libraries
+                .iter()
+                .map(|library| {
+                    s.spawn(move || {
+                        api.get_latest_items(server, token, user_id, Some(&library.id), row_limit)
+                            .ok()
+                            .filter(|items| !items.is_empty())
+                            .map(|items| LibraryLatest {
+                                library: library.clone(),
+                                items,
+                            })
+                    })
+                })
+                .collect();
+
+            let cw = cw_handle.join().map_err(|_panic| {
+                EngineError::Api(ApiError::Network("home hub task panicked".to_owned()))
+            })??;
+            let nu = nu_handle.join().map_err(|_panic| {
+                EngineError::Api(ApiError::Network("home hub task panicked".to_owned()))
+            })??;
+            let ra = ra_handle.join().map_err(|_panic| {
+                EngineError::Api(ApiError::Network("home hub task panicked".to_owned()))
+            })??;
+            let latest: Vec<LibraryLatest> = lib_handles
+                .into_iter()
+                .filter_map(|h| h.join().ok().flatten())
+                .collect();
+
+            Ok::<_, EngineError>((cw, nu, ra, latest))
+        })?;
+
+    Ok(HomeHub {
+        libraries,
+        continue_watching,
+        next_up,
+        recently_added,
+        latest_by_library,
+    })
 }
 
 impl<A, S, V, P> Engine<A, S, V, P>
@@ -442,20 +534,38 @@ where
         Ok(())
     }
 
-    fn resolve_server_profile(&self, mut server: ServerProfile) -> ServerProfile {
-        let needs_id = server.id.0.is_empty() || server.id.0 == "active";
-        let needs_name = server.name.is_empty() || server.name == "Server";
-        if (needs_id || needs_name)
-            && let Ok(info) = self.api.get_public_info(&server)
-        {
-            if needs_id && !info.id.0.is_empty() {
-                server.id = info.id;
-            }
-            if needs_name && !info.name.is_empty() {
-                server.name = info.name;
-            }
-        }
-        server
+    fn resolve_server_profile(&self, server: ServerProfile) -> ServerProfile {
+        resolve_server_profile_with_api(&self.api, server)
+    }
+
+    /// Commits an already-authenticated session to the vault, store, and active engine state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if persistence fails.
+    pub fn finish_sign_in(
+        &mut self,
+        server: ServerProfile,
+        auth: AuthResult,
+    ) -> Result<SessionSummary, EngineError> {
+        let summary = SessionSummary {
+            server: server.clone(),
+            user_id: auth.user_id,
+            username: auth.username,
+        };
+        self.vault.put(&summary.vault_key(), &auth.access_token)?;
+        self.store.upsert_server(server)?;
+        self.store.upsert_account(AccountProfile {
+            server: summary.server.clone(),
+            user_id: summary.user_id.clone(),
+            username: summary.username.clone(),
+            avatar_tag: auth.primary_image_tag,
+        })?;
+        self.store.save_active_session(Some(&summary))?;
+        self.session = Some(summary.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.restore_integrations();
+        Ok(summary)
     }
 
     /// Refreshes and caches top-level library views for the active session.
@@ -466,7 +576,7 @@ where
     pub fn refresh_libraries(&mut self) -> Result<Vec<LibraryView>, EngineError> {
         let (server, user_id, token) = self.active_credentials()?;
         let views = self.api.get_library_views(&server, &token, &user_id)?;
-        self.store.save_library_views(&server.id, views.clone())?;
+        self.store.save_library_views(&server.id, &views)?;
         Ok(views)
     }
 
@@ -480,8 +590,31 @@ where
         let items = self
             .api
             .get_resume_items(&server, &token, &user_id, limit)?;
-        self.store.save_resume_items(&server.id, items.clone())?;
+        self.store.save_resume_items(&server.id, &items)?;
         Ok(items)
+    }
+
+    /// Persists Home hub cache rows if the active session still matches `(server_id, user_id)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if persistence fails.
+    pub fn save_home_hub_cache(
+        &mut self,
+        server_id: &ServerId,
+        user_id: &UserId,
+        libraries: &[LibraryView],
+        continue_watching: &[MediaItem],
+    ) -> Result<(), EngineError> {
+        let matches = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.server.id == *server_id && s.user_id == *user_id);
+        if matches {
+            self.store.save_library_views(server_id, libraries)?;
+            self.store.save_resume_items(server_id, continue_watching)?;
+        }
+        Ok(())
     }
 
     /// Aggregates the Home hub rows (libraries, Continue Watching, Next Up, Recently Added).
@@ -489,6 +622,25 @@ where
     /// # Errors
     ///
     /// Returns [`EngineError`] if not signed in or if API/store calls fail.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_home_hub(&mut self, row_limit: usize) -> Result<HomeHub, EngineError>
+    where
+        A: Sync,
+    {
+        let (server, user_id, token) = self.active_credentials()?;
+        let hub = fetch_home_hub(&self.api, &server, &user_id, &token, row_limit)?;
+        self.store.save_library_views(&server.id, &hub.libraries)?;
+        self.store
+            .save_resume_items(&server.id, &hub.continue_watching)?;
+        Ok(hub)
+    }
+
+    /// Aggregates the Home hub rows (libraries, Continue Watching, Next Up, Recently Added).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or if API/store calls fail.
+    #[cfg(target_arch = "wasm32")]
     pub fn load_home_hub(&mut self, row_limit: usize) -> Result<HomeHub, EngineError> {
         let (server, user_id, token) = self.active_credentials()?;
         let libraries = self.api.get_library_views(&server, &token, &user_id)?;
@@ -512,10 +664,9 @@ where
                 });
             }
         }
+        self.store.save_library_views(&server.id, &libraries)?;
         self.store
-            .save_library_views(&server.id, libraries.clone())?;
-        self.store
-            .save_resume_items(&server.id, continue_watching.clone())?;
+            .save_resume_items(&server.id, &continue_watching)?;
         Ok(HomeHub {
             libraries,
             continue_watching,
@@ -950,22 +1101,56 @@ where
         Ok(client.get_tv_seasons(tmdb_id)?)
     }
 
-    /// Returns whether Seerr is configured for the active account, along with base URL and user name.
+    /// Returns whether Seerr is configured for the active account, along with base URL and cached user name.
+    ///
+    /// Never performs blocking network I/O; display name is populated during Seerr sign-in.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn seerr_status(&self) -> SeerrAccountStatus {
         let Some(client) = self.seerr.as_ref() else {
             return SeerrAccountStatus::default();
         };
-        let display_name = client
-            .config()
-            .display_name
-            .clone()
-            .or_else(|| client.fetch_me_display_name().ok().flatten());
         SeerrAccountStatus {
             configured: true,
             base_url: Some(client.config().base_url.clone()),
-            display_name,
+            display_name: client.config().display_name.clone(),
         }
+    }
+
+    /// Returns a cloned [`HttpSeerrClient`] for running requests outside the engine lock.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_client(&self) -> Option<HttpSeerrClient> {
+        self.seerr.clone()
+    }
+
+    /// Persists and installs an authenticated [`HttpSeerrClient`] if the active session still matches.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Vault`] if saving fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn install_seerr_client(
+        &mut self,
+        expected_key: &str,
+        client: HttpSeerrClient,
+    ) -> Result<(), EngineError> {
+        if self.active_seerr_vault_key() != expected_key {
+            return Ok(());
+        }
+        self.persist_seerr_config(client.config())?;
+        self.seerr = Some(client);
+        Ok(())
+    }
+
+    /// Returns the vault key identifying the active account's Seerr config.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn active_seerr_key(&self) -> String {
+        self.active_seerr_vault_key()
+    }
+
+    /// Returns a cloned [`HttpRatingsClient`] for running lookups outside the engine lock.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn ratings_client(&self) -> HttpRatingsClient {
+        self.ratings.clone()
     }
 
     /// Clears Seerr credentials for the active account from memory and the encrypted vault.
@@ -1154,7 +1339,12 @@ where
         Ok(None)
     }
 
-    fn active_credentials(&self) -> Result<(ServerProfile, UserId, String), EngineError> {
+    /// Returns the active session credentials `(server, user_id, token)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::NotSignedIn`] if no session or token is active.
+    pub fn active_credentials(&self) -> Result<(ServerProfile, UserId, String), EngineError> {
         let session = self.session.as_ref().ok_or(EngineError::NotSignedIn)?;
         let token = self
             .read_session_token(session)?

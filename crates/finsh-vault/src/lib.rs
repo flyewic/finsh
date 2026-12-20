@@ -67,12 +67,19 @@ impl SecretValue {
 
     /// Returns a masked preview revealing at most the last 4 characters when long enough.
     pub fn masked_preview(&self) -> String {
-        let chars: Vec<char> = self.0.chars().collect();
-        if chars.len() < 16 {
+        if self.0.chars().take(16).count() < 16 {
             return "••••".to_owned();
         }
-        let tail: String = chars.iter().skip(chars.len().saturating_sub(4)).collect();
-        format!("••••{tail}")
+        let mut tail_rev = ['\0'; 4];
+        for (slot, ch) in tail_rev.iter_mut().zip(self.0.chars().rev()) {
+            *slot = ch;
+        }
+        let mut out = String::with_capacity("••••".len() + 16);
+        out.push_str("••••");
+        for ch in tail_rev.into_iter().rev() {
+            out.push(ch);
+        }
+        out
     }
 }
 
@@ -196,14 +203,23 @@ impl EncryptedVault {
     /// Returns [`VaultError`] if the master key cannot be resolved or `path` cannot be decrypted.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, VaultError> {
         let path = path.as_ref();
+        let existing_bytes = read_if_exists(path)?;
         let key_path = path.with_extension("key");
-        let init = if path.exists() {
+        let init = if existing_bytes.is_some() {
             KeyInitMode::RequireExisting
         } else {
             KeyInitMode::CreateIfMissing
         };
         let key = load_or_create_master_key(&key_path, init)?;
-        Self::open_with_key(path, key)
+        let payload = match existing_bytes {
+            Some(bytes) => decrypt_payload(&key, &bytes)?,
+            None => VaultPayload::default(),
+        };
+        Ok(Self {
+            path: path.to_path_buf(),
+            key,
+            payload,
+        })
     }
 
     /// Opens or initializes an encrypted vault at `path` using an explicit 32-byte master key.
@@ -213,12 +229,9 @@ impl EncryptedVault {
     /// Returns [`VaultError`] on I/O or AEAD decryption failure.
     pub fn open_with_key(path: impl AsRef<Path>, key: [u8; KEY_LEN]) -> Result<Self, VaultError> {
         let path = path.as_ref().to_path_buf();
-        let payload = if path.exists() {
-            let bytes = fs::read(&path)
-                .map_err(|err| VaultError::Backend(format!("read {}: {err}", path.display())))?;
-            decrypt_payload(&key, &bytes)?
-        } else {
-            VaultPayload::default()
+        let payload = match read_if_exists(&path)? {
+            Some(bytes) => decrypt_payload(&key, &bytes)?,
+            None => VaultPayload::default(),
         };
         Ok(Self { path, key, payload })
     }
@@ -293,8 +306,22 @@ impl SecretVault for EncryptedVault {
     }
 
     fn delete(&mut self, key: &str) -> Result<(), VaultError> {
-        self.payload.entries.remove(key);
-        self.persist()
+        if self.payload.entries.remove(key).is_some() {
+            self.persist()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_if_exists(path: &Path) -> Result<Option<Vec<u8>>, VaultError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(VaultError::Backend(format!(
+            "read {}: {err}",
+            path.display()
+        ))),
     }
 }
 
@@ -431,8 +458,7 @@ fn load_or_create_master_key(
 /// Accepts either 64 hex digits or standard base64 encoding 32 key bytes.
 fn decode_key_str(encoded: &str) -> Result<[u8; KEY_LEN], VaultError> {
     if encoded.len() == KEY_LEN * 2
-        && let Some(bytes) = decode_hex(encoded)
-        && let Ok(key) = <[u8; KEY_LEN]>::try_from(bytes)
+        && let Some(key) = decode_hex_key(encoded)
     {
         return Ok(key);
     }
@@ -453,17 +479,16 @@ fn encode_hex(bytes: &[u8]) -> String {
     hex
 }
 
-fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+fn decode_hex_key(hex: &str) -> Option<[u8; KEY_LEN]> {
     let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
-    if !rest.is_empty() {
+    if !rest.is_empty() || pairs.len() != KEY_LEN {
         return None;
     }
-    let mut out = Vec::with_capacity(pairs.len());
-    for [hi, lo] in pairs {
+    let mut out = [0_u8; KEY_LEN];
+    for (slot, [hi, lo]) in out.iter_mut().zip(pairs.iter()) {
         let hi_val = char::from(*hi).to_digit(16)?;
         let lo_val = char::from(*lo).to_digit(16)?;
-        let byte = u8::try_from((hi_val << 4) | lo_val).ok()?;
-        out.push(byte);
+        *slot = u8::try_from((hi_val << 4) | lo_val).ok()?;
     }
     Some(out)
 }
@@ -482,8 +507,10 @@ fn try_keyring_lookup() -> Option<[u8; KEY_LEN]> {
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    decode_key_str(text.trim()).ok()
+    let mut text = String::from_utf8(output.stdout).ok()?;
+    let key = decode_key_str(text.trim()).ok();
+    text.zeroize();
+    key
 }
 
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
@@ -538,8 +565,10 @@ fn try_keyring_lookup() -> Option<[u8; KEY_LEN]> {
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    decode_key_str(text.trim()).ok()
+    let mut text = String::from_utf8(output.stdout).ok()?;
+    let key = decode_key_str(text.trim()).ok();
+    text.zeroize();
+    key
 }
 
 #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
