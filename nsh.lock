@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "finsh-native",
+      "version": "0.1.0",
+      "path": "ext/finsh-native",
+      "module": "finsh-native"
+    }
+  ]
+}

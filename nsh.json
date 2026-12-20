@@ -1,0 +1,11 @@
+{
+  "name": "Finsh",
+  "id": "dev.finsh.app",
+  "version": "0.1.0",
+  "build": 1,
+  "dependencies": {
+    "finsh-native": {
+      "path": "ext/finsh-native"
+    }
+  }
+}
