@@ -162,6 +162,7 @@ export function demoSource(): Source {
         subtitleTracks: video ? subtitleTracks : [],
         chapters: video ? chapters : [],
         links: [],
+        providerIds: {},
       };
     },
     async setPlayed(id, played) {

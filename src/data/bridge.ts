@@ -125,10 +125,20 @@ export class BridgeError extends Error {
 export const errorText = (error: unknown): string =>
   error instanceof BridgeError ? error.message : "Something went wrong. Try again.";
 
+const FORBIDDEN = "seerr forbidden:";
 function describe(detail: string): string {
   if (detail === "authentication failed" || detail === "not signed in") {
     return "The server no longer accepts this sign-in. Sign out and sign in again.";
   }
+  if (detail === "seerr authentication failed") return "Seerr no longer accepts this sign-in. Connect it again in Settings.";
+  if (detail === "seerr is not configured") return "Seerr isn't connected. Connect it in Settings.";
+  if (detail.startsWith("seerr network error")) return "Couldn't reach Seerr. Check the address and your connection.";
+  if (detail.startsWith("seerr protocol error: HTTP 409")) return "Someone already requested this.";
+  // Seerr says which limit or permission is in the way.
+  if (detail.startsWith(FORBIDDEN)) {
+    return detail.slice(FORBIDDEN.length).trim() || "Your Seerr account isn't allowed to do that.";
+  }
+  if (detail.startsWith("seerr")) return "Seerr sent an answer Finsh doesn't understand.";
   if (detail.startsWith("network error")) return "Couldn't reach the server. Check the address and your connection.";
   if (detail.startsWith("protocol error: HTTP 404")) return "The server couldn't find that.";
   if (detail.startsWith("protocol error")) return "The server sent an answer Finsh doesn't understand.";
@@ -242,6 +252,7 @@ export const toDetail = (wire: WireDetail, images: ImageUrls): ItemDetail => ({
   subtitleTracks: wire.subtitle_tracks.map(toTrack),
   chapters: wire.chapters.map(toChapter),
   links: databaseLinks(wire.item.kind, wire.provider_ids),
+  providerIds: wire.provider_ids,
 });
 
 export const toPlan = (wire: WirePlan): PlaybackPlan => ({

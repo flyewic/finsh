@@ -1,3 +1,4 @@
+import { seerrUser } from "../integrations";
 import { Hub, type Section } from "../store";
 import type { LibraryKind } from "../types";
 import type { IconName } from "../ui/Icon";
@@ -20,6 +21,10 @@ export const home: SectionLink = { section: { name: "home" }, label: "Home", ico
 export const search: SectionLink = { section: { name: "search" }, label: "Search", icon: "search" };
 export const settings: SectionLink = { section: { name: "settings" }, label: "Settings", icon: "settings" };
 
+const discover: SectionLink = { section: { name: "discover" }, label: "Discover", icon: "compass" };
+/** Discover, for accounts with Seerr. */
+export const discoverLinks = () => (seerrUser() ? [discover] : []);
+
 /** The server's libraries. Live TV has no screen yet. */
 export function useLibraries() {
   const hub = Hub();
@@ -39,9 +44,10 @@ export function useLibraryLinks() {
 }
 
 /** A phone's tabs: a server can have more libraries than a tab bar has room for. */
-export const tabs: SectionLink[] = [
+export const tabs = (): SectionLink[] => [
   home,
   { section: { name: "libraries" }, label: "Libraries", icon: "library" },
+  ...discoverLinks(),
   search,
   settings,
 ];

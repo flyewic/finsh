@@ -98,6 +98,13 @@ A wide card opens the item's details. The round button on it resumes or plays ri
 - Watched and favorite buttons sit next to Play, and every episode has its own watched button. A mark shows at once and goes back, with a message, when the server refuses it.
 - Cast cards open everything the person worked on. Movies and shows end in More Like This.
 
+## Seerr and ratings
+
+- Settings > Services connects Seerr (with Jellyfin, Plex, an email or an API key) and the rating sites. Both belong to the open account, and switching accounts switches them.
+- With Seerr, Discover joins the navigation: requests, trending and popular titles, and a search. A badge says what's in the library, requested or waiting for approval.
+- A show asks which seasons, with all of them chosen. Search and the palette offer Seerr for what the library doesn't have.
+- Details pages show the scores that came back, after the page itself. Without keys there's nothing in their place.
+
 ## Filters
 
 - Libraries narrow to All, Unwatched or Watched. Music has no watched filter.

@@ -1,4 +1,5 @@
 import { Text, type InputRef, View } from "nsh";
+import { useFocusStop } from "../focus";
 import { Input, type InputProps } from "nsh/base";
 
 /** A labelled text input with an optional hint or error line under it. */
@@ -16,11 +17,15 @@ export function Field(props: {
   testID?: string;
   inputRef?: (ref: InputRef) => void;
 }) {
+  const stop = useFocusStop();
   return (
     <View class="gap-1.5">
       <Text class="text-sm font-medium text-foreground">{props.label}</Text>
       <Input
-        ref={props.inputRef}
+        ref={(node) => {
+          stop(node);
+          props.inputRef?.(node);
+        }}
         testID={props.testID}
         accessibilityLabel={props.label}
         accessibilityState={{ invalid: !!props.error }}

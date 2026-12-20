@@ -19,7 +19,7 @@ export function BottomBar() {
       }}
     >
       <Tabs orientation="horizontal" accessibilityLabel="Sections" class="h-14 flex-row">
-        <Each of={tabs} key={linkKey}>
+        <Each of={tabs()} key={linkKey}>
           {(link) => (
             <Tab
               selected={selectedTab() === link().section.name}

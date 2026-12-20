@@ -34,12 +34,13 @@ import plus from "../assets/icons/plus.svg";
 import users from "../assets/icons/users.svg";
 import heart from "../assets/icons/heart.svg";
 import heartFilled from "../assets/icons/heart-filled.svg";
+import compass from "../assets/icons/compass.svg";
 import close from "../assets/icons/x.svg";
 
 const icons = {
   arrowLeft, check, chevronDown, chevronLeft, chevronRight, circleAlert, close, eye, film,
   home, info, layout: layoutIcon, logOut, music, play, search, settings, star, tv,
-  audioLines, captions, chapters, library, maximize, minimize, heart, heartFilled, pause, plus, refresh, users, skipBack, skipForward, volume, volumeOff,
+  audioLines, captions, chapters, library, maximize, minimize, compass, heart, heartFilled, pause, plus, refresh, users, skipBack, skipForward, volume, volumeOff,
 };
 export type IconName = keyof typeof icons;
 

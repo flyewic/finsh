@@ -3,6 +3,7 @@ import { Avatar } from "nsh/base";
 import { errorText } from "../data/bridge";
 import { clock, episodeCode, percent, plural, runtime } from "../format";
 import { dataVersion, nav, openGenre, openItem, openPerson, play, source } from "../store";
+import { ratingsFor, savedRatingKeys } from "../integrations";
 import { isCompact, isTv, scale } from "../layout";
 import { ASPECT, pageInset } from "../theme";
 import type { ItemDetail, MediaItem, Person, Track } from "../types";
@@ -288,6 +289,28 @@ function Info(props: { item: ItemDetail }) {
   );
 }
 
+/** Scores from the sites set up in Settings. They arrive after the page. */
+function Scores(props: { item: ItemDetail }) {
+  const ratings = resource(
+    () => (savedRatingKeys().tvdb || savedRatingKeys().mdblist ? props.item.id : null),
+    () => ratingsFor(untracked(() => props.item)),
+  );
+  return (
+    <If when={ratings()?.length}>
+      <View role="group" accessibilityLabel="Ratings" class="flex-row flex-wrap gap-x-6 gap-y-3">
+        <Each of={ratings()} key={(rating) => rating.site}>
+          {(rating) => (
+            <View class="gap-0.5">
+              <Text class="text-base font-semibold tabular-nums text-foreground-strong">{rating().score}</Text>
+              <Text class="text-xs text-muted-foreground">{rating().site}</Text>
+            </View>
+          )}
+        </Each>
+      </View>
+    </If>
+  );
+}
+
 function Loaded(props: { item: ItemDetail }) {
   const { id, kind } = untracked(() => props.item); // A refresh never changes these.
   const series = kind === "series" ? createSeasons(id) : undefined;
@@ -395,6 +418,7 @@ function Loaded(props: { item: ItemDetail }) {
               <FavoriteButton item={props.item} onError={failed} class={markSize} />
             </View>
             <If when={notice()}>{(text) => <Notice text={text()} />}</If>
+            <Scores item={props.item} />
             <If when={props.item.tagline}>
               {(tagline) => <Text class="text-base font-semibold text-foreground-strong">{tagline()}</Text>}
             </If>
