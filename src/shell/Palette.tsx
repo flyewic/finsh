@@ -3,6 +3,7 @@ import { Command, type CommandItem, Dialog } from "nsh/base";
 import { errorText } from "../data/bridge";
 import { createPager } from "../data/pager";
 import { cardSubtitle, cardTitle, episodeCode, host } from "../format";
+import { seerrUser } from "../integrations";
 import { chooseLayout, layoutChoice, layoutChoices } from "../layout";
 import {
   Hub,
@@ -11,6 +12,7 @@ import {
   mode,
   openAccounts,
   openConnect,
+  openDiscover,
   openItem,
   otherAccounts,
   openSearch,
@@ -24,7 +26,7 @@ import type { MediaItem, MediaKind } from "../types";
 import { Artwork } from "../ui/Artwork";
 import { Icon, type IconName } from "../ui/Icon";
 import { Spinner } from "../ui/Status";
-import { libraryIcon, useLibraries } from "./sections";
+import { discoverLinks, libraryIcon, useLibraries } from "./sections";
 
 const TYPING_PAUSE_MS = 120;
 const RESULTS = 8;
@@ -121,6 +123,16 @@ function Panel(props: { close: () => void }) {
         run: () => openSection({ name: "library", id: library.id }),
       }),
     ),
+    ...discoverLinks().map(
+      ({ section, label, icon }): Entry => ({
+        id: "discover",
+        group: "Go to",
+        label,
+        keywords: ["seerr", "request", "trending"],
+        icon,
+        run: () => openSection(section),
+      }),
+    ),
     {
       id: "settings",
       group: "Go to",
@@ -192,6 +204,15 @@ function Panel(props: { close: () => void }) {
         icon: "search",
         shortcut: "mod+f",
         run: () => openSearch(text().trim()),
+      });
+    }
+    if (seerrUser()) {
+      found.push({
+        id: "seerr",
+        group: "Seerr",
+        label: `Look for “${text().trim()}” on Seerr`,
+        icon: "compass",
+        run: () => openDiscover(text().trim()),
       });
     }
     return [...matches, ...found];

@@ -103,6 +103,35 @@ export interface ItemDetail extends MediaItem {
   chapters: Chapter[];
   /** Pages about it elsewhere. */
   links: { label: string; url: string }[];
+  /** Its ids in other databases, under the names the server gives them. */
+  providerIds: Record<string, string>;
+}
+
+/** Scores from other sites, written the way each does. */
+export type Ratings = { site: string; score: string }[];
+
+export type SeerrKind = "movie" | "tv";
+export type SeerrStatus = "unknown" | "pending" | "processing" | "partially_available" | "available" | "declined";
+
+/** A movie or show Seerr knows, in the library or not. */
+export interface SeerrTitle {
+  id: string;
+  tmdbId: number;
+  kind: SeerrKind;
+  title: string;
+  year?: number;
+  overview?: string;
+  posterUrl?: string;
+  /** Out of 10. */
+  rating?: number;
+  status: SeerrStatus;
+  art: Art;
+}
+
+export interface SeerrSeason {
+  number: number;
+  name: string;
+  episodes?: number;
 }
 
 export interface LibraryView {

@@ -2,8 +2,9 @@ import { type JSX, Scroll, signal, Text, View } from "nsh";
 import { FinshMeta } from "finsh-native";
 import { errorText } from "../data/bridge";
 import { host } from "../format";
+import { disconnectSeerr, savedRatingKeys, seerrUser } from "../integrations";
 import { chooseLayout, isCompact, layoutChoice, layoutChoices, scale } from "../layout";
-import { leaveDemo, mode, openAccounts, otherAccounts, removeAccount, serverUrl, signOut, username } from "../store";
+import { leaveDemo, mode, nav, openAccounts, otherAccounts, removeAccount, serverUrl, signOut, username } from "../store";
 import { pageInset } from "../theme";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -32,11 +33,23 @@ function Row(props: { label: string; value: string }) {
   );
 }
 
+function Service(props: { label: string; value: string; children?: JSX.Element }) {
+  return (
+    <View class="min-h-14 flex-row items-center gap-3 py-2">
+      <View class="min-w-0 flex-1">
+        <Text class="text-sm font-medium text-foreground-strong">{props.label}</Text>
+        <Text class="truncate text-xs text-muted-foreground">{props.value}</Text>
+      </View>
+      {props.children}
+    </View>
+  );
+}
+
 export function Settings() {
   const demo = () => mode() === "demo";
   const busy = signal(false);
   const notice = signal("");
-
+  const sites = () => [savedRatingKeys().mdblist && "MDBList", savedRatingKeys().tvdb && "TheTVDB"].filter(Boolean).join(", ");
 
   async function attempt(action: () => Promise<void>) {
     busy.set(true);
@@ -78,6 +91,36 @@ export function Settings() {
                   </View>
                 )}
               </Each>
+            </Group>
+          </If>
+          <If when={!demo()}>
+            <Group title="Services">
+              <Service
+                label="Seerr"
+                value={
+                  seerrUser() ? [seerrUser()!.name, host(seerrUser()!.url)].filter(Boolean).join(" · ") : "Request movies and shows"
+                }
+              >
+                <If
+                  when={seerrUser()}
+                  else={<Button label="Connect" accessibilityLabel="Connect Seerr" onPress={() => nav.push({ name: "connectSeerr" })} />}
+                >
+                  <Button
+                    variant="ghost"
+                    label="Disconnect"
+                    accessibilityLabel="Disconnect Seerr"
+                    onPress={() => void attempt(disconnectSeerr)}
+                  />
+                </If>
+              </Service>
+              <View class="h-px bg-border-strong" />
+              <Service label="Ratings" value={sites() || "Scores from IMDb, Rotten Tomatoes and more"}>
+                <Button
+                  label={sites() ? "Change" : "Set Up"}
+                  accessibilityLabel="Set up ratings"
+                  onPress={() => nav.push({ name: "ratingSites" })}
+                />
+              </Service>
             </Group>
           </If>
           <Group title="Appearance">

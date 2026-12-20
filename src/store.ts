@@ -5,7 +5,7 @@ import { passwordSignIn, quickConnect } from "./data/auth";
 import { BridgeError, call, errorText, liveSource, toAccount, toPublicUser, type WireAccount, type WirePublicUser } from "./data/bridge";
 import { demoSource } from "./data/demo";
 import type { Source } from "./data/source";
-import type { HomeHub, MediaItem, SavedAccount } from "./types";
+import type { HomeHub, MediaItem, SavedAccount, SeerrTitle } from "./types";
 
 export type Route =
   | { name: "home" }
@@ -14,9 +14,17 @@ export type Route =
   | { name: "genre"; genre: string }
   | { name: "person"; id: string; personName: string }
   | { name: "search"; text?: string }
+  | { name: "discover"; text?: string }
+  | { name: "title"; title: SeerrTitle }
+  | { name: "connectSeerr" }
+  | { name: "ratingSites" }
   | { name: "settings" }
   | { name: "item"; id: string };
-export type Section = Exclude<Route, { name: "item" | "genre" | "person" }>;
+/** Pages that open on top of a section. */
+const pushed = ["item", "genre", "person", "title", "connectSeerr", "ratingSites"] as const;
+export type Pushed = (typeof pushed)[number];
+export const isPushed = (route: Route) => (pushed as readonly string[]).includes(route.name);
+export type Section = Exclude<Route, { name: Pushed }>;
 
 /** What the player needs before the server has answered anything. */
 export interface PlayRequest {
@@ -35,7 +43,8 @@ export type RootRoute =
   | { name: "accounts"; notice?: string }
   | { name: "connect"; prefill?: ConnectPrefill };
 
-const session = new FinshSession();
+/** For `integrations.ts`. Screens go through `source()`. */
+export const session = new FinshSession();
 
 type Account = { mode: "signedOut" } | { mode: "signedIn" | "demo"; source: Source };
 
@@ -68,7 +77,7 @@ export const rootNav = createNavStack<RootRoute>([{ name: "shell" }]);
 export const nav = createNavStack<Route>([{ name: "home" }]);
 
 const isSection = (route: Route | undefined): route is Section =>
-  !!route && route.name !== "item" && route.name !== "genre" && route.name !== "person";
+  !!route && !isPushed(route);
 
 /** The section the navigation highlights. */
 export const currentSection = (): Section => {
@@ -89,6 +98,9 @@ export function openSection(section: Section) {
 
 /** The Search page, which has room for every result. */
 export const openSearch = (text?: string) => nav.setRoutes([{ name: "search", text }]);
+/** What Seerr knows, which the library may not have. */
+export const openDiscover = (text?: string) => nav.setRoutes([{ name: "discover", text }]);
+export const openTitle = (title: SeerrTitle) => nav.push({ name: "title", title });
 export const openItem = (item: { id: string }) => nav.push({ name: "item", id: item.id });
 export const openGenre = (genre: string) => nav.push({ name: "genre", genre });
 export const openPerson = (person: { id: string; name: string }) =>

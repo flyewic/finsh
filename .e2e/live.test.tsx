@@ -185,3 +185,41 @@ test("marks reach the server, and people have pages", async () => {
   await app.press("label:Cast and Crew >> role:button[/^Zendaya/]");
   await app.waitFor("id:person-grid");
 });
+
+test("Seerr connects, finds, requests and stays with its account", async () => {
+  const app = await signIn();
+  expect(app.shows("id:sidebar >> role:button[Discover]")).toBe(false);
+  await app.press("id:sidebar >> role:button[Settings]");
+  await app.press("role:button[Connect Seerr]");
+  await app.type("id:seerr-url", "http://127.0.0.1:8096");
+  await app.type("id:seerr-secret", "pw");
+  await app.press("role:button[Connect]");
+  await app.waitFor("role:button[Disconnect Seerr]");
+  await app.press("id:sidebar >> role:button[Discover]");
+  await app.waitFor("label:Trending");
+
+  await app.type("id:discover-input", "neuro");
+  await app.waitFor("id:seerr-results");
+  expect(app.shows("id:seerr-results >> role:button[/Hail Mary/]")).toBe(false);
+  await app.press("id:seerr-results >> role:button[/^Neuromancer.*Waiting for approval/]");
+  expect(app.shows("role:button[/^Request/]")).toBe(false);
+
+  await app.press("id:sidebar >> role:button[Discover]");
+  await app.press("role:button[Clear search]");
+  await app.waitFor("label:Popular Movies");
+  await app.press("label:Popular Movies >> role:button[/^Project Hail Mary/]");
+  await app.press("role:button[Request]");
+  await app.waitFor("text:Requested");
+  expect(app.shows("role:button[Request]")).toBe(false);
+
+  // Another launch still has it. Another account doesn't.
+  const again = await open("../App.tsx", { platform: "linux", width: 1280, height: 820 });
+  await again.waitFor("id:sidebar >> role:button[Discover]");
+  await app.press("id:sidebar >> role:button[Switch Account]");
+  await app.press("role:button[Add Account]");
+  await app.waitFor("label:People on this server >> role:button[Kids]");
+  await app.press("label:People on this server >> role:button[Kids]");
+  await app.waitFor("label:My Media");
+  await app.wait(500);
+  expect(app.shows("id:sidebar >> role:button[Discover]")).toBe(false);
+});

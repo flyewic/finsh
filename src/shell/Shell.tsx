@@ -1,13 +1,17 @@
-import { keymap, resource, View } from "nsh";
+import { keymap, resource, untracked, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
 import { Detail } from "../screens/Detail";
+import { Discover } from "../screens/Discover";
 import { Home } from "../screens/Home";
 import { Libraries } from "../screens/Libraries";
 import { Genre, Library } from "../screens/Library";
 import { Person } from "../screens/Person";
 import { Search } from "../screens/Search";
+import { ConnectSeerr, RatingSites } from "../screens/Services";
 import { Settings } from "../screens/Settings";
-import { dataVersion, Hub, invalidateData, nav, openSearch, openSection, rootNav, type Route, source, swapBack } from "../store";
+import { Title } from "../screens/Title";
+import { loadIntegrations } from "../integrations";
+import { dataVersion, Hub, invalidateData, isPushed, nav, openSearch, openSection, rootNav, type Route, source, swapBack } from "../store";
 import { bindArrows, FocusScope, moveFocus } from "../focus";
 import { isTv, layout } from "../layout";
 import { IconButton } from "../ui/Button";
@@ -34,6 +38,14 @@ function Screen(props: { route: Route }) {
       return <Person id={route.id} name={route.personName} />;
     case "search":
       return <Search text={route.text} />;
+    case "discover":
+      return <Discover text={route.text} />;
+    case "title":
+      return <Title title={route.title} />;
+    case "connectSeerr":
+      return <ConnectSeerr />;
+    case "ratingSites":
+      return <RatingSites />;
     case "settings":
       return <Settings />;
     case "item":
@@ -48,7 +60,7 @@ const renderRoute = (route: Route) => (
   <NavPage
     headerVisible={false}
     class="flex-1 bg-background"
-    animation={route.name === "item" || route.name === "genre" || route.name === "person" ? "default" : "none"}
+    animation={isPushed(route) ? "default" : "none"}
   >
     <FocusScope.Provider value={() => atShell() && nav.routes().at(-1) === route}>
       <Screen route={route} />
@@ -111,6 +123,7 @@ export function Shell() {
 /** The open library: sidebar on wide windows, bottom tab bar on narrow ones. */
 function Open() {
   const library = source();
+  untracked(() => void loadIntegrations());
   const hub = resource(dataVersion, () => library.home());
   return (
     <Hub.Provider value={hub}>

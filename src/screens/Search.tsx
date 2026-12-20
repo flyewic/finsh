@@ -1,14 +1,14 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
 import { createPager } from "../data/pager";
 import { plural } from "../format";
+import { seerrUser } from "../integrations";
 import { useLibraries } from "../shell/sections";
-import { openLibrary } from "../store";
+import { openDiscover, openLibrary } from "../store";
 import { pageInset } from "../theme";
-import { Button, IconButton } from "../ui/Button";
-import { Icon } from "../ui/Icon";
+import { Button } from "../ui/Button";
 import { MediaGrid } from "../ui/MediaGrid";
 import { Empty, Page } from "../ui/Page";
+import { SearchField } from "../ui/SearchField";
 
 const TYPING_PAUSE_MS = 250;
 
@@ -36,25 +36,15 @@ export function Search(props: { text?: string }) {
       title="Search"
       detail={settled() ? plural(pager.total(), "result") : undefined}
       tools={
-        <View class="h-12 max-w-[560px] flex-row items-center gap-2 rounded-md border border-input bg-card pl-3 pr-1 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring pointer-fine:h-10">
-          <Icon name="search" />
-          <Input
-            testID="search-input"
-            accessibilityLabel="Search every library"
-            placeholder="Movies, shows and music"
-            value={text()}
-            onChange={({ value }) => change(value)}
-            onSubmit={() => change(text(), 0)}
-            autoFocus
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="search"
-            class="flex-1 text-base text-foreground-strong placeholder:text-muted-foreground pointer-fine:text-sm"
-          />
-          <If when={text() !== ""}>
-            <IconButton icon="close" label="Clear search" onPress={() => change("")} />
-          </If>
-        </View>
+        <SearchField
+          testID="search-input"
+          label="Search every library"
+          placeholder="Movies, shows and music"
+          value={text()}
+          onChange={(value) => change(value)}
+          onSubmit={() => change(text(), 0)}
+          autoFocus
+        />
       }
     >
       <If
@@ -75,7 +65,12 @@ export function Search(props: { text?: string }) {
           pager={pager}
           empty={
             <If when={settled()}>
-              <Empty title="No results" hint={`Nothing on the server matches “${query()}”.`} />
+              <View class="items-center">
+                <Empty title="No results" hint={`Nothing on the server matches “${query()}”.`} />
+                <If when={seerrUser()}>
+                  <Button icon="compass" label="Look on Seerr" onPress={() => openDiscover(query())} />
+                </If>
+              </View>
             </If>
           }
         />
