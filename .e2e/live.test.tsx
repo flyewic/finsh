@@ -25,7 +25,7 @@ async function signIn(): Promise<App> {
   await app.type("id:username", "ada");
   await app.type("id:password", "secret");
   await app.press("role:button[Sign In]");
-  await app.waitFor("id:home");
+  await app.waitFor("label:My Media");
   return app;
 }
 
@@ -122,7 +122,7 @@ test("the next launch is still signed in", async () => {
   const first = await signIn();
   first.dispose();
   const second = await open("../App.tsx", { platform: "linux", width: 1280, height: 820 });
-  await second.waitFor("id:home");
+  await second.waitFor("label:My Media");
   expect(second.texts()).toContain("ada");
   await second.press("id:sidebar >> role:button[Settings]");
   await second.press("role:button[Sign Out]");
@@ -184,6 +184,17 @@ test("marks reach the server, and people have pages", async () => {
   await app.waitFor("label:More Like This");
   await app.press("label:Cast and Crew >> role:button[/^Zendaya/]");
   await app.waitFor("id:person-grid");
+});
+
+test("favorites come from every library, and can be narrowed and sorted", async () => {
+  const app = await signIn();
+  await app.press("id:sidebar >> role:button[Favorites]");
+  await app.waitFor("text:/^[0-9]+ items?$/");
+  await app.press("label:Sort by");
+  await app.press("text:Title");
+  await app.press("role:tab[Watched]");
+  await app.wait(500);
+  expect(app.shows("text:/Something went wrong|Couldn't load/")).toBe(false);
 });
 
 test("Seerr connects, finds, requests and stays with its account", async () => {

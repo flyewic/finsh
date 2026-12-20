@@ -18,6 +18,7 @@ export const libraryIcon: Record<LibraryKind, IconName> = {
 };
 
 export const home: SectionLink = { section: { name: "home" }, label: "Home", icon: "home" };
+export const favorites: SectionLink = { section: { name: "favorites" }, label: "Favorites", icon: "heart" };
 export const search: SectionLink = { section: { name: "search" }, label: "Search", icon: "search" };
 export const settings: SectionLink = { section: { name: "settings" }, label: "Settings", icon: "settings" };
 

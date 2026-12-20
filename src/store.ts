@@ -11,6 +11,7 @@ export type Route =
   | { name: "home" }
   | { name: "libraries" }
   | { name: "library"; id: string }
+  | { name: "favorites" }
   | { name: "genre"; genre: string }
   | { name: "person"; id: string; personName: string }
   | { name: "search"; text?: string }
@@ -83,7 +84,7 @@ const isSection = (route: Route | undefined): route is Section =>
 /** The section the navigation highlights. */
 export const currentSection = (): Section => {
   const routes = nav.routes();
-  const library = routes.find((route) => route.name === "library");
+  const library = routes.find((route) => route.name === "library" || route.name === "favorites");
   const root = library ?? routes[0];
   return isSection(root) ? root : { name: "home" };
 };
@@ -106,6 +107,7 @@ export const openItem = (item: { id: string }) => nav.push({ name: "item", id: i
 export const openGenre = (genre: string) => nav.push({ name: "genre", genre });
 export const openPerson = (person: { id: string; name: string }) =>
   nav.push({ name: "person", id: person.id, personName: person.name });
+export const openFavorites = () => nav.push({ name: "favorites" });
 export const openLibrary = (id: string) => nav.push({ name: "library", id });
 
 /** Opens the player, where `item` was left off unless `startMs` says otherwise. */

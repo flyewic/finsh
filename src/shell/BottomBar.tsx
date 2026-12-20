@@ -5,7 +5,10 @@ import { focusRing } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { linkKey, tabs } from "./sections";
 
-const selectedTab = () => (currentSection().name === "library" ? "libraries" : currentSection().name);
+const selectedTab = () => {
+  const { name } = currentSection();
+  return name === "library" || name === "favorites" ? "libraries" : name;
+};
 
 export function BottomBar() {
   return (

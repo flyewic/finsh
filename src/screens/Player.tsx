@@ -17,6 +17,7 @@ import { currentWindow, isAvailable as hasWindows } from "nsh/desktop";
 import { clock } from "../format";
 import { InfoPanel } from "../player/InfoPanel";
 import { createPlayback, QUALITY_OPTIONS } from "../player/playback";
+import { SeekPreview } from "../player/SeekPreview";
 import { TrackMenu } from "../player/TrackMenu";
 import { WindowBar } from "../shell/WindowBar";
 import { type PlayRequest, rootNav } from "../store";
@@ -157,6 +158,14 @@ export function Player(props: { request: PlayRequest }) {
   const edge = () => (isTv() ? { paddingHorizontal: pageInset() } : undefined);
 
   const positionMs = () => scrub() ?? playback.positionMs();
+  const timelineWidth = signal(0);
+  const hoverX = signal<number | null>(null);
+  /** The moment the thumb is dragged to, or else the one under the mouse. */
+  const previewMs = () => {
+    const x = hoverX();
+    if (scrub() !== null || x === null || !timelineWidth()) return scrub();
+    return Math.max(0, Math.min(1, x / timelineWidth())) * playback.durationMs();
+  };
   const menuChange = (open: boolean) => {
     wake();
     menus.update((n) => Math.max(0, n + (open ? 1 : -1)));
@@ -315,29 +324,44 @@ export function Player(props: { request: PlayRequest }) {
             <Text testID="player-position" class="min-w-12 text-sm tabular-nums text-white">
               {clock(positionMs())}
             </Text>
-            <View class="flex-1 justify-center">
-            <Slider
-              testID="seek-bar"
-              accessibilityLabel="Position"
-              value={positionMs()}
-              max={Math.max(1, playback.durationMs())}
-              step={1000}
-              disabled={playback.status() !== "ready"}
-              onChange={({ value }) => {
-                wake();
-                scrub.set(value as number);
-              }}
-              onChangeEnd={({ value }) =>
-                batch(() => {
-                  playback.seek(value as number);
-                  scrub.set(null);
-                })
-              }
-              trackClass="group h-11 justify-center pointer-fine:h-6"
-              indicatorClass="h-1 rounded-full bg-white/30 group-hover:h-1.5"
-              rangeClass="rounded-full bg-primary"
-              thumbClass={`size-4 rounded-full bg-white pointer-fine:size-3.5 ${focusRing}`}
-            />
+            <View
+              class="flex-1 justify-center"
+              onLayout={({ bounds }) => timelineWidth.set(bounds.size.width)}
+              onMouseMove={({ position }) => hoverX.set(position.x)}
+              onMouseLeave={() => hoverX.set(null)}
+            >
+              <If when={previewMs() !== null && playback.status() === "ready"}>
+                <SeekPreview
+                  ms={previewMs() ?? 0}
+                  left={((previewMs() ?? 0) / Math.max(1, playback.durationMs())) * timelineWidth()}
+                  width={timelineWidth()}
+                  chapter={playback.chapters()[chapterAt(previewMs() ?? 0)]}
+                  trickplay={playback.trickplay()}
+                  sheetUrl={playback.previewSheet}
+                />
+              </If>
+              <Slider
+                testID="seek-bar"
+                accessibilityLabel="Position"
+                value={positionMs()}
+                max={Math.max(1, playback.durationMs())}
+                step={1000}
+                disabled={playback.status() !== "ready"}
+                onChange={({ value }) => {
+                  wake();
+                  scrub.set(value as number);
+                }}
+                onChangeEnd={({ value }) =>
+                  batch(() => {
+                    playback.seek(value as number);
+                    scrub.set(null);
+                  })
+                }
+                trackClass="group h-11 justify-center pointer-fine:h-6"
+                indicatorClass="h-1 rounded-full bg-white/30 group-hover:h-1.5"
+                rangeClass="rounded-full bg-primary"
+                thumbClass={`size-4 rounded-full bg-white pointer-fine:size-3.5 ${focusRing}`}
+              />
               <Each of={playback.chapters().slice(1)}>
                 {(chapter) => (
                   <View

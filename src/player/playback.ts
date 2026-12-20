@@ -1,7 +1,7 @@
 import { batch, cleanup, computed, signal, Storage } from "nsh";
 import { errorText } from "../data/bridge";
 import { invalidateData, type PlayRequest, source } from "../store";
-import type { Chapter, PlaybackEvent, PlaybackPlan, Segment, Track } from "../types";
+import type { Chapter, PlaybackEvent, PlaybackPlan, Segment, Track, Trickplay } from "../types";
 import { type Playable, playableUrl } from "./localPlaylist";
 import { type Cue, cueAt, parseVtt } from "./vtt";
 
@@ -67,6 +67,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   const cueCache = new Map<number, Cue[]>();
   const chapters = signal<Chapter[]>([]);
   const segments = signal<Segment[]>([]);
+  const trickplay = signal<Trickplay | undefined>(undefined);
 
   let run = 0;
   let cueRun = 0;
@@ -181,15 +182,15 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     }
   }
 
-  /** Chapters are a nicety: without them the player is as good as before. */
-  async function loadChapters(current: PlaybackPlan) {
-    const list = current.chapters.length
-      ? current.chapters
-      : await library.detail(request.itemId).then(
-          (detail) => detail.chapters,
-          () => [],
-        );
-    if (!disposed) chapters.set(list);
+  /** Chapters and preview pictures are a nicety: without them the player is as good as before. */
+  async function loadExtras(current: PlaybackPlan) {
+    chapters.set(current.chapters);
+    const detail = await library.detail(request.itemId).catch(() => undefined);
+    if (disposed || !detail) return;
+    batch(() => {
+      if (!current.chapters.length) chapters.set(detail.chapters);
+      trickplay.set(detail.trickplay);
+    });
   }
 
   /** So are the stretches to skip. Servers before 10.10 don't know them. */
@@ -221,7 +222,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       } else if (captions) {
         void loadCues(next, captions.index);
       }
-      void loadChapters(next);
+      void loadExtras(next);
       void loadSegments();
     }
     await show(next);
@@ -310,6 +311,8 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       const inside = chapters().filter((chapter) => chapter.startMs < durationMs());
       return inside.length > 1 ? inside : [];
     }),
+    trickplay: () => trickplay(),
+    previewSheet: (pictures: Trickplay, sheet: number) => library.previewSheet(request.itemId, pictures, sheet),
     /** The stretch to skip that's playing now. Its last moments aren't worth a button. */
     segment: computed(() => {
       const now = positionMs();

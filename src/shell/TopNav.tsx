@@ -5,7 +5,7 @@ import { pageInset } from "../theme";
 import { focusRing } from "../ui/Button";
 import { Press } from "../ui/Press";
 import { AccountButton } from "./AccountButton";
-import { discoverLinks, home, linkKey, search, settings, useLibraryLinks } from "./sections";
+import { discoverLinks, favorites, home, linkKey, search, settings, useLibraryLinks } from "./sections";
 
 /** A TV's navigation: one row above the page, so Up always leads to it. */
 export function TopNav() {
@@ -17,7 +17,7 @@ export function TopNav() {
           class="flex-row items-center py-1"
           style={{ paddingHorizontal: pageInset() - 14 * scale(), gap: 4 * scale() }}
         >
-          <Each of={[home, ...libraries(), ...discoverLinks(), search, settings]} key={linkKey}>
+          <Each of={[home, ...libraries(), favorites, ...discoverLinks(), search, settings]} key={linkKey}>
             {(link) => (
               <Press
                 nav

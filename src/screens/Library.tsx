@@ -2,7 +2,7 @@ import { signal, View } from "nsh";
 import { createPager } from "../data/pager";
 import { plural } from "../format";
 import { useLibraries } from "../shell/sections";
-import type { LibraryKind, Sort, Watched } from "../types";
+import type { LibraryKind, MediaKind, Sort, Watched } from "../types";
 import { MediaGrid } from "../ui/MediaGrid";
 import { Empty, PageHeader } from "../ui/Page";
 import { Segmented } from "../ui/Segmented";
@@ -29,13 +29,16 @@ const watchedOptions: { value: Watched; label: string }[] = [
   { value: "watched", label: "Watched" },
 ];
 
+const FAVORITE_KINDS: MediaKind[] = ["movie", "series", "episode", "album"];
+
 /** A grid of everything in a library or a genre, with ways to narrow and order it. */
-function Browse(props: { title: string; noun: string; parentId?: string; genre?: string; watchable: boolean }) {
+function Browse(props: { title: string; noun: string; parentId?: string; genre?: string; favorites?: boolean; watchable: boolean }) {
   const sort = signal<Sort>("added");
   const watched = signal<Watched>("all");
   const pager = createPager(() => ({
     parentId: props.parentId,
     genre: props.genre,
+    ...(props.favorites && { favorites: true, kinds: FAVORITE_KINDS }),
     watched: watched(),
     sort: sort(),
   }));
@@ -63,7 +66,12 @@ function Browse(props: { title: string; noun: string; parentId?: string; genre?:
           when={watched() === "all"}
           else={<Empty title={`Nothing ${watched()}`} hint="Choose All to see everything here." />}
         >
-          <Empty title="Nothing here yet" hint="Items show up once the server has scanned them." />
+          <If
+            when={props.favorites}
+            else={<Empty title="Nothing here yet" hint="Items show up once the server has scanned them." />}
+          >
+            <Empty title="No favorites yet" hint="Press the heart on a movie, show or album to keep it here." />
+          </If>
         </If>
       }
     />
@@ -82,6 +90,11 @@ export function Library(props: { id: string }) {
       watchable={library()?.kind !== "music"}
     />
   );
+}
+
+/** What the user marked with a heart, across every library. */
+export function Favorites() {
+  return <Browse title="Favorites" noun="item" favorites watchable />;
 }
 
 /** One genre across every library. */

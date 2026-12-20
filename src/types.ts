@@ -88,6 +88,18 @@ export interface Chapter {
   startMs: number;
 }
 
+/** Sheets of small pictures from a video, one every `intervalMs`. Sizes are one picture's, in pixels. */
+export interface Trickplay {
+  mediaSourceId: string;
+  width: number;
+  height: number;
+  /** Per sheet. */
+  columns: number;
+  rows: number;
+  count: number;
+  intervalMs: number;
+}
+
 export interface ItemDetail extends MediaItem {
   tagline?: string;
   officialRating?: string;
@@ -105,6 +117,7 @@ export interface ItemDetail extends MediaItem {
   links: { label: string; url: string }[];
   /** Its ids in other databases, under the names the server gives them. */
   providerIds: Record<string, string>;
+  trickplay?: Trickplay;
 }
 
 /** Scores from other sites, written the way each does. */
@@ -159,6 +172,7 @@ export interface ItemQuery {
   kinds?: MediaKind[];
   genre?: string;
   watched?: Watched;
+  favorites?: boolean;
   sort: Sort;
   start: number;
   limit: number;

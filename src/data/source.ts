@@ -8,6 +8,7 @@ import type {
   PlaybackPlan,
   PlaybackReport,
   Segment,
+  Trickplay,
 } from "../types";
 
 /** Where the screens get their data: the signed-in server, or the sample library. */
@@ -36,6 +37,8 @@ export interface Source {
     maxBitrateBps?: number,
   ): Promise<PlaybackPlan>;
   report(event: PlaybackEvent, report: PlaybackReport): Promise<void>;
+  /** The address of a sheet of preview pictures. */
+  previewSheet(itemId: string, trickplay: Trickplay, sheet: number): string;
   /** A text subtitle track as WebVTT. */
   subtitles(plan: PlaybackPlan, trackIndex: number): Promise<string>;
 }
