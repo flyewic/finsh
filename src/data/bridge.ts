@@ -1,6 +1,7 @@
 // The one place that knows the bridge's wire format: JSON envelopes of snake_case structs.
 import { platform } from "nsh";
 import type { FinshSession } from "finsh-native";
+import { useMpv } from "../player/backend";
 import type {
   Art,
   Chapter,
@@ -439,7 +440,7 @@ export function liveSource(session: FinshSession): Source {
         await call<WirePlan>(
           session.resolvePlaybackWithBitrateJson(
             id,
-            platform.os,
+            useMpv() ? "mpv" : platform.os,
             startMs,
             audioIndex,
             burnIn ?? NO_SUBTITLES,

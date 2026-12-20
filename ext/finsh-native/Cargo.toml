@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 finsh-core = { workspace = true }
 finsh-engine = { workspace = true }
+finsh-player = { workspace = true }
 nsh-core = { workspace = true }
+nsh-gpu = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

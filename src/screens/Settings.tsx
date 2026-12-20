@@ -1,9 +1,15 @@
-import { type JSX, signal, Text, View } from "nsh";
+import { type JSX, platform, signal, Text, View } from "nsh";
 import { FinshMeta } from "finsh-native";
 import { errorText } from "../data/bridge";
 import { host } from "../format";
 import { adminCapabilities, disconnectSeerr, isAdmin, savedRatingKeys, seerrUser } from "../integrations";
 import { chooseLayout, isCompact, layoutChoice, layoutChoices, scale } from "../layout";
+import {
+  mpvAvailable,
+  playerBackendChoice,
+  setPlayerBackendChoice,
+  type PlayerBackendChoice,
+} from "../player/backend";
 import { leaveDemo, mode, nav, openAccounts, openSection, otherAccounts, removeAccount, serverUrl, signOut, username } from "../store";
 import { pageInset } from "../theme";
 import { Avatar } from "../ui/Avatar";
@@ -133,6 +139,30 @@ export function Settings() {
                 <Button label="Open" onPress={() => openSection({ name: "admin" })} />
               </Service>
             </If>
+          </Group>
+        </If>
+        <If when={platform.desktop}>
+          <Group title="Playback">
+            <View class="min-h-11 flex-row flex-wrap items-center justify-between gap-3 py-2">
+              <View class="gap-0.5">
+                <Text class="text-sm text-foreground">Video Engine</Text>
+                <Text class="text-xs text-muted-foreground">
+                  {mpvAvailable() ? "libmpv detected on this system" : "libmpv not found; using system player"}
+                </Text>
+              </View>
+              <If when={mpvAvailable()}>
+                <Segmented<PlayerBackendChoice>
+                  label="Video Engine"
+                  options={[
+                    { value: "auto", label: "Auto" },
+                    { value: "mpv", label: "libmpv" },
+                    { value: "system", label: "System" },
+                  ]}
+                  value={playerBackendChoice()}
+                  onChange={setPlayerBackendChoice}
+                />
+              </If>
+            </View>
           </Group>
         </If>
         <Group title="Appearance">
