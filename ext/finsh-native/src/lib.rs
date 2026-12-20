@@ -1558,6 +1558,212 @@ impl FinshSession {
         }
     }
 
+    /// Probes admin privileges and auto-discovered plugin config pages for the active account.
+    pub async fn admin_capabilities_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.get_admin_capabilities() {
+                    Ok(caps) => encode_ok(caps),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = this;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Loads the full Admin Dashboard snapshot (capabilities, sessions, activity, tasks, libraries, plugins).
+    pub async fn admin_dashboard_json(this: Instance<Self>, activity_limit: u32) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                let limit = usize::try_from(activity_limit).unwrap_or(20).max(1);
+                match guard.load_admin_dashboard(limit) {
+                    Ok(dash) => encode_ok(dash),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, activity_limit);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Starts a Jellyfin scheduled task by ID.
+    pub async fn admin_start_task_json(this: Instance<Self>, task_id: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.admin_start_task(&task_id) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, task_id);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Stops a running Jellyfin scheduled task by ID.
+    pub async fn admin_stop_task_json(this: Instance<Self>, task_id: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.admin_stop_task(&task_id) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, task_id);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Triggers a scan of all libraries on the Jellyfin server.
+    pub async fn admin_refresh_libraries_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.admin_refresh_libraries() {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = this;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Requests a Jellyfin server restart.
+    pub async fn admin_restart_server_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.admin_restart_server() {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = this;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Stops playback on a remote client session.
+    pub async fn admin_stop_session_json(this: Instance<Self>, session_id: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.admin_stop_session(&session_id) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, session_id);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Sends a toast message to a remote client session.
+    pub async fn admin_send_message_json(
+        this: Instance<Self>,
+        session_id: String,
+        header: String,
+        text: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.admin_send_message(&session_id, &header, &text) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, session_id, header, text);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
     /// Configures optional TVDB v4 and MDBList API keys for external ratings.
     pub async fn configure_ratings_json(
         this: Instance<Self>,

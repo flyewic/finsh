@@ -662,8 +662,209 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                 content,
             );
         }
+        (other_method, _) => handle_admin_or_not_found(req, &other_method, &segments, state),
+    }
+}
+
+fn handle_admin_or_not_found(
+    req: Request,
+    method: &Method,
+    segments: &[&str],
+    state: &Arc<Mutex<MockCatalog>>,
+) {
+    match (method, segments) {
+        (Method::Get, ["Users", "Me"]) => {
+            respond_json(
+                req,
+                200,
+                &json!({
+                    "Id": "user-alice",
+                    "Name": "Alice",
+                    "Policy": { "IsAdministrator": true }
+                }),
+            );
+        }
+        (Method::Get, ["System", "Info"]) => {
+            respond_json(
+                req,
+                200,
+                &json!({
+                    "ServerName": "Finsh Mock Server",
+                    "Version": "10.10.7",
+                    "OperatingSystemDisplayName": "Linux 6.12 (Mock)",
+                    "CanSelfRestart": true,
+                    "SupportsLibraryMonitor": true
+                }),
+            );
+        }
+        (Method::Get, ["web", "ConfigurationPages"]) => {
+            respond_json(
+                req,
+                200,
+                &json!([
+                    {
+                        "Name": "introskipper",
+                        "DisplayName": "Intro Skipper",
+                        "MenuSection": "server",
+                        "MenuIcon": "fast_forward",
+                        "PluginId": "c83d86bb-a1e0-4c35-a113-e2101cf4ee6b",
+                        "EnableInMainMenu": true
+                    },
+                    {
+                        "Name": "tmdb",
+                        "DisplayName": "TMDb Box Sets",
+                        "MenuSection": "plugins",
+                        "MenuIcon": "movie",
+                        "PluginId": "bc4aad2e-d3d0-4725-a5e2-fd07949e5b42",
+                        "EnableInMainMenu": false
+                    }
+                ]),
+            );
+        }
+        (Method::Get, ["Sessions"]) => respond_json(req, 200, &mock_admin_sessions_json()),
+        (Method::Get, ["System", "ActivityLog", "Entries"]) => {
+            respond_json(req, 200, &mock_admin_activity_json());
+        }
+        (Method::Get, ["ScheduledTasks"]) => respond_json(req, 200, &mock_admin_tasks_json()),
+        (Method::Post | Method::Delete, ["ScheduledTasks", "Running", _])
+        | (
+            Method::Post,
+            ["Library", "Refresh"]
+            | ["System", "Restart"]
+            | ["Sessions", _, "Playing", "Stop"]
+            | ["Sessions", _, "Message"],
+        ) => {
+            respond_empty(req, 204);
+        }
+        (Method::Get, ["Library", "VirtualFolders"]) => {
+            let folders: Vec<Value> = state
+                .lock()
+                .map(|g| {
+                    g.libraries
+                        .iter()
+                        .map(|lib| {
+                            json!({
+                                "Name": lib.name,
+                                "ItemId": lib.id,
+                                "CollectionType": lib.collection_type,
+                                "Locations": [format!("/media/{}", lib.id)],
+                                "RefreshStatus": "Idle"
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            respond_json(req, 200, &json!(folders));
+        }
+        (Method::Get, ["Plugins"]) => respond_json(req, 200, &mock_admin_plugins_json()),
         _ => respond_empty(req, 404),
     }
+}
+
+fn mock_admin_sessions_json() -> Value {
+    json!([
+        {
+            "Id": "sess-living-room",
+            "UserName": "Alice",
+            "Client": "Finsh",
+            "DeviceName": "Living Room TV",
+            "LastActivityDate": "2026-12-20T15:10:00Z",
+            "NowPlayingItem": {
+                "Name": "Dune: Part Two",
+                "ProductionYear": 2024,
+                "RunTimeTicks": 99_600_000_000_u64
+            },
+            "PlayState": {
+                "PositionTicks": 24_000_000_000_u64,
+                "IsPaused": false,
+                "PlayMethod": "DirectStream"
+            }
+        },
+        {
+            "Id": "sess-phone",
+            "UserName": "Bob",
+            "Client": "Finsh",
+            "DeviceName": "Pixel 9",
+            "LastActivityDate": "2026-12-20T15:18:00Z"
+        }
+    ])
+}
+
+fn mock_admin_activity_json() -> Value {
+    json!({
+        "Items": [
+            {
+                "Id": 101,
+                "Name": "Alice started playing Dune: Part Two on Living Room TV",
+                "ShortOverview": "DirectStream (HLS)",
+                "Severity": "Information",
+                "Date": "2026-12-20T15:05:00Z",
+                "Type": "VideoPlayback"
+            },
+            {
+                "Id": 100,
+                "Name": "Scan Media Library completed",
+                "ShortOverview": "4 libraries scanned in 2.4s",
+                "Severity": "Information",
+                "Date": "2026-12-20T14:00:00Z",
+                "Type": "LibraryScan"
+            }
+        ]
+    })
+}
+
+fn mock_admin_tasks_json() -> Value {
+    json!([
+        {
+            "Id": "task-scan-library",
+            "Name": "Scan Media Library",
+            "Category": "Library",
+            "Description": "Scans all configured libraries for new and updated files.",
+            "State": "Idle",
+            "LastExecutionResult": {
+                "Status": "Completed",
+                "EndTimeUtc": "2026-12-20T14:00:00Z"
+            }
+        },
+        {
+            "Id": "task-trickplay",
+            "Name": "Generate Trickplay Images",
+            "Category": "Library",
+            "Description": "Generates thumbnail sprite sheets for timeline scrubbing.",
+            "State": "Idle",
+            "LastExecutionResult": {
+                "Status": "Completed",
+                "EndTimeUtc": "2026-12-20T13:30:00Z"
+            }
+        },
+        {
+            "Id": "task-intro-skipper",
+            "Name": "Analyze Intro & Credit Segments",
+            "Category": "Intro Skipper",
+            "Description": "Detects intro and outro timestamps for TV episodes.",
+            "State": "Running",
+            "CurrentProgressPercentage": 64.5
+        }
+    ])
+}
+
+fn mock_admin_plugins_json() -> Value {
+    json!([
+        {
+            "Id": "c83d86bb-a1e0-4c35-a113-e2101cf4ee6b",
+            "Name": "Intro Skipper",
+            "Version": "1.10.10.0",
+            "Status": "Active",
+            "Description": "Detects and skips TV intros and credits."
+        },
+        {
+            "Id": "bc4aad2e-d3d0-4725-a5e2-fd07949e5b42",
+            "Name": "TMDb Box Sets",
+            "Version": "11.0.0.0",
+            "Status": "Active",
+            "Description": "Automatically creates movie collections from TMDb."
+        }
+    ])
 }
 
 #[derive(Deserialize)]

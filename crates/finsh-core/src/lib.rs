@@ -881,6 +881,158 @@ pub struct RatingsStatus {
     pub mdblist: bool,
 }
 
+/// Auto-discovered Jellyfin plugin admin configuration page (`GET /web/ConfigurationPages`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminPluginPage {
+    /// Internal page slug (e.g. `introskipper`).
+    pub name: String,
+    /// Human-readable menu label.
+    pub display_name: String,
+    /// Optional Jellyfin menu section (e.g. `server`, `plugins`).
+    pub menu_section: Option<String>,
+    /// Optional Jellyfin menu icon hint.
+    pub menu_icon: Option<String>,
+    /// Owning plugin ID, if reported.
+    pub plugin_id: Option<String>,
+    /// Whether the plugin asks to appear in the main admin sidebar.
+    pub enable_in_main_menu: bool,
+    /// Direct Jellyfin Web URL for opening the plugin's custom HTML config UI.
+    pub web_url: String,
+}
+
+/// Admin capability manifest for the active Jellyfin account and server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminCapabilities {
+    /// Whether the active account has `Policy.IsAdministrator == true`.
+    pub is_admin: bool,
+    /// Server display name.
+    pub server_name: String,
+    /// Jellyfin server version string.
+    pub server_version: String,
+    /// Host operating system reported by `/System/Info`, if available.
+    pub operating_system: Option<String>,
+    /// Whether the server supports remote restart.
+    pub can_restart: bool,
+    /// Whether the server supports remote shutdown.
+    pub can_shutdown: bool,
+    /// Auto-discovered plugin configuration pages from `/web/ConfigurationPages`.
+    pub plugin_pages: Vec<AdminPluginPage>,
+}
+
+/// Active client session shown on the Admin Dashboard (`GET /Sessions`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminSession {
+    /// Jellyfin session ID (used for remote Stop / Message actions).
+    pub id: String,
+    /// Signed-in user name, if any.
+    pub user_name: Option<String>,
+    /// Client application name (e.g. `Finsh`, `Jellyfin Web`).
+    pub client: String,
+    /// Device name.
+    pub device_name: String,
+    /// Title currently playing, if any.
+    pub now_playing_title: Option<String>,
+    /// Optional secondary line (e.g. series name or year).
+    pub now_playing_subtitle: Option<String>,
+    /// Active play method (`DirectPlay`, `DirectStream`, `Transcode`), if playing.
+    pub play_method: Option<String>,
+    /// Whether playback is currently paused.
+    pub is_paused: bool,
+    /// Current playback offset in milliseconds.
+    pub position_ms: u64,
+    /// Total item duration in milliseconds, if known.
+    pub runtime_ms: Option<u64>,
+    /// ISO-8601 last activity timestamp.
+    pub last_activity_date: Option<String>,
+}
+
+/// Server activity log entry (`GET /System/ActivityLog/Entries`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminActivityEntry {
+    /// Entry ID.
+    pub id: u64,
+    /// Headline message.
+    pub name: String,
+    /// Optional detail text.
+    pub short_overview: Option<String>,
+    /// Severity (`Information`, `Warning`, `Error`, etc.).
+    pub severity: String,
+    /// ISO-8601 timestamp.
+    pub date: String,
+    /// Activity category / type.
+    pub kind: String,
+}
+
+/// Self-describing Jellyfin scheduled task (`GET /ScheduledTasks`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminScheduledTask {
+    /// Task ID used with `POST/DELETE /ScheduledTasks/Running/{id}`.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Category grouping (e.g. `Library`, `Trickplay`, `Application`).
+    pub category: String,
+    /// Description of what the task does.
+    pub description: Option<String>,
+    /// Current state (`Idle`, `Running`, `Cancelling`).
+    pub state: String,
+    /// Running completion percentage (`0.0..=100.0`), if currently running.
+    pub current_progress_percent: Option<f32>,
+    /// Last execution result (`Completed`, `Failed`, `Cancelled`, `Aborted`).
+    pub last_execution_status: Option<String>,
+    /// ISO-8601 end timestamp of the last execution.
+    pub last_execution_end: Option<String>,
+}
+
+/// Configured Jellyfin library / virtual folder (`GET /Library/VirtualFolders`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminVirtualFolder {
+    /// Library display name.
+    pub name: String,
+    /// Library item ID, if available.
+    pub item_id: Option<String>,
+    /// Collection type (`movies`, `tvshows`, `music`, etc.).
+    pub collection_type: Option<String>,
+    /// Configured filesystem paths on the server.
+    pub locations: Vec<String>,
+    /// Current refresh status (`Idle`, `Active`, etc.).
+    pub refresh_status: Option<String>,
+    /// Refresh progress percentage, if active.
+    pub refresh_progress: Option<f32>,
+}
+
+/// Installed Jellyfin server plugin (`GET /Plugins`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminPlugin {
+    /// Plugin GUID.
+    pub id: String,
+    /// Plugin display name.
+    pub name: String,
+    /// Installed version string.
+    pub version: String,
+    /// Plugin status (`Active`, `Restart`, `Disabled`, etc.).
+    pub status: String,
+    /// Short plugin description.
+    pub description: Option<String>,
+}
+
+/// Aggregated snapshot for the Finsh Admin Dashboard.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AdminDashboard {
+    /// Server info, permissions, and auto-discovered plugin pages.
+    pub capabilities: AdminCapabilities,
+    /// Active client sessions.
+    pub sessions: Vec<AdminSession>,
+    /// Recent server activity log entries.
+    pub activity: Vec<AdminActivityEntry>,
+    /// Self-describing scheduled tasks across all categories and plugins.
+    pub tasks: Vec<AdminScheduledTask>,
+    /// Configured virtual folders / libraries.
+    pub libraries: Vec<AdminVirtualFolder>,
+    /// Installed server plugins.
+    pub plugins: Vec<AdminPlugin>,
+}
+
 /// External multi-source ratings (TVDB, IMDb, Rotten Tomatoes, Metacritic, TMDB, AniList).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExternalRatings {

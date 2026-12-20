@@ -3,9 +3,16 @@
 use std::time::Duration;
 
 use finsh_core::{
-    ClientIdentity, FavoriteMark, ItemDetail, ItemId, LibraryQuery, LibrarySort, LibraryView,
-    MediaItem, MediaKind, MediaSegment, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest,
-    PlayedMark, PublicUser, QuickConnectState, ServerInfo, ServerProfile, SortOrder, UserId,
+    AdminActivityEntry, AdminCapabilities, AdminPlugin, AdminScheduledTask, AdminSession,
+    AdminVirtualFolder, ClientIdentity, FavoriteMark, ItemDetail, ItemId, LibraryQuery,
+    LibrarySort, LibraryView, MediaItem, MediaKind, MediaSegment, PagedResult, PlaybackPlan,
+    PlaybackReport, PlaybackRequest, PlayedMark, PublicUser, QuickConnectState, ServerInfo,
+    ServerProfile, SortOrder, UserId,
+};
+
+use crate::admin_dto::{
+    ActivityLogEnvelopeDto, ConfigPageDto, CurrentUserDto, PluginInfoDto, ScheduledTaskDto,
+    SessionInfoDto, SessionMessageRequest, SystemInfoDto, VirtualFolderDto,
 };
 use serde::de::DeserializeOwned;
 
@@ -575,5 +582,182 @@ impl JellyfinClient for HttpJellyfinClient {
         let url = format!("{}/MediaSegments/{}", server.base_url, item_id.0);
         let envelope: MediaSegmentsEnvelopeDto = self.get_json(&url, Some(access_token))?;
         Ok(envelope.items.into_iter().map(MediaSegment::from).collect())
+    }
+
+    fn get_admin_capabilities(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+    ) -> Result<AdminCapabilities, ApiError> {
+        let me_url = format!("{}/Users/Me", server.base_url);
+        let me: CurrentUserDto = self.get_json(&me_url, Some(access_token))?;
+        if !me.policy.is_administrator {
+            return Ok(AdminCapabilities {
+                is_admin: false,
+                server_name: server.name.clone(),
+                ..AdminCapabilities::default()
+            });
+        }
+        let info_url = format!("{}/System/Info", server.base_url);
+        let info: SystemInfoDto = self.get_json(&info_url, Some(access_token))?;
+        let pages_url = format!("{}/web/ConfigurationPages", server.base_url);
+        let plugin_pages = self
+            .get_json::<Vec<ConfigPageDto>>(&pages_url, Some(access_token))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| p.into_plugin_page(server))
+            .collect();
+        Ok(AdminCapabilities {
+            is_admin: true,
+            server_name: if info.server_name.is_empty() {
+                server.name.clone()
+            } else {
+                info.server_name
+            },
+            server_version: info.version,
+            operating_system: info
+                .operating_system_display_name
+                .or(info.operating_system)
+                .filter(|s| !s.trim().is_empty()),
+            can_restart: info.can_self_restart,
+            can_shutdown: info.can_self_restart || info.supports_library_monitor,
+            plugin_pages,
+        })
+    }
+
+    fn get_admin_sessions(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+    ) -> Result<Vec<AdminSession>, ApiError> {
+        let url = format!("{}/Sessions", server.base_url);
+        let sessions: Vec<SessionInfoDto> = self.get_json(&url, Some(access_token))?;
+        Ok(sessions.into_iter().map(AdminSession::from).collect())
+    }
+
+    fn get_admin_activity(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        limit: usize,
+    ) -> Result<Vec<AdminActivityEntry>, ApiError> {
+        let url = format!(
+            "{}/System/ActivityLog/Entries?StartIndex=0&Limit={}",
+            server.base_url,
+            limit.max(1)
+        );
+        let env: ActivityLogEnvelopeDto = self.get_json(&url, Some(access_token))?;
+        Ok(env
+            .items
+            .into_iter()
+            .map(AdminActivityEntry::from)
+            .collect())
+    }
+
+    fn get_scheduled_tasks(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+    ) -> Result<Vec<AdminScheduledTask>, ApiError> {
+        let url = format!("{}/ScheduledTasks?IsHidden=false", server.base_url);
+        let tasks: Vec<ScheduledTaskDto> = self.get_json(&url, Some(access_token))?;
+        Ok(tasks.into_iter().map(AdminScheduledTask::from).collect())
+    }
+
+    fn start_scheduled_task(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        task_id: &str,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/ScheduledTasks/Running/{}",
+            server.base_url,
+            urlencoding::encode(task_id)
+        );
+        self.post_empty_status(&url, access_token)
+    }
+
+    fn stop_scheduled_task(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        task_id: &str,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/ScheduledTasks/Running/{}",
+            server.base_url,
+            urlencoding::encode(task_id)
+        );
+        self.delete_empty_status(&url, access_token)
+    }
+
+    fn get_virtual_folders(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+    ) -> Result<Vec<AdminVirtualFolder>, ApiError> {
+        let url = format!("{}/Library/VirtualFolders", server.base_url);
+        let folders: Vec<VirtualFolderDto> = self.get_json(&url, Some(access_token))?;
+        Ok(folders.into_iter().map(AdminVirtualFolder::from).collect())
+    }
+
+    fn refresh_all_libraries(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+    ) -> Result<(), ApiError> {
+        let url = format!("{}/Library/Refresh", server.base_url);
+        self.post_empty_status(&url, access_token)
+    }
+
+    fn get_plugins(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+    ) -> Result<Vec<AdminPlugin>, ApiError> {
+        let url = format!("{}/Plugins", server.base_url);
+        let plugins: Vec<PluginInfoDto> = self.get_json(&url, Some(access_token))?;
+        Ok(plugins.into_iter().map(AdminPlugin::from).collect())
+    }
+
+    fn restart_server(&self, server: &ServerProfile, access_token: &str) -> Result<(), ApiError> {
+        let url = format!("{}/System/Restart", server.base_url);
+        self.post_empty_status(&url, access_token)
+    }
+
+    fn stop_session_playback(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        session_id: &str,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/Sessions/{}/Playing/Stop",
+            server.base_url,
+            urlencoding::encode(session_id)
+        );
+        self.post_empty_status(&url, access_token)
+    }
+
+    fn send_session_message(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        session_id: &str,
+        header: &str,
+        text: &str,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/Sessions/{}/Message",
+            server.base_url,
+            urlencoding::encode(session_id)
+        );
+        let body = SessionMessageRequest {
+            header,
+            text,
+            timeout_ms: 8000,
+        };
+        self.post_no_content(&url, access_token, &body)
     }
 }
