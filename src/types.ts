@@ -24,6 +24,8 @@ export interface MediaItem {
   resumeMs: number;
   played: boolean;
   unplayedCount?: number;
+  /** The series a season or an episode belongs to. */
+  seriesId?: string;
   seasonNumber?: number;
   episodeNumber?: number;
   overview?: string;
@@ -51,6 +53,12 @@ export interface Track {
   isDefault: boolean;
 }
 
+/** A named point in a video. */
+export interface Chapter {
+  name: string;
+  startMs: number;
+}
+
 export interface ItemDetail extends MediaItem {
   tagline?: string;
   officialRating?: string;
@@ -63,6 +71,7 @@ export interface ItemDetail extends MediaItem {
   people: Person[];
   audioTracks: Track[];
   subtitleTracks: Track[];
+  chapters: Chapter[];
 }
 
 export interface LibraryView {
@@ -80,9 +89,15 @@ export interface HomeHub {
 
 export type Sort = "added" | "title" | "year" | "rating";
 
+export type Watched = "all" | "watched" | "unwatched";
+
 export interface ItemQuery {
   parentId?: string;
   search?: string;
+  /** What to list. Movies, series and albums by default. */
+  kinds?: MediaKind[];
+  genre?: string;
+  watched?: Watched;
   sort: Sort;
   start: number;
   limit: number;
@@ -104,6 +119,8 @@ export interface PlaybackPlan {
   durationMs: number;
   audioTracks: Track[];
   subtitleTracks: Track[];
+  /** Often empty: servers may only list chapters on the item. */
+  chapters: Chapter[];
 }
 
 export interface PlaybackReport {

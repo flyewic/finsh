@@ -60,6 +60,11 @@ Literal colors belong in `theme.json` or an item's `art`. White and black are fi
 - Phones put Back over the hero, below the status bar.
 - Touch targets are 44pt or taller. With a mouse, controls shrink to about 36pt.
 
+## Filters
+
+- Libraries narrow to All, Unwatched or Watched. Music has no watched filter.
+- A genre on a details page opens everything in that genre, across libraries.
+
 ## Loading and errors
 
 - A load shows nothing for 250ms, then a spinner (`LoadingState`). Refreshes keep the old content on screen.
@@ -71,6 +76,8 @@ Literal colors belong in `theme.json` or an item's `art`. White and black are fi
 The player is a page over the whole app. Its controls are white on black gradients, hide after 3 seconds without input, and stay while the video is paused, loading or has a menu open.
 
 Text subtitles are fetched as WebVTT and drawn over the video. Picture subtitles (PGS, VobSub) and other audio tracks need a new stream from the server.
+
+With two or more chapters, the seek bar marks where each starts, the current one's name sits above it, and a menu jumps between them.
 
 On Linux, video needs the `gst-plugins-good` and `gst-libav` GStreamer packages.
 

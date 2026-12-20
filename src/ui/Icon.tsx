@@ -26,12 +26,13 @@ import skipBack from "../assets/icons/rotate-ccw.svg";
 import skipForward from "../assets/icons/rotate-cw.svg";
 import volume from "../assets/icons/volume-2.svg";
 import volumeOff from "../assets/icons/volume-x.svg";
+import chapters from "../assets/icons/list-video.svg";
 import close from "../assets/icons/x.svg";
 
 const icons = {
   arrowLeft, check, chevronDown, chevronLeft, chevronRight, circleAlert, close, eye, film,
   home, info, logOut, music, play, search, settings, star, tv,
-  audioLines, captions, library, maximize, minimize, pause, skipBack, skipForward, volume, volumeOff,
+  audioLines, captions, chapters, library, maximize, minimize, pause, skipBack, skipForward, volume, volumeOff,
 };
 export type IconName = keyof typeof icons;
 

@@ -4,12 +4,13 @@ import { focusRing } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
 import { popupLook } from "../ui/Select";
 
-/** The audio or subtitle tracks, behind an icon in the player's controls. */
+/** The tracks or chapters to choose from, behind an icon in the player's controls. */
 export function TrackMenu(props: {
   icon: IconName;
   label: string;
   options: { value: number; title: string }[];
   value: number;
+  align?: "start" | "end";
   onChange: (value: number) => void;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -21,7 +22,7 @@ export function TrackMenu(props: {
       onChange={({ value }) => value !== null && props.onChange(Number(value))}
       onOpenChange={({ open }) => props.onOpenChange(open)}
       placement="top"
-      align="end"
+      align={props.align ?? "end"}
       cover={false}
       offset={8}
       trigger={

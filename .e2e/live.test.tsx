@@ -8,6 +8,14 @@ const SERVER = "http://127.0.0.1:8096";
 
 async function connect(): Promise<App> {
   const app = await open("../App.tsx", { platform: "linux", width: 1280, height: 820 });
+  // An earlier test may have left its session for this launch.
+  if (!app.shows("id:server-url")) {
+    await app.press("id:sidebar >> role:button[Settings]");
+    await app.press("role:button[Sign Out]");
+    await app.waitFor("id:server-url");
+  }
+  // Signing out leaves the last address in the field.
+  await app.clear("id:server-url");
   await app.type("id:server-url", SERVER);
   return app;
 }
@@ -84,4 +92,29 @@ test("search asks the server", async () => {
   await app.type("id:search-input", "arrival");
   await app.waitFor("text:1 result");
   expect(app.shows("role:button[/^Arrival/]")).toBe(true);
+});
+
+test("filters reach the server", async () => {
+  const app = await signIn();
+  await app.press("id:sidebar >> role:button[TV Shows]");
+  await app.waitFor("text:1 show");
+  await app.press("role:tab[Watched]");
+  await app.waitFor("text:Nothing watched");
+  await app.press("id:sidebar >> role:button[Movies]");
+  await app.waitFor("role:button[/^Spirited Away/]");
+  await app.press("role:button[/^Spirited Away/]");
+  await app.waitFor("role:button[Animation]");
+  await app.press("role:button[Animation]");
+  await app.waitFor("text:1 item");
+});
+
+test("the next launch is still signed in", async () => {
+  const first = await signIn();
+  first.dispose();
+  const second = await open("../App.tsx", { platform: "linux", width: 1280, height: 820 });
+  await second.waitFor("id:home");
+  expect(second.texts()).toContain("ada");
+  await second.press("id:sidebar >> role:button[Settings]");
+  await second.press("role:button[Sign Out]");
+  await second.waitFor("text:Connect a Jellyfin server");
 });

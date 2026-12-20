@@ -1,7 +1,7 @@
 // Demo Preview: the sample library behind the same interface as a server, with no network.
 import sampleClip from "../assets/sample.mp4";
 import { albums, type DemoEpisode, type DemoItem, type DemoSeason, movies, shows } from "../fixtures";
-import type { ItemDetail, ItemPage, LibraryView, MediaItem, Sort, Track } from "../types";
+import type { Chapter, ItemDetail, ItemPage, LibraryView, MediaItem, Sort, Track } from "../types";
 import type { Source } from "./source";
 
 const libraries: (LibraryView & { items: DemoItem[] })[] = [
@@ -33,6 +33,12 @@ const haystack = (item: DemoItem) =>
 
 const audioTracks: Track[] = [{ index: 1, title: "English AAC Stereo", language: "eng", codec: "aac", isDefault: true }];
 const subtitleTracks: Track[] = [{ index: 2, title: "English", language: "eng", codec: "vtt", isDefault: false }];
+
+const chapters: Chapter[] = [
+  { name: "Opening", startMs: 0 },
+  { name: "Middle", startMs: 12_000 },
+  { name: "End", startMs: 24_000 },
+];
 
 const SAMPLE_VTT = `WEBVTT
 
@@ -72,6 +78,7 @@ export function demoSource(): Source {
     runtimeMs: episode.runtimeMs,
     resumeMs: episode.resumeMs,
     played: episode.played,
+    seriesId: item.id,
     seasonNumber: season.number,
     episodeNumber: episode.number,
     overview: episode.overview,
@@ -103,7 +110,7 @@ export function demoSource(): Source {
         recentlyAdded: [...allItems].sort(compare.added).map(toItem),
       };
     },
-    async items({ parentId, search = "", sort, start, limit }): Promise<ItemPage> {
+    async items({ parentId, search = "", genre, watched = "all", sort, start, limit }): Promise<ItemPage> {
       const parent = allItems.find((item) => item.id === parentId);
       if (parent?.tracks) {
         const tracks = parent.tracks.map(
@@ -122,6 +129,8 @@ export function demoSource(): Source {
       const words = search.toLowerCase().split(/\s+/).filter(Boolean);
       const found = (parentId ? (libraries.find((library) => library.id === parentId)?.items ?? []) : allItems)
         .filter((item) => words.every((word) => haystack(item).includes(word)))
+        .filter((item) => !genre || item.genres.includes(genre))
+        .filter((item) => watched === "all" || toItem(item).played === (watched === "watched"))
         .sort(compare[sort]);
       return { items: found.slice(start, start + limit).map(toItem), total: found.length };
     },
@@ -139,6 +148,7 @@ export function demoSource(): Source {
         people: item.people.map((person) => ({ ...person, id: person.name, kind: "Actor" })),
         audioTracks: video ? audioTracks : [],
         subtitleTracks: video ? subtitleTracks : [],
+        chapters: video ? chapters : [],
       };
     },
     async seasons(id) {
@@ -174,6 +184,7 @@ export function demoSource(): Source {
         durationMs: found.view.runtimeMs,
         audioTracks,
         subtitleTracks,
+        chapters,
       };
     },
     // The clip stands in for every item, so where it stopped says nothing about them.

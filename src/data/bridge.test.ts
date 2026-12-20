@@ -16,6 +16,8 @@ const wireEpisode = {
   resume_ms: 60_000,
   played: false,
   unplayed_count: null,
+  series_id: "ser",
+  overview: "The team trains Helly.",
   season_number: 1,
   episode_number: 2,
   primary_image_tag: "p",
@@ -44,6 +46,8 @@ test("an episode's still is its wide picture", () => {
   const item = toItem(wireEpisode, images);
   expect(item.wideUrl).toBe("primary/ep/p/480");
   expect(item.seasonNumber).toBe(1);
+  expect(item.seriesId).toBe("ser");
+  expect(item.overview).toBe("The team trains Helly.");
   expect(item.year).toBeUndefined();
   expect(toItem({ ...wireEpisode, kind: "series" }, images).wideUrl).toBe("backdrop/ep/b/1280");
   expect(toItem({ ...wireEpisode, primary_image_tag: null }, images).posterUrl).toBeUndefined();
@@ -59,6 +63,7 @@ test("reports carry whole milliseconds in the bridge's field names", () => {
     duration_ms: 1000,
     audio_tracks: [],
     subtitle_tracks: [],
+    chapters: [{ name: "Opening", start_ms: 0 }],
   });
   const report = { plan, positionMs: 1234.56, isPaused: true, audioIndex: 1, subtitleIndex: null };
   expect(JSON.parse(reportJson(report))).toEqual({

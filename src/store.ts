@@ -11,10 +11,11 @@ export type Route =
   | { name: "home" }
   | { name: "libraries" }
   | { name: "library"; id: string }
+  | { name: "genre"; genre: string }
   | { name: "search" }
   | { name: "settings" }
   | { name: "item"; id: string };
-export type Section = Exclude<Route, { name: "item" }>;
+export type Section = Exclude<Route, { name: "item" | "genre" }>;
 
 /** What the player needs before the server has answered anything. */
 export interface PlayRequest {
@@ -57,12 +58,15 @@ export const Hub = context<Resource<HomeHub> | null>(null);
 export const rootNav = createNavStack<RootRoute>([{ name: "shell" }]);
 export const nav = createNavStack<Route>([{ name: "home" }]);
 
+const isSection = (route: Route | undefined): route is Section =>
+  !!route && route.name !== "item" && route.name !== "genre";
+
 /** The section the navigation highlights. */
 export const currentSection = (): Section => {
   const routes = nav.routes();
   const library = routes.find((route) => route.name === "library");
   const root = library ?? routes[0];
-  return root && root.name !== "item" ? root : { name: "home" };
+  return isSection(root) ? root : { name: "home" };
 };
 
 export const sameSection = (a: Section, b: Section): boolean =>
@@ -70,11 +74,12 @@ export const sameSection = (a: Section, b: Section): boolean =>
 
 export function openSection(section: Section) {
   const root = nav.routes()[0];
-  if (root && root.name !== "item" && sameSection(root, section)) nav.popToRoot();
+  if (isSection(root) && sameSection(root, section)) nav.popToRoot();
   else nav.setRoutes([section]);
 }
 
 export const openItem = (item: { id: string }) => nav.push({ name: "item", id: item.id });
+export const openGenre = (genre: string) => nav.push({ name: "genre", genre });
 export const openLibrary = (id: string) => nav.push({ name: "library", id });
 
 /** Opens the player, where `item` was left off unless `startMs` says otherwise. */

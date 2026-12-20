@@ -103,6 +103,7 @@ export function Player(props: { request: PlayRequest }) {
     wake();
     menus.update((n) => Math.max(0, n + (open ? 1 : -1)));
   };
+  const chapterAt = (ms: number) => playback.chapters().findLastIndex((chapter) => chapter.startMs <= ms);
   const audioTracks = () => playback.plan()?.audioTracks ?? [];
   const subtitleTracks = () => playback.plan()?.subtitleTracks ?? [];
 
@@ -150,7 +151,7 @@ export function Player(props: { request: PlayRequest }) {
         {(caption) => (
           <View
             class="pointer-events-none absolute inset-x-0 items-center px-6"
-            style={{ bottom: shown() ? 136 : 48 }}
+            style={{ bottom: shown() ? 160 : 48 }}
           >
             <Text
               testID="caption"
@@ -219,10 +220,18 @@ export function Player(props: { request: PlayRequest }) {
               </View>
             )}
           </If>
+          <If when={playback.chapters()[chapterAt(positionMs())]}>
+            {(chapter) => (
+              <Text testID="player-chapter" class="truncate px-2 text-sm text-white/75">
+                {chapter().name}
+              </Text>
+            )}
+          </If>
           <View class="flex-row items-center gap-3 px-2">
             <Text testID="player-position" class="min-w-12 text-sm tabular-nums text-white">
               {clock(positionMs())}
             </Text>
+            <View class="flex-1 justify-center">
             <Slider
               testID="seek-bar"
               accessibilityLabel="Position"
@@ -240,12 +249,20 @@ export function Player(props: { request: PlayRequest }) {
                   scrub.set(null);
                 })
               }
-              class="flex-1"
               trackClass="group h-11 justify-center pointer-fine:h-6"
               indicatorClass="h-1 rounded-full bg-white/30 group-hover:h-1.5"
               rangeClass="rounded-full bg-primary"
               thumbClass={`size-4 rounded-full bg-white pointer-fine:size-3.5 ${focusRing}`}
             />
+              <Each of={playback.chapters().slice(1)}>
+                {(chapter) => (
+                  <View
+                    class="pointer-events-none absolute h-2 w-0.5 rounded-full bg-white/80"
+                    style={{ left: `${(chapter().startMs / playback.durationMs()) * 100}%` }}
+                  />
+                )}
+              </Each>
+            </View>
             <Text class="min-w-12 text-right text-sm tabular-nums text-white/75">{clock(playback.durationMs())}</Text>
           </View>
           <View class="flex-row items-center">
@@ -255,6 +272,20 @@ export function Player(props: { request: PlayRequest }) {
                   icon={muted() ? "volumeOff" : "volume"}
                   label={muted() ? "Unmute" : "Mute"}
                   onPress={() => muted.set(!muted())}
+                />
+              </If>
+              <If when={playback.chapters().length > 0}>
+                <TrackMenu
+                  icon="chapters"
+                  label="Chapters"
+                  align="start"
+                  options={playback.chapters().map((chapter, i) => ({
+                    value: i,
+                    title: `${clock(chapter.startMs)}  ${chapter.name}`,
+                  }))}
+                  value={chapterAt(positionMs())}
+                  onChange={(index) => playback.seek(playback.chapters()[index]!.startMs)}
+                  onOpenChange={menuChange}
                 />
               </If>
             </View>
