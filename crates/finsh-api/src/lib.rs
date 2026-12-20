@@ -5,9 +5,9 @@ mod dto;
 mod http;
 
 use finsh_core::{
-    ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem, PagedResult, PlaybackPlan,
-    PlaybackReport, PlaybackRequest, PublicUser, QuickConnectState, ServerInfo, ServerProfile,
-    UserId,
+    FavoriteMark, ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem, MediaSegment,
+    PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, PlayedMark, PublicUser,
+    QuickConnectState, ServerInfo, ServerProfile, UserId,
 };
 use thiserror::Error;
 
@@ -250,6 +250,74 @@ pub trait JellyfinClient {
         access_token: &str,
         report: &PlaybackReport,
     ) -> Result<(), ApiError>;
+
+    /// Marks an item played (`POST`) or unplayed (`DELETE`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn set_played(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        item_id: &ItemId,
+        mark: PlayedMark,
+    ) -> Result<(), ApiError>;
+
+    /// Marks an item favorite (`POST`) or unfavorite (`DELETE`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn set_favorite(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        item_id: &ItemId,
+        mark: FavoriteMark,
+    ) -> Result<(), ApiError>;
+
+    /// Lists similar items ("More Like This") for `item_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_similar_items(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        item_id: &ItemId,
+        limit: usize,
+    ) -> Result<Vec<MediaItem>, ApiError>;
+
+    /// Lists movies and series featuring `person_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_person_items(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        person_id: &ItemId,
+        limit: usize,
+    ) -> Result<Vec<MediaItem>, ApiError>;
+
+    /// Fetches timed intro/outro/recap segments (`GET /MediaSegments/{itemId}`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_media_segments(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        item_id: &ItemId,
+    ) -> Result<Vec<MediaSegment>, ApiError>;
 }
 
 /// Builds deterministic Jellyfin primary image URLs with optional cache tags and max width.

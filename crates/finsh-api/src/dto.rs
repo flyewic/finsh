@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use finsh_core::{
     ChapterInfo, DeviceProfile, ItemDetail, ItemId, LibraryKind, LibraryView, MediaItem, MediaKind,
-    PagedResult, PersonInfo, PlayMethod, PlaybackPlan, PlaybackReport, PlaybackRequest, PublicUser,
-    QuickConnectState, ServerId, ServerInfo, ServerProfile, SubtitleSelection, TrackInfo, UserId,
-    ms_to_ticks, ticks_to_ms,
+    MediaSegment, MediaSegmentKind, PagedResult, PersonInfo, PlayMethod, PlaybackPlan,
+    PlaybackReport, PlaybackRequest, PublicUser, QuickConnectState, ServerId, ServerInfo,
+    ServerProfile, SubtitleSelection, TrackInfo, UserId, ms_to_ticks, ticks_to_ms,
 };
 use serde::{Deserialize, Serialize};
 
@@ -213,7 +213,45 @@ pub(crate) struct UserDataDto {
     #[serde(default)]
     pub(crate) played: bool,
     #[serde(default)]
+    pub(crate) is_favorite: bool,
+    #[serde(default)]
     pub(crate) unplayed_item_count: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct MediaSegmentsEnvelopeDto {
+    #[serde(default)]
+    pub(crate) items: Vec<MediaSegmentDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct MediaSegmentDto {
+    #[serde(rename = "Type", default)]
+    pub(crate) segment_type: String,
+    #[serde(default)]
+    pub(crate) start_ticks: u64,
+    #[serde(default)]
+    pub(crate) end_ticks: u64,
+}
+
+impl From<MediaSegmentDto> for MediaSegment {
+    fn from(dto: MediaSegmentDto) -> Self {
+        let kind = match dto.segment_type.as_str() {
+            "Intro" => MediaSegmentKind::Intro,
+            "Outro" => MediaSegmentKind::Outro,
+            "Recap" => MediaSegmentKind::Recap,
+            "Preview" => MediaSegmentKind::Preview,
+            "Commercial" => MediaSegmentKind::Commercial,
+            _ => MediaSegmentKind::Unknown,
+        };
+        Self {
+            kind,
+            start_ms: ticks_to_ms(dto.start_ticks),
+            end_ms: ticks_to_ms(dto.end_ticks),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -262,13 +300,14 @@ impl BaseItemDto {
         let subtitle = self
             .series_name
             .or_else(|| self.production_year.map(|year| year.to_string()));
-        let (resume_ms, played, unplayed_count) = match self.user_data {
+        let (resume_ms, played, is_favorite, unplayed_count) = match self.user_data {
             Some(ud) => (
                 ticks_to_ms(ud.playback_position_ticks),
                 ud.played,
+                ud.is_favorite,
                 ud.unplayed_item_count,
             ),
-            None => (0, false, None),
+            None => (0, false, false, None),
         };
         let primary_image_tag = self.image_tags.get("Primary").cloned();
         let backdrop_image_tag = self.backdrop_image_tags.into_iter().next();
@@ -292,6 +331,7 @@ impl BaseItemDto {
             runtime_ms: self.run_time_ticks.map(ticks_to_ms),
             resume_ms,
             played,
+            is_favorite,
             unplayed_count,
             season_number,
             episode_number,

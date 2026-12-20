@@ -25,8 +25,8 @@ use std::thread;
 use finsh_core::LinuxGStreamerCaps;
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_core::{
-    ClientIdentity, ItemId, LibraryQuery, LibrarySort, MediaKind, PlaybackReport, PlaybackRequest,
-    ServerId, SortOrder, SubtitleSelection, UserId,
+    ClientIdentity, FavoriteMark, ItemId, LibraryQuery, LibrarySort, MediaKind, PlaybackReport,
+    PlaybackRequest, PlayedMark, SeerrMediaType, ServerId, SortOrder, SubtitleSelection, UserId,
 };
 use finsh_core::{DeviceProfile, ServerProfile};
 #[cfg(not(target_arch = "wasm32"))]
@@ -349,7 +349,7 @@ impl FinshSession {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = this;
+            drop(this);
             encode_err("native http client is not available on wasm32")
         }
     }
@@ -969,6 +969,521 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, event, report_json);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Marks an item `"played"` or `"unplayed"`.
+    pub async fn set_played_json(this: Instance<Self>, item_id: String, state: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let mark = if state == "unplayed" {
+                    PlayedMark::Unplayed
+                } else {
+                    PlayedMark::Played
+                };
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.set_played(&ItemId(item_id), mark) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, item_id, state);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Marks an item `"favorite"` or `"unfavorite"`.
+    pub async fn set_favorite_json(this: Instance<Self>, item_id: String, state: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let mark = if state == "unfavorite" {
+                    FavoriteMark::Unfavorite
+                } else {
+                    FavoriteMark::Favorite
+                };
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.set_favorite(&ItemId(item_id), mark) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, item_id, state);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Lists similar items ("More Like This") for `item_id` as JSON.
+    pub async fn get_similar_items_json(
+        this: Instance<Self>,
+        item_id: String,
+        limit: u32,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                let lim = usize::try_from(limit).unwrap_or(12);
+                match guard.get_similar_items(&ItemId(item_id), lim) {
+                    Ok(items) => encode_ok(items),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, item_id, limit);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Lists movies and series featuring `person_id` as JSON.
+    pub async fn get_person_items_json(
+        this: Instance<Self>,
+        person_id: String,
+        limit: u32,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                let lim = usize::try_from(limit).unwrap_or(24);
+                match guard.get_person_items(&ItemId(person_id), lim) {
+                    Ok(items) => encode_ok(items),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, person_id, limit);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Fetches Jellyfin 10.10+ intro/outro/recap segments (`GET /MediaSegments/{itemId}`) as JSON.
+    pub async fn get_media_segments_json(this: Instance<Self>, item_id: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.get_media_segments(&ItemId(item_id)) {
+                    Ok(segments) => encode_ok(segments),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, item_id);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Configures a Seerr / Jellyseerr / Overseerr server connection using an API key.
+    pub async fn configure_seerr_json(
+        this: Instance<Self>,
+        base_url: String,
+        api_key: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(mut guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.configure_seerr(&base_url, &api_key) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, base_url, api_key);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Initiates a Plex OAuth PIN for "Sign in with Plex" on Seerr.
+    pub async fn seerr_initiate_plex_pin_json(this: Instance<Self>) -> String {
+        drop(this);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            offload_blocking(move || {
+                let client_id = default_identity().device_id;
+                match NativeEngine::seerr_initiate_plex_pin(&client_id) {
+                    Ok(pin) => encode_ok(pin),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Polls a Plex OAuth PIN until `auth_token` arrives.
+    pub async fn seerr_poll_plex_pin_json(this: Instance<Self>, pin_id: f64) -> String {
+        drop(this);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            offload_blocking(move || {
+                let id_u64 = if pin_id.is_finite() && pin_id > 0.0 {
+                    #[expect(
+                        clippy::as_conversions,
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "clamped positive JS Plex PIN ID to u64"
+                    )]
+                    {
+                        pin_id as u64
+                    }
+                } else {
+                    return encode_err("invalid pin_id");
+                };
+                let client_id = default_identity().device_id;
+                match NativeEngine::seerr_poll_plex_pin(&client_id, id_u64) {
+                    Ok(pin) => encode_ok(pin),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = pin_id;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Signs into Seerr with a Plex OAuth token (`POST /api/v1/auth/plex`).
+    pub async fn seerr_auth_plex_json(
+        this: Instance<Self>,
+        base_url: String,
+        plex_token: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(mut guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.seerr_auth_plex(&base_url, &plex_token) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, base_url, plex_token);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Signs into Seerr with a local email and password (`POST /api/v1/auth/local`).
+    pub async fn seerr_auth_local_json(
+        this: Instance<Self>,
+        base_url: String,
+        email: String,
+        password: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(mut guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.seerr_auth_local(&base_url, &email, &password) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, base_url, email, password);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Signs into Seerr using Jellyfin credentials (`POST /api/v1/auth/jellyfin`).
+    pub async fn seerr_auth_jellyfin_json(
+        this: Instance<Self>,
+        base_url: String,
+        username: String,
+        password: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(mut guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.seerr_auth_jellyfin(&base_url, &username, &password) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, base_url, username, password);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Fetches a Seerr discover feed (`"movies"`, `"tv"`, or `"trending"`) as JSON.
+    pub async fn seerr_discover_json(this: Instance<Self>, kind: String, page: u32) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let discover_kind = match kind.as_str() {
+                    "movies" => finsh_engine::SeerrDiscoverKind::Movies,
+                    "tv" => finsh_engine::SeerrDiscoverKind::Tv,
+                    _ => finsh_engine::SeerrDiscoverKind::Trending,
+                };
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.seerr_discover(discover_kind, page) {
+                    Ok(items) => encode_ok(items),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, kind, page);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Searches Seerr across movies and TV shows as JSON.
+    pub async fn seerr_search_json(this: Instance<Self>, query: String, page: u32) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.seerr_search(&query, page) {
+                    Ok(items) => encode_ok(items),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, query, page);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Submits a Seerr media request (`media_type`: `"movie"` | `"tv"`, `seasons_csv`: `""` for all).
+    pub async fn seerr_request_json(
+        this: Instance<Self>,
+        media_type: String,
+        tmdb_id: f64,
+        seasons_csv: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let mt = if media_type == "tv" {
+                    SeerrMediaType::Tv
+                } else {
+                    SeerrMediaType::Movie
+                };
+                let id_u64 = if tmdb_id.is_finite() && tmdb_id > 0.0 {
+                    #[expect(
+                        clippy::as_conversions,
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "clamped positive JS TMDB ID to u64"
+                    )]
+                    {
+                        tmdb_id as u64
+                    }
+                } else {
+                    return encode_err("invalid tmdb_id");
+                };
+                let seasons: Vec<u32> = seasons_csv
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<u32>().ok())
+                    .collect();
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.seerr_request(mt, id_u64, &seasons) {
+                    Ok(req) => encode_ok(req),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, media_type, tmdb_id, seasons_csv);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Lists Seerr media requests as JSON.
+    pub async fn seerr_requests_json(this: Instance<Self>, take: u32) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.seerr_list_requests(take) {
+                    Ok(reqs) => encode_ok(reqs),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, take);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Configures optional TVDB v4 and MDBList API keys for external ratings.
+    pub async fn configure_ratings_json(
+        this: Instance<Self>,
+        tvdb_api_key: String,
+        mdblist_api_key: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(mut guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                guard.configure_ratings(
+                    (!tvdb_api_key.is_empty()).then_some(tvdb_api_key),
+                    (!mdblist_api_key.is_empty()).then_some(mdblist_api_key),
+                );
+                encode_ok(true)
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, tvdb_api_key, mdblist_api_key);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Fetches merged external ratings (TVDB, IMDb, RT, Metacritic, AniList) for `provider_ids_json`.
+    pub async fn get_external_ratings_json(
+        this: Instance<Self>,
+        kind: String,
+        provider_ids_json: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let provider_ids: std::collections::BTreeMap<String, String> =
+                    match serde_json::from_str(&provider_ids_json) {
+                        Ok(map) => map,
+                        Err(err) => return encode_err(format!("invalid provider_ids: {err}")),
+                    };
+                let media_kind = if kind == "movie" {
+                    MediaKind::Movie
+                } else {
+                    MediaKind::Series
+                };
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                encode_ok(guard.fetch_external_ratings(media_kind, &provider_ids))
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, kind, provider_ids_json);
             encode_err("native http client is not available on wasm32")
         }
     }

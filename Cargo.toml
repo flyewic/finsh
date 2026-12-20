@@ -7,6 +7,8 @@ members = [
   "crates/finsh-api",
   "crates/finsh-store",
   "crates/finsh-player",
+  "crates/finsh-seerr",
+  "crates/finsh-ratings",
   "crates/finsh-engine",
   "crates/finsh-mock",
   "ext/finsh-native",
@@ -26,6 +28,8 @@ finsh-vault = { path = "crates/finsh-vault" }
 finsh-api = { path = "crates/finsh-api" }
 finsh-store = { path = "crates/finsh-store" }
 finsh-player = { path = "crates/finsh-player" }
+finsh-seerr = { path = "crates/finsh-seerr" }
+finsh-ratings = { path = "crates/finsh-ratings" }
 finsh-engine = { path = "crates/finsh-engine" }
 finsh-mock = { path = "crates/finsh-mock" }
 
@@ -33,8 +37,8 @@ anyhow = "1.0"
 cargo_metadata = "0.23"
 nsh-base = { version = "0.10.1", default-features = false }
 nsh-core = "0.10.1"
-png = "0.17"
-rusqlite = { version = "0.32", features = ["bundled"] }
+png = "0.18"
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"

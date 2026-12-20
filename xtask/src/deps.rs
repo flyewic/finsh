@@ -58,12 +58,16 @@ fn allowed_edges() -> BTreeMap<&'static str, Vec<&'static str>> {
         ("finsh-api", vec!["finsh-core"]),
         ("finsh-store", vec!["finsh-core"]),
         ("finsh-player", vec!["finsh-core"]),
+        ("finsh-seerr", vec!["finsh-core"]),
+        ("finsh-ratings", vec!["finsh-core"]),
         (
             "finsh-engine",
             vec![
                 "finsh-api",
                 "finsh-core",
                 "finsh-player",
+                "finsh-ratings",
+                "finsh-seerr",
                 "finsh-store",
                 "finsh-vault",
             ],
