@@ -1462,6 +1462,9 @@ fn cors_headers() -> Vec<Header> {
     ) {
         headers.push(h);
     }
+    if let Ok(h) = Header::from_bytes(&b"Connection"[..], &b"close"[..]) {
+        headers.push(h);
+    }
     headers
 }
 
