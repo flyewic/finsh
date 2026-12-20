@@ -401,9 +401,15 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
             respond_text(req, 200, "application/vnd.apple.mpegurl", &playlist);
         }
         (Method::Get, ["Videos", item_id, "main.m3u8"]) => {
-            let playlist = format!(
-                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.0,\n/Videos/{item_id}/seg0.ts\n#EXT-X-ENDLIST\n"
+            let mut playlist = String::from(
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n",
             );
+            for _ in 0..30 {
+                playlist.push_str("#EXTINF:4.0,\n/Videos/");
+                playlist.push_str(item_id);
+                playlist.push_str("/seg0.ts\n");
+            }
+            playlist.push_str("#EXT-X-ENDLIST\n");
             respond_text(req, 200, "application/vnd.apple.mpegurl", &playlist);
         }
         (Method::Get | Method::Head, ["Videos", _item_id, "seg0.ts"]) => {
@@ -579,7 +585,6 @@ fn handle_query_items(
         .get("Genres")
         .map(|raw| {
             raw.split('|')
-                .flat_map(|part| part.split(','))
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_lowercase)

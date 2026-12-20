@@ -548,7 +548,7 @@ impl FinshSession {
 
     /// Queries paginated library items with explicit item-type, genre, and watched filters.
     /// `include_types`: comma-separated (`"movie,series,album"`); empty defaults to browsable items.
-    /// `genres`: comma-separated genre names; `watched_filter`: `""`, `"watched"`, or `"unwatched"`.
+    /// `genres`: pipe-separated (`"Sci-Fi|Action, Adventure"`); `watched_filter`: `""`, `"watched"`, or `"unwatched"`.
     #[expect(clippy::too_many_arguments, reason = "JS FFI bridge signature")]
     pub async fn query_items_filtered_json(
         this: Instance<Self>,
@@ -575,7 +575,7 @@ impl FinshSession {
                     parsed_types
                 };
                 let parsed_genres: Vec<String> = genres
-                    .split(',')
+                    .split('|')
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned)

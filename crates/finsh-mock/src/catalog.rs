@@ -526,9 +526,8 @@ fn movie(
     }
 }
 
-fn default_chapters(runtime_min: u64) -> Vec<MockChapter> {
-    let mid_min = (runtime_min / 2).max(1);
-    let end_min = runtime_min.saturating_sub(5).max(mid_min);
+fn default_chapters(_runtime_min: u64) -> Vec<MockChapter> {
+    // Spaced across the 120-second mock stream so chapter jumps and resume can be tested live.
     vec![
         MockChapter {
             name: "Opening".to_owned(),
@@ -536,11 +535,15 @@ fn default_chapters(runtime_min: u64) -> Vec<MockChapter> {
         },
         MockChapter {
             name: "Act II".to_owned(),
-            start_position_ticks: ms_to_ticks(mid_min * 60_000),
+            start_position_ticks: ms_to_ticks(30_000),
+        },
+        MockChapter {
+            name: "Climax".to_owned(),
+            start_position_ticks: ms_to_ticks(75_000),
         },
         MockChapter {
             name: "Credits".to_owned(),
-            start_position_ticks: ms_to_ticks(end_min * 60_000),
+            start_position_ticks: ms_to_ticks(105_000),
         },
     ]
 }
