@@ -5,10 +5,14 @@ use std::path::Path;
 
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_api::HttpJellyfinClient;
-use finsh_api::{ApiError, JellyfinClient, backdrop_image_url, primary_image_url};
+use finsh_api::{
+    ApiError, JellyfinClient, backdrop_image_url, primary_image_url, subtitle_url,
+    trickplay_tile_url,
+};
 use finsh_core::{
     ClientIdentity, HomeHub, ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem, PagedResult,
-    PlaybackState, QuickConnectState, ServerInfo, ServerProfile, SessionSummary,
+    PlaybackPlan, PlaybackReport, PlaybackRequest, PlaybackState, QuickConnectState, ServerInfo,
+    ServerProfile, SessionSummary,
 };
 use finsh_player::{MediaPlayer, MockPlayer, PlaybackSource, PlayerError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -267,6 +271,74 @@ where
             .get_item_detail(&server, &token, &user_id, item_id)?)
     }
 
+    /// Lists seasons for a TV series.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or if the API request fails.
+    pub fn get_seasons(&self, series_id: &ItemId) -> Result<Vec<MediaItem>, EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(self.api.get_seasons(&server, &token, &user_id, series_id)?)
+    }
+
+    /// Lists episodes for a TV series (optionally scoped to `season_id`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or if the API request fails.
+    pub fn get_episodes(
+        &self,
+        series_id: &ItemId,
+        season_id: Option<&ItemId>,
+    ) -> Result<Vec<MediaItem>, EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .get_episodes(&server, &token, &user_id, series_id, season_id)?)
+    }
+
+    /// Negotiates a [`PlaybackPlan`] with Jellyfin `PlaybackInfo`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or if negotiation fails.
+    pub fn resolve_playback(&self, request: &PlaybackRequest) -> Result<PlaybackPlan, EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .resolve_playback(&server, &token, &user_id, request)?)
+    }
+
+    /// Reports playback start to Jellyfin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or reporting fails.
+    pub fn report_playback_start(&self, report: &PlaybackReport) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.report_playback_start(&server, &token, report)?)
+    }
+
+    /// Reports playback progress to Jellyfin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or reporting fails.
+    pub fn report_playback_progress(&self, report: &PlaybackReport) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.report_playback_progress(&server, &token, report)?)
+    }
+
+    /// Reports playback stop to Jellyfin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or reporting fails.
+    pub fn report_playback_stopped(&self, report: &PlaybackReport) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.report_playback_stopped(&server, &token, report)?)
+    }
+
     /// Builds a primary poster image URL for the active server.
     pub fn primary_image_url(
         &self,
@@ -287,6 +359,35 @@ where
     ) -> Option<String> {
         let server = &self.session.as_ref()?.server;
         Some(backdrop_image_url(server, item_id, tag, max_width))
+    }
+
+    /// Builds an external subtitle URL for the active server.
+    pub fn subtitle_url(
+        &self,
+        item_id: &ItemId,
+        media_source_id: &str,
+        stream_index: u32,
+        format: &str,
+    ) -> Option<String> {
+        let server = &self.session.as_ref()?.server;
+        Some(subtitle_url(
+            server,
+            item_id,
+            media_source_id,
+            stream_index,
+            format,
+        ))
+    }
+
+    /// Builds a trickplay sprite tile URL for the active server.
+    pub fn trickplay_tile_url(
+        &self,
+        item_id: &ItemId,
+        width: u32,
+        tile_index: u32,
+    ) -> Option<String> {
+        let server = &self.session.as_ref()?.server;
+        Some(trickplay_tile_url(server, item_id, width, tile_index))
     }
 
     /// Starts playback of a resolved [`PlaybackSource`].
@@ -456,10 +557,81 @@ mod tests {
                 tagline: None,
                 official_rating: Some("PG-13".to_owned()),
                 community_rating: Some(8.1),
+                critic_rating: Some(88),
                 genres: vec!["Sci-Fi".to_owned()],
+                studios: vec!["Legendary Pictures".to_owned()],
+                people: vec![],
                 audio_tracks: vec![],
                 subtitle_tracks: vec![],
             })
+        }
+
+        fn get_seasons(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _user_id: &UserId,
+            _series_id: &ItemId,
+        ) -> Result<Vec<MediaItem>, ApiError> {
+            Ok(vec![])
+        }
+
+        fn get_episodes(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _user_id: &UserId,
+            _series_id: &ItemId,
+            _season_id: Option<&ItemId>,
+        ) -> Result<Vec<MediaItem>, ApiError> {
+            Ok(vec![])
+        }
+
+        fn resolve_playback(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _user_id: &UserId,
+            request: &PlaybackRequest,
+        ) -> Result<PlaybackPlan, ApiError> {
+            Ok(PlaybackPlan {
+                item_id: request.item_id.clone(),
+                play_session_id: "ps-test".to_owned(),
+                media_source_id: "ms-test".to_owned(),
+                play_method: finsh_core::PlayMethod::DirectPlay,
+                stream_url: "https://jf.local/stream.mp4".to_owned(),
+                duration_ms: 9_300_000,
+                audio_tracks: vec![],
+                subtitle_tracks: vec![],
+                chapters: vec![],
+            })
+        }
+
+        fn report_playback_start(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _report: &PlaybackReport,
+        ) -> Result<(), ApiError> {
+            Ok(())
+        }
+
+        fn report_playback_progress(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _report: &PlaybackReport,
+        ) -> Result<(), ApiError> {
+            Ok(())
+        }
+
+        fn report_playback_stopped(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _report: &PlaybackReport,
+        ) -> Result<(), ApiError> {
+            Ok(())
         }
     }
 
@@ -474,6 +646,8 @@ mod tests {
             resume_ms: 1_200_000,
             played: false,
             unplayed_count: None,
+            season_number: None,
+            episode_number: None,
             primary_image_tag: Some("tag1".to_owned()),
             backdrop_image_tag: None,
         }

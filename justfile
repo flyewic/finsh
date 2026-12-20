@@ -8,6 +8,10 @@ default:
 run *args:
     nsh run {{args}}
 
+# Start the local mock Jellyfin HTTP server (default: http://127.0.0.1:8096)
+mock *args:
+    cargo run -p finsh-mock-cli -- {{args}}
+
 # Run full verification gate (fmt, crate layering, clippy -D warnings, cargo test, nsh check, nsh test)
 check:
     cargo run -p xtask -- check

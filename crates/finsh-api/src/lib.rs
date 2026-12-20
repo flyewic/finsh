@@ -5,8 +5,8 @@ mod dto;
 mod http;
 
 use finsh_core::{
-    ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem, PagedResult, QuickConnectState,
-    ServerInfo, ServerProfile, UserId,
+    ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem, PagedResult, PlaybackPlan,
+    PlaybackReport, PlaybackRequest, QuickConnectState, ServerInfo, ServerProfile, UserId,
 };
 use thiserror::Error;
 
@@ -165,6 +165,82 @@ pub trait JellyfinClient {
         user_id: &UserId,
         item_id: &ItemId,
     ) -> Result<ItemDetail, ApiError>;
+
+    /// Lists seasons for a TV series.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_seasons(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        series_id: &ItemId,
+    ) -> Result<Vec<MediaItem>, ApiError>;
+
+    /// Lists episodes for a TV series (optionally filtered to `season_id`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_episodes(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        series_id: &ItemId,
+        season_id: Option<&ItemId>,
+    ) -> Result<Vec<MediaItem>, ApiError>;
+
+    /// Negotiates a playable stream (`POST /Items/{itemId}/PlaybackInfo`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if negotiation fails or no media sources exist.
+    fn resolve_playback(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        request: &PlaybackRequest,
+    ) -> Result<PlaybackPlan, ApiError>;
+
+    /// Reports playback start (`POST /Sessions/Playing`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if reporting fails.
+    fn report_playback_start(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        report: &PlaybackReport,
+    ) -> Result<(), ApiError>;
+
+    /// Reports playback progress (`POST /Sessions/Playing/Progress`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if reporting fails.
+    fn report_playback_progress(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        report: &PlaybackReport,
+    ) -> Result<(), ApiError>;
+
+    /// Reports playback stop (`POST /Sessions/Playing/Stopped`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if reporting fails.
+    fn report_playback_stopped(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        report: &PlaybackReport,
+    ) -> Result<(), ApiError>;
 }
 
 /// Builds deterministic Jellyfin primary image URLs with optional cache tags and max width.
@@ -185,6 +261,35 @@ pub fn backdrop_image_url(
     max_width: Option<u32>,
 ) -> String {
     image_url(server, item_id, "Backdrop/0", tag, max_width)
+}
+
+/// Builds a Jellyfin external subtitle stream URL (e.g. `vtt`, `srt`, `ass`).
+pub fn subtitle_url(
+    server: &ServerProfile,
+    item_id: &ItemId,
+    media_source_id: &str,
+    stream_index: u32,
+    format: &str,
+) -> String {
+    format!(
+        "{}/Videos/{}/{}/Subtitles/{stream_index}/0/Stream.{format}",
+        server.base_url,
+        item_id.0,
+        urlencoding::encode(media_source_id)
+    )
+}
+
+/// Builds a Jellyfin trickplay sprite tile URL for timeline scrubbing previews.
+pub fn trickplay_tile_url(
+    server: &ServerProfile,
+    item_id: &ItemId,
+    width: u32,
+    tile_index: u32,
+) -> String {
+    format!(
+        "{}/Videos/{}/Trickplay/{width}/{tile_index}.jpg",
+        server.base_url, item_id.0
+    )
 }
 
 fn image_url(
