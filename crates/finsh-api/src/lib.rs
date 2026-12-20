@@ -1,13 +1,15 @@
 //! Typed Jellyfin HTTP/WebSocket protocol boundary and URL builders.
 
+mod admin_dto;
 mod dto;
 #[cfg(not(target_arch = "wasm32"))]
 mod http;
 
 use finsh_core::{
-    FavoriteMark, ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem, MediaSegment,
-    PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, PlayedMark, PublicUser,
-    QuickConnectState, ServerInfo, ServerProfile, UserId,
+    AdminActivityEntry, AdminCapabilities, AdminPlugin, AdminScheduledTask, AdminSession,
+    AdminVirtualFolder, FavoriteMark, ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem,
+    MediaSegment, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, PlayedMark,
+    PublicUser, QuickConnectState, ServerInfo, ServerProfile, UserId,
 };
 use thiserror::Error;
 
@@ -320,6 +322,165 @@ pub trait JellyfinClient {
         access_token: &str,
         item_id: &ItemId,
     ) -> Result<Vec<MediaSegment>, ApiError>;
+
+    /// Probes admin privileges and auto-discovered plugin config pages for the active user.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_admin_capabilities(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+    ) -> Result<AdminCapabilities, ApiError> {
+        Ok(AdminCapabilities::default())
+    }
+
+    /// Lists active client sessions (`GET /Sessions`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_admin_sessions(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+    ) -> Result<Vec<AdminSession>, ApiError> {
+        Ok(Vec::new())
+    }
+
+    /// Lists recent server activity log entries (`GET /System/ActivityLog/Entries`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_admin_activity(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _limit: usize,
+    ) -> Result<Vec<AdminActivityEntry>, ApiError> {
+        Ok(Vec::new())
+    }
+
+    /// Lists self-describing scheduled tasks (`GET /ScheduledTasks`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_scheduled_tasks(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+    ) -> Result<Vec<AdminScheduledTask>, ApiError> {
+        Ok(Vec::new())
+    }
+
+    /// Starts a scheduled task (`POST /ScheduledTasks/Running/{taskId}`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn start_scheduled_task(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _task_id: &str,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    /// Stops a running scheduled task (`DELETE /ScheduledTasks/Running/{taskId}`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn stop_scheduled_task(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _task_id: &str,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    /// Lists configured libraries / virtual folders (`GET /Library/VirtualFolders`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_virtual_folders(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+    ) -> Result<Vec<AdminVirtualFolder>, ApiError> {
+        Ok(Vec::new())
+    }
+
+    /// Triggers a full library scan (`POST /Library/Refresh`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn refresh_all_libraries(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    /// Lists installed server plugins (`GET /Plugins`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_plugins(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+    ) -> Result<Vec<AdminPlugin>, ApiError> {
+        Ok(Vec::new())
+    }
+
+    /// Requests a Jellyfin server restart (`POST /System/Restart`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn restart_server(&self, _server: &ServerProfile, _access_token: &str) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    /// Stops active playback on a remote client session (`POST /Sessions/{id}/Playing/Stop`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn stop_session_playback(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _session_id: &str,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    /// Sends a toast message to a remote client session (`POST /Sessions/{id}/Message`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn send_session_message(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _session_id: &str,
+        _header: &str,
+        _text: &str,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
 }
 
 /// Builds deterministic Jellyfin primary image URLs with optional cache tags and max width.

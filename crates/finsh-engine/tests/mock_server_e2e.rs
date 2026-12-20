@@ -513,5 +513,27 @@ mod tests {
             })
             .expect("linux playback plan");
         assert_eq!(linux_plan.play_method, PlayMethod::DirectStream);
+
+        // Admin dashboard auto-discovery & actions
+        let dash = engine.load_admin_dashboard(10).expect("admin dashboard");
+        assert!(dash.capabilities.is_admin);
+        assert_eq!(dash.capabilities.plugin_pages.len(), 2);
+        assert_eq!(dash.sessions.len(), 2);
+        assert_eq!(dash.tasks.len(), 3);
+        assert_eq!(dash.libraries.len(), 4);
+        assert_eq!(dash.plugins.len(), 2);
+        engine
+            .admin_start_task("task-scan-library")
+            .expect("start task");
+        engine
+            .admin_stop_task("task-intro-skipper")
+            .expect("stop task");
+        engine.admin_refresh_libraries().expect("refresh libraries");
+        engine
+            .admin_stop_session("sess-living-room")
+            .expect("stop session");
+        engine
+            .admin_send_message("sess-living-room", "Server", "Maintenance soon")
+            .expect("send message");
     }
 }

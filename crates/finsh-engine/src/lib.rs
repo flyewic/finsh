@@ -10,11 +10,12 @@ use finsh_api::{
     trickplay_tile_url,
 };
 use finsh_core::{
-    AccountProfile, ClientIdentity, ExternalRatings, FavoriteMark, HomeHub, ItemDetail, ItemId,
-    LibraryLatest, LibraryQuery, LibraryView, MediaItem, MediaKind, MediaSegment, PagedResult,
-    PlaybackPlan, PlaybackReport, PlaybackRequest, PlaybackState, PlayedMark, PublicUser,
-    QuickConnectState, RatingsStatus, SeerrAccountStatus, SeerrItem, SeerrMediaType, SeerrRequest,
-    SeerrSeason, ServerId, ServerInfo, ServerProfile, SessionSummary, UserId, account_vault_key,
+    AccountProfile, AdminCapabilities, AdminDashboard, ClientIdentity, ExternalRatings,
+    FavoriteMark, HomeHub, ItemDetail, ItemId, LibraryLatest, LibraryQuery, LibraryView, MediaItem,
+    MediaKind, MediaSegment, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest,
+    PlaybackState, PlayedMark, PublicUser, QuickConnectState, RatingsStatus, SeerrAccountStatus,
+    SeerrItem, SeerrMediaType, SeerrRequest, SeerrSeason, ServerId, ServerInfo, ServerProfile,
+    SessionSummary, UserId, account_vault_key,
 };
 use finsh_player::{MediaPlayer, MockPlayer, PlaybackSource, PlayerError};
 use finsh_ratings::RatingsError;
@@ -678,6 +679,129 @@ where
     pub fn get_media_segments(&self, item_id: &ItemId) -> Result<Vec<MediaSegment>, EngineError> {
         let (server, _user_id, token) = self.active_credentials()?;
         Ok(self.api.get_media_segments(&server, &token, item_id)?)
+    }
+
+    /// Probes admin privileges and auto-discovered plugin config pages for the active account.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn get_admin_capabilities(&self) -> Result<AdminCapabilities, EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.get_admin_capabilities(&server, &token)?)
+    }
+
+    /// Loads the full Admin Dashboard snapshot (capabilities, sessions, activity, tasks, libraries, plugins).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn load_admin_dashboard(
+        &self,
+        activity_limit: usize,
+    ) -> Result<AdminDashboard, EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        let capabilities = self.api.get_admin_capabilities(&server, &token)?;
+        if !capabilities.is_admin {
+            return Ok(AdminDashboard {
+                capabilities,
+                ..AdminDashboard::default()
+            });
+        }
+        let sessions = self
+            .api
+            .get_admin_sessions(&server, &token)
+            .unwrap_or_default();
+        let activity = self
+            .api
+            .get_admin_activity(&server, &token, activity_limit)
+            .unwrap_or_default();
+        let tasks = self
+            .api
+            .get_scheduled_tasks(&server, &token)
+            .unwrap_or_default();
+        let libraries = self
+            .api
+            .get_virtual_folders(&server, &token)
+            .unwrap_or_default();
+        let plugins = self.api.get_plugins(&server, &token).unwrap_or_default();
+        Ok(AdminDashboard {
+            capabilities,
+            sessions,
+            activity,
+            tasks,
+            libraries,
+            plugins,
+        })
+    }
+
+    /// Starts a Jellyfin scheduled task by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_start_task(&self, task_id: &str) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.start_scheduled_task(&server, &token, task_id)?)
+    }
+
+    /// Stops a running Jellyfin scheduled task by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_stop_task(&self, task_id: &str) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.stop_scheduled_task(&server, &token, task_id)?)
+    }
+
+    /// Triggers a scan of all libraries on the Jellyfin server.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_refresh_libraries(&self) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.refresh_all_libraries(&server, &token)?)
+    }
+
+    /// Requests a Jellyfin server restart.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_restart_server(&self) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.restart_server(&server, &token)?)
+    }
+
+    /// Stops active playback on a remote client session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_stop_session(&self, session_id: &str) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .stop_session_playback(&server, &token, session_id)?)
+    }
+
+    /// Sends a toast message to a remote client session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_send_message(
+        &self,
+        session_id: &str,
+        header: &str,
+        text: &str,
+    ) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .send_session_message(&server, &token, session_id, header, text)?)
     }
 
     /// Configures a Seerr / Jellyseerr / Overseerr server connection using an API key.
