@@ -1,91 +1,48 @@
-import { computed, signal, View } from "nsh";
-import { albums, movies, shows } from "../fixtures";
+import { signal, View } from "nsh";
+import { createPager } from "../data/pager";
 import { plural } from "../format";
-import type { MediaItem } from "../types";
+import { useLibraries } from "../shell/sections";
+import type { LibraryKind, Sort } from "../types";
 import { MediaGrid } from "../ui/MediaGrid";
 import { Empty, Page } from "../ui/Page";
-import { Segmented } from "../ui/Segmented";
 import { Select } from "../ui/Select";
 
-type LibrarySection = "movies" | "shows" | "music";
-type Watched = "all" | "unwatched" | "watched";
-type Sort = "added" | "title" | "year" | "rating";
-
-const libraries: Record<LibrarySection, { title: string; noun: string; items: MediaItem[] }> = {
-  movies: { title: "Movies", noun: "movie", items: movies },
-  shows: { title: "Shows", noun: "show", items: shows },
-  music: { title: "Music", noun: "album", items: albums },
+const noun: Record<LibraryKind, string> = {
+  movies: "movie",
+  shows: "show",
+  music: "album",
+  live_tv: "channel",
+  other: "item",
 };
 
-const compare: Record<Sort, (a: MediaItem, b: MediaItem) => number> = {
-  added: (a, b) => b.addedAt.localeCompare(a.addedAt),
-  title: (a, b) => a.title.localeCompare(b.title),
-  year: (a, b) => b.year - a.year,
-  rating: (a, b) => (b.communityRating ?? 0) - (a.communityRating ?? 0),
-};
+const sorts: { value: Sort; label: string }[] = [
+  { value: "added", label: "Recently added" },
+  { value: "title", label: "Title" },
+  { value: "year", label: "Newest first" },
+  { value: "rating", label: "Top rated" },
+];
 
-const ALL_GENRES = "all";
-
-export function Library(props: { section: LibrarySection }) {
-  const { section } = props; // A route's section never changes.
-  const library = libraries[section];
-  const watched = signal<Watched>("all");
-  const genre = signal(ALL_GENRES);
+export function Library(props: { id: string }) {
+  const { id } = props; // A route's library never changes.
+  const libraries = useLibraries();
+  const library = () => libraries().find((candidate) => candidate.id === id);
   const sort = signal<Sort>("added");
-
-  const genres = [...new Set(library.items.flatMap((item) => item.genres))].sort();
-  const items = computed(() =>
-    library.items
-      .filter((item) => watched() === "all" || item.played === (watched() === "watched"))
-      .filter((item) => genre() === ALL_GENRES || item.genres.includes(genre()))
-      .sort(compare[sort()]),
-  );
+  const pager = createPager(() => ({ parentId: id, sort: sort() }));
 
   return (
     <Page
-      title={library.title}
-      detail={plural(items().length, library.noun)}
+      title={library()?.name ?? "Library"}
+      detail={pager.starting() || pager.error() ? undefined : plural(pager.total(), noun[library()?.kind ?? "other"])}
       tools={
-        <View class="flex-row flex-wrap items-center gap-2">
-          {section !== "music" && (
-            <Segmented
-              label="Show"
-              options={[
-                { value: "all", label: "All" },
-                { value: "unwatched", label: "Unwatched" },
-                { value: "watched", label: "Watched" },
-              ]}
-              value={watched()}
-              onChange={(value) => watched.set(value)}
-            />
-          )}
-          <Select
-            label="Genre"
-            options={[
-              { value: ALL_GENRES, label: "All genres" },
-              ...genres.map((name) => ({ value: name, label: name })),
-            ]}
-            value={genre()}
-            onChange={(value) => genre.set(value)}
-          />
-          <Select
-            label="Sort by"
-            options={[
-              { value: "added", label: "Recently added" },
-              { value: "title", label: "Title" },
-              { value: "year", label: "Newest first" },
-              ...(section === "music" ? [] : [{ value: "rating" as const, label: "Top rated" }]),
-            ]}
-            value={sort()}
-            onChange={(value) => sort.set(value)}
-          />
+        <View class="flex-row">
+          <Select label="Sort by" options={sorts} value={sort()} onChange={(value) => sort.set(value)} />
         </View>
       }
     >
       <MediaGrid
         testID="library-grid"
-        items={items()}
-        empty={<Empty title="Nothing matches" hint="Try another genre or watched filter." />}
+        pager={pager}
+        empty={<Empty title="Nothing here yet" hint="Items show up once the server has scanned them." />}
       />
     </Page>
   );

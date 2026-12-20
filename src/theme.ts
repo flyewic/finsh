@@ -11,12 +11,13 @@ export const TITLE_BAR_HEIGHT = 44;
 /** Horizontal page inset. */
 export const pageInset = () => (isCompact() ? 16 : 32);
 
-export type CardShape = "poster" | "wide" | "square";
-export const ASPECT: Record<CardShape, number> = { poster: 2 / 3, wide: 16 / 9, square: 1 };
+export type CardShape = "poster" | "wide" | "square" | "person";
+export const ASPECT: Record<CardShape, number> = { poster: 2 / 3, wide: 16 / 9, square: 1, person: 1 };
 
 /** A card's width in a rail. Its height follows from the aspect ratio. */
 export function railCardWidth(shape: CardShape): number {
   if (shape === "wide") return isCompact() ? 236 : 288;
+  if (shape === "person") return 112;
   return isCompact() ? 124 : 156;
 }
 

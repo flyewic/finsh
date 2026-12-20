@@ -1,8 +1,10 @@
-import { type JSX, Scroll, Text, View } from "nsh";
+import { type JSX, Scroll, signal, Text, View } from "nsh";
 import { FinshMeta } from "finsh-native";
-import { leaveDemo, mode, serverUrl, username } from "../store";
+import { errorText } from "../data/bridge";
+import { leaveDemo, mode, serverUrl, signOut, username } from "../store";
 import { pageInset } from "../theme";
 import { Button } from "../ui/Button";
+import { Notice } from "../ui/Notice";
 import { Page } from "../ui/Page";
 
 function Group(props: { title: string; children?: JSX.Element }) {
@@ -27,6 +29,21 @@ function Row(props: { label: string; value: string }) {
 
 export function Settings() {
   const demo = () => mode() === "demo";
+  const busy = signal(false);
+  const notice = signal("");
+
+  async function leave() {
+    busy.set(true);
+    notice.set("");
+    try {
+      await signOut();
+    } catch (error) {
+      notice.set(errorText(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
   return (
     <Page title="Settings">
       <Scroll class="flex-1">
@@ -39,9 +56,13 @@ export function Settings() {
           <Group title="About">
             <Row label="Version" value={FinshMeta.version()} />
           </Group>
-          <If when={demo()}>
+          <If
+            when={demo()}
+            else={<Button icon="logOut" label="Sign Out" busy={busy()} onPress={leave} class="self-start" />}
+          >
             <Button icon="logOut" label="Leave Demo" onPress={leaveDemo} class="self-start" />
           </If>
+          <If when={notice()}>{(text) => <Notice text={text()} />}</If>
         </View>
       </Scroll>
     </Page>

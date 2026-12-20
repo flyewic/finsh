@@ -1,24 +1,25 @@
-import { type JSX, platform, safeArea, Scroll, signal, Text, View } from "nsh";
-import { Button as BaseButton } from "nsh/base";
-import { findItem, nextEpisode } from "../fixtures";
-import { percent, plural, runtime, trackTime } from "../format";
-import { nav } from "../store";
+import { type JSX, platform, resource, safeArea, Scroll, signal, Text, untracked, View } from "nsh";
+import { Avatar, Button as BaseButton } from "nsh/base";
+import { clock, episodeCode, percent, plural, runtime } from "../format";
+import { dataVersion, nav, play, source } from "../store";
 import { ASPECT, isCompact, pageInset } from "../theme";
-import type { Episode, MediaItem } from "../types";
+import type { ItemDetail, MediaItem, Person, Track } from "../types";
 import { Artwork } from "../ui/Artwork";
 import { Button, focusRing, IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import { Notice } from "../ui/Notice";
-import { Empty } from "../ui/Page";
 import { Pill } from "../ui/Pill";
 import { ProgressBar } from "../ui/ProgressBar";
+import { Rail } from "../ui/Rail";
 import { Segmented } from "../ui/Segmented";
+import { Select } from "../ui/Select";
+import { ErrorState, LoadingState } from "../ui/Status";
 
-const rowClass = `flex-row items-center rounded-lg hover:bg-accent active:bg-secondary ${focusRing}`;
+/** More seasons than this go in a drop-down. */
+const MAX_SEASON_TABS = 5;
 
 function Section(props: { title: string; children?: JSX.Element }) {
   return (
-    <View class="gap-3">
+    <View class="gap-3" style={{ paddingHorizontal: pageInset() }}>
       <Text role="header" class="text-lg font-semibold text-foreground-strong">
         {props.title}
       </Text>
@@ -27,15 +28,55 @@ function Section(props: { title: string; children?: JSX.Element }) {
   );
 }
 
-function EpisodeRow(props: { item: MediaItem; episode: Episode; onPlay: () => void }) {
+/** A season's episodes, and which of them to play next. */
+function createSeasons(seriesId: string) {
+  const library = source();
+  const selected = signal("");
+  const next = signal<MediaItem | undefined>(undefined);
+  let home = "";
+
+  const seasons = resource(dataVersion, async () => {
+    const list = await library.seasons(seriesId);
+    home = (list.find((season) => !season.played && season.unplayedCount !== 0) ?? list[0])?.id ?? "";
+    if (!untracked(selected)) selected.set(home);
+    return list;
+  });
+  const episodes = resource(
+    () => (selected() ? { id: selected(), version: dataVersion() } : null),
+    async ({ id }) => {
+      const list = await library.episodes(seriesId, id);
+      if (id === home) {
+        next.set(list.find((item) => item.resumeMs > 0) ?? list.find((item) => !item.played) ?? list[0]);
+      }
+      return { id, list };
+    },
+  );
+
+  return {
+    seasons,
+    episodes,
+    next: () => next(),
+    selected: () => selected(),
+    select: (id: string) => selected.set(id),
+    /** Undefined while another season's episodes are on their way. */
+    current: () => (episodes()?.id === selected() ? episodes()?.list : undefined),
+  };
+}
+type Seasons = ReturnType<typeof createSeasons>;
+
+function EpisodeRow(props: { episode: MediaItem }) {
   return (
     <BaseButton
-      accessibilityLabel={`Play episode ${props.episode.number}, ${props.episode.title}`}
-      onPress={props.onPlay}
-      class={`${rowClass} -mx-2 gap-4 p-2`}
+      accessibilityLabel={`Play episode ${props.episode.episodeNumber}, ${props.episode.title}`}
+      onPress={() => play(props.episode)}
+      class={`-mx-2 flex-row items-center gap-4 rounded-lg p-2 hover:bg-accent active:bg-secondary ${focusRing}`}
     >
       <View style={{ width: isCompact() ? 128 : 176, aspectRatio: ASPECT.wide }}>
-        <Artwork art={props.item.art} class="flex-1 rounded-md border border-white/10">
+        <Artwork
+          art={props.episode.art}
+          url={props.episode.wideUrl}
+          class="flex-1 rounded-md border border-white/10"
+        >
           <If when={props.episode.resumeMs > 0}>
             <ProgressBar
               value={percent(props.episode.resumeMs, props.episode.runtimeMs)}
@@ -48,7 +89,7 @@ function EpisodeRow(props: { item: MediaItem; episode: Episode; onPlay: () => vo
       <View class="flex-1 gap-1">
         <View class="flex-row items-center gap-2">
           <Text class="shrink truncate text-sm font-semibold text-foreground-strong">
-            {`${props.episode.number}. ${props.episode.title}`}
+            {`${props.episode.episodeNumber}. ${props.episode.title}`}
           </Text>
           <If when={props.episode.played}>
             <Icon name="check" class="tint-primary" />
@@ -57,151 +98,278 @@ function EpisodeRow(props: { item: MediaItem; episode: Episode; onPlay: () => vo
         <Text class="text-xs text-muted-foreground">
           {`${runtime(props.episode.runtimeMs)}${props.episode.played ? " · Watched" : ""}`}
         </Text>
-        <Text class="line-clamp-2 text-sm text-foreground">{props.episode.overview}</Text>
+        <If when={props.episode.overview}>
+          {(overview) => <Text class="line-clamp-2 text-sm text-foreground">{overview()}</Text>}
+        </If>
       </View>
     </BaseButton>
   );
 }
 
-function Episodes(props: { item: MediaItem; onPlay: () => void }) {
-  const seasons = props.item.seasons ?? [];
-  const selected = signal(String(nextEpisode(props.item)?.season ?? seasons[0]?.number));
-  const episodes = () => seasons.find((season) => String(season.number) === selected())?.episodes;
+function Episodes(props: { model: Seasons }) {
+  const { model } = props;
+  const options = () => (model.seasons() ?? []).map((season) => ({ value: season.id, label: season.title }));
+  const failed = () => model.seasons.error() ?? model.episodes.error();
   return (
     <Section title="Episodes">
-      {seasons.length > 1 && (
-        <Segmented
-          label="Season"
-          options={seasons.map((season) => ({ value: String(season.number), label: `Season ${season.number}` }))}
-          value={selected()}
-          onChange={(value) => selected.set(value)}
-        />
-      )}
-      <View class="gap-1">
-        <Each of={episodes()} key={(episode) => episode.id}>
-          {(episode) => <EpisodeRow item={props.item} episode={episode()} onPlay={props.onPlay} />}
-        </Each>
-      </View>
+      <If when={options().length > 1}>
+        <If
+          when={options().length <= MAX_SEASON_TABS && !isCompact()}
+          else={
+            <View class="flex-row">
+              <Select label="Season" options={options()} value={model.selected()} onChange={model.select} />
+            </View>
+          }
+        >
+          <Segmented label="Season" options={options()} value={model.selected()} onChange={model.select} />
+        </If>
+      </If>
+      <If
+        when={model.current()}
+        else={
+          <If
+            when={failed()}
+            else={
+              <If
+                when={model.seasons()?.length === 0}
+                else={<LoadingState label="Loading episodes" />}
+              >
+                <Text class="text-sm text-muted-foreground">No episodes on the server yet.</Text>
+              </If>
+            }
+          >
+            <ErrorState
+              title="Couldn't load the episodes"
+              error={failed()}
+              onRetry={() => (model.seasons.error() ? model.seasons : model.episodes).refetch()}
+            />
+          </If>
+        }
+      >
+        <View class="gap-1">
+          <Each of={model.current()} key={(episode) => episode.id}>
+            {(episode) => <EpisodeRow episode={episode()} />}
+          </Each>
+        </View>
+      </If>
     </Section>
   );
 }
 
-function Tracks(props: { item: MediaItem; onPlay: () => void }) {
+function AlbumTracks(props: { id: string }) {
+  const { id } = props;
+  const library = source();
+  const tracks = resource(async () => {
+    const page = await library.items({ parentId: id, sort: "title", start: 0, limit: 200 });
+    return page.items.filter((item) => item.kind === "audio");
+  });
   return (
     <Section title="Tracks">
-      <View>
-        <Each of={props.item.tracks}>
-          {(track) => (
-            <BaseButton
-              accessibilityLabel={`Play ${track().title}`}
-              onPress={props.onPlay}
-              class={`${rowClass} -mx-2 min-h-11 gap-3 px-2`}
-            >
-              <Text class="w-6 text-right text-sm tabular-nums text-muted-foreground">{track().number}</Text>
-              <Text class="flex-1 truncate text-sm text-foreground-strong">{track().title}</Text>
-              <Text class="text-sm tabular-nums text-muted-foreground">{trackTime(track().runtimeMs)}</Text>
-            </BaseButton>
-          )}
-        </Each>
-      </View>
+      <If
+        when={tracks()}
+        else={
+          <If when={tracks.error()} else={<LoadingState label="Loading tracks" />}>
+            <ErrorState title="Couldn't load the tracks" error={tracks.error()} onRetry={tracks.refetch} />
+          </If>
+        }
+      >
+        <Text class="text-sm text-muted-foreground">
+          {tracks()?.length ? "Finsh can't play music yet." : "The server lists no tracks for this album."}
+        </Text>
+        <View>
+          <Each of={tracks()} key={(track) => track.id}>
+            {(track, index) => (
+              <View class="min-h-11 flex-row items-center gap-3">
+                <Text class="w-6 text-right text-sm tabular-nums text-muted-foreground">{index() + 1}</Text>
+                <Text class="flex-1 truncate text-sm text-foreground-strong">{track().title}</Text>
+                <Text class="text-sm tabular-nums text-muted-foreground">{clock(track().runtimeMs)}</Text>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
     </Section>
   );
 }
 
-function playLabel(item: MediaItem): string {
-  const next = nextEpisode(item);
-  if (next) return `${next.episode.resumeMs > 0 ? "Resume" : "Play"} S${next.season} E${next.episode.number}`;
-  return item.resumeMs > 0 ? "Resume" : "Play";
+function Cast(props: { people: Person[] }) {
+  // One person can hold several credits.
+  const credits = () => props.people.map((person, i) => ({ ...person, id: `${i}:${person.id}` }));
+  return (
+    <Rail title="Cast and Crew" items={credits()} shape="person">
+      {(person) => (
+        <View class="items-center gap-2">
+          <Avatar
+            src={person().imageUrl}
+            name={person().name}
+            accessibilityLabel=""
+            class="size-20 overflow-hidden rounded-full border border-white/10 bg-muted"
+            imageClass="object-cover"
+            fallbackClass="items-center justify-center text-lg font-semibold text-muted-foreground"
+          />
+          <View class="w-full gap-0.5">
+            <Text class="line-clamp-2 text-center text-sm font-medium text-foreground-strong">{person().name}</Text>
+            <Text class="line-clamp-2 text-center text-xs text-muted-foreground">{person().role}</Text>
+          </View>
+        </View>
+      )}
+    </Rail>
+  );
 }
 
-function lengthLabel(item: MediaItem): string {
-  if (item.kind === "series") return plural(item.seasons?.length ?? 0, "season");
-  if (item.kind === "album") return `${plural(item.tracks?.length ?? 0, "track")}, ${runtime(item.runtimeMs)}`;
-  return runtime(item.runtimeMs);
+function Fact(props: { label: string; value: string }) {
+  return (
+    <If when={props.value}>
+      <View class="flex-row gap-4">
+        <Text class="w-24 text-sm text-muted-foreground">{props.label}</Text>
+        <Text class="flex-1 text-sm text-foreground">{props.value}</Text>
+      </View>
+    </If>
+  );
 }
 
-function ItemDetail(props: { item: MediaItem }) {
-  const { item } = props; // A route's item never changes.
-  const notice = signal("");
-  const play = () => notice.set("Playback isn't available in this build yet.");
-  const progress = percent(item.resumeMs, item.runtimeMs);
+const trackList = (tracks: Track[]) => tracks.map((track) => track.title).join(", ");
+
+function Info(props: { item: ItemDetail }) {
+  const directors = () =>
+    props.item.people.filter((person) => person.kind === "Director").map((person) => person.name).join(", ");
+  return (
+    <If when={directors() || props.item.studios.length || props.item.audioTracks.length || props.item.subtitleTracks.length}>
+      <Section title="Details">
+        <View class="max-w-[680px] gap-2">
+          <Fact label="Director" value={directors()} />
+          <Fact label="Studio" value={props.item.studios.join(", ")} />
+          <Fact label="Audio" value={trackList(props.item.audioTracks)} />
+          <Fact label="Subtitles" value={trackList(props.item.subtitleTracks)} />
+        </View>
+      </Section>
+    </If>
+  );
+}
+
+function Loaded(props: { item: ItemDetail }) {
+  const { id, kind } = untracked(() => props.item); // A refresh never changes these.
+  const series = kind === "series" ? createSeasons(id) : undefined;
+  const target = (): MediaItem | undefined =>
+    series ? series.next() : kind === "movie" || kind === "episode" ? props.item : undefined;
+  const playLabel = (item: MediaItem) =>
+    `${item.resumeMs > 0 ? "Resume" : "Play"}${series ? ` ${episodeCode(item)}` : ""}`;
+  const length = () => {
+    if (series) return series.seasons() ? plural(series.seasons()!.length, "season") : "";
+    return props.item.runtimeMs ? runtime(props.item.runtimeMs) : "";
+  };
+  const poster = () => (kind === "episode" ? undefined : props.item.posterUrl);
 
   return (
     <Scroll testID="detail" class="flex-1">
-      <Artwork art={item.art} url={item.backdropUrl}>
+      <Artwork art={props.item.art} url={props.item.wideUrl}>
         <View
           class="flex-row items-end gap-6 bg-linear-to-t from-background to-transparent pb-6"
           style={{ minHeight: isCompact() ? 320 : 400, paddingHorizontal: pageInset() }}
         >
-          <If when={!isCompact()}>
-            <View style={{ width: 180, aspectRatio: item.kind === "album" ? ASPECT.square : ASPECT.poster }}>
-              <Artwork art={item.art} url={item.posterUrl} class="flex-1 rounded-lg border border-white/15" />
+          <If when={!isCompact() && kind !== "episode"}>
+            <View style={{ width: 180, aspectRatio: kind === "album" ? ASPECT.square : ASPECT.poster }}>
+              <Artwork art={props.item.art} url={poster()} class="flex-1 rounded-lg border border-white/15" />
             </View>
           </If>
           <View class="flex-1 gap-3">
+            <If when={kind === "episode" && props.item.subtitle}>
+              <Text class="text-sm font-semibold text-foreground-strong">
+                {`${props.item.subtitle} · ${episodeCode(props.item)}`}
+              </Text>
+            </If>
             <Text role="header" class="text-3xl font-bold leading-tight text-white md:text-4xl md:leading-tight">
-              {item.title}
+              {props.item.title}
             </Text>
-            <Text class="text-sm text-foreground">{item.subtitle}</Text>
+            {/* Jellyfin falls back to the year here, which the pills already show. */}
+            <If when={kind !== "episode" && props.item.subtitle !== String(props.item.year) && props.item.subtitle}>
+              {(line) => <Text class="text-sm text-foreground">{line()}</Text>}
+            </If>
             <View class="flex-row flex-wrap gap-2">
-              <Pill label={String(item.year)} />
-              {item.officialRating && <Pill label={item.officialRating} />}
-              <Pill label={lengthLabel(item)} />
-              {item.communityRating && (
-                <Pill icon="star" iconClass="tint-warning" label={item.communityRating.toFixed(1)} />
-              )}
-              <Each of={item.genres}>{(genre) => <Pill label={genre()} />}</Each>
+              <If when={props.item.year}>{(year) => <Pill label={String(year())} />}</If>
+              <If when={props.item.officialRating}>{(rating) => <Pill label={rating()} />}</If>
+              <If when={length()}>{(text) => <Pill label={text()} />}</If>
+              <If when={props.item.communityRating}>
+                {(score) => (
+                  <Pill
+                    icon="star"
+                    iconClass="tint-warning"
+                    label={score().toFixed(1)}
+                    accessibilityLabel={`Community score ${score().toFixed(1)} out of 10`}
+                  />
+                )}
+              </If>
+              <If when={props.item.criticRating !== undefined}>
+                <Pill label={`Critics ${props.item.criticRating}%`} />
+              </If>
+              <Each of={props.item.genres}>{(genre) => <Pill label={genre()} />}</Each>
             </View>
           </View>
         </View>
       </Artwork>
 
-      <View class="gap-8 pb-12 pt-2" style={{ paddingHorizontal: pageInset() }}>
-        <View class="max-w-[680px] gap-4">
-          <View class="flex-row items-center gap-4">
-            <Button variant="primary" size="lg" icon="play" label={playLabel(item)} onPress={play} testID="play" />
-            {progress > 0 && (
-              <View class="max-w-[200px] flex-1 gap-1.5">
-                <ProgressBar value={progress} label="Watched" />
-                <Text class="text-xs text-muted-foreground">{`${runtime(item.runtimeMs - item.resumeMs)} left`}</Text>
-              </View>
-            )}
+      <View class="gap-8 pb-12 pt-2">
+        <View style={{ paddingHorizontal: pageInset() }}>
+          <View class="max-w-[680px] gap-4">
+            <If when={target()}>
+              {(item) => (
+                <View class="flex-row flex-wrap items-center gap-3">
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    icon="play"
+                    label={playLabel(item())}
+                    onPress={() => play(item())}
+                    testID="play"
+                  />
+                  <If when={item().resumeMs > 0}>
+                    <Button size="lg" label="Start Over" onPress={() => play(item(), 0)} />
+                    <View class="w-[160px] gap-1.5 pl-1">
+                      <ProgressBar value={percent(item().resumeMs, item().runtimeMs)} label="Watched" />
+                      <Text class="text-xs text-muted-foreground">
+                        {`${runtime(item().runtimeMs - item().resumeMs)} left`}
+                      </Text>
+                    </View>
+                  </If>
+                </View>
+              )}
+            </If>
+            <If when={props.item.tagline}>
+              {(tagline) => <Text class="text-base font-semibold text-foreground-strong">{tagline()}</Text>}
+            </If>
+            <If when={props.item.overview}>
+              {(overview) => <Text class="text-base leading-relaxed text-foreground">{overview()}</Text>}
+            </If>
           </View>
-          <If when={notice()}>{(text) => <Notice text={text()} />}</If>
-          <Text class="text-base leading-relaxed text-foreground">{item.overview}</Text>
         </View>
 
-        {item.seasons && <Episodes item={item} onPlay={play} />}
-        {item.tracks && <Tracks item={item} onPlay={play} />}
-
-        {item.people.length > 0 && (
-          <Section title="Cast">
-            <View class="flex-row flex-wrap gap-x-8 gap-y-4">
-              <Each of={item.people}>
-                {(person) => (
-                  <View class="gap-0.5">
-                    <Text class="text-sm font-medium text-foreground-strong">{person().name}</Text>
-                    <Text class="text-xs text-muted-foreground">{person().role}</Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </Section>
-        )}
+        {series && <Episodes model={series} />}
+        {kind === "album" && <AlbumTracks id={id} />}
+        <If when={props.item.people.length > 0}>
+          <Cast people={props.item.people} />
+        </If>
+        <Info item={props.item} />
       </View>
     </Scroll>
   );
 }
 
 export function Detail(props: { id: string }) {
-  const item = findItem(props.id);
+  const { id } = props; // A route's item never changes.
+  const library = source();
+  const item = resource(dataVersion, () => library.detail(id));
   return (
     <View class="flex-1">
-      {item ? (
-        <ItemDetail item={item} />
-      ) : (
-        <Empty title="Item not found" hint="It may have been removed from the library." />
-      )}
+      <If
+        when={item()}
+        else={
+          <If when={item.error()} else={<LoadingState label="Loading details" />}>
+            <ErrorState title="Couldn't load this item" error={item.error()} onRetry={item.refetch} />
+          </If>
+        }
+      >
+        {(detail) => <Loaded item={detail()} />}
+      </If>
       {/* Desktop windows have their back button in the title bar. */}
       {!platform.desktop && (
         <View class="absolute left-3" style={{ top: safeArea().top + 8 }}>

@@ -30,14 +30,18 @@ test("shows the normalized server address", async () => {
   expect(app.texts()).toContain("Connects to https://media.example.com");
 });
 
-test("password sign-in says it isn't available yet", async () => {
+test("sign-in reports a server that isn't there", async () => {
   const app = await open("./App.tsx", desktop);
-  await app.type("id:server-url", "https://media.example.com");
+  await app.type("id:server-url", "http://127.0.0.1:9");
   await app.type("id:username", "ada");
   await app.type("id:password", "secret");
   await app.press("role:button[Sign In]");
-  await app.waitFor("text:/isn't available in this build/");
+  await app.waitFor("text:/Couldn't reach the server/");
   expect(app.shows("id:sidebar")).toBe(false);
+  await app.press("role:tab[Quick Connect]");
+  await app.press("role:button[Get Code]");
+  await app.waitFor("text:/Couldn't reach the server/");
+  expect(app.shows("id:quick-connect-code")).toBe(false);
 });
 
 test("quick connect has its own tab and checks the address", async () => {
@@ -63,13 +67,13 @@ test("the sidebar reaches every section", async () => {
 test("a phone gets a tab bar above the home indicator", async () => {
   const app = await openDemo(phone);
   expect(app.shows("id:sidebar")).toBe(false);
-  expect(app.layout("id:tab-bar >> role:tab[Home]")!.height).toBeGreaterThan(43);
   const bar = app.layout("id:tab-bar >> role:tab[Home]")!;
+  expect(bar.height).toBeGreaterThan(43);
   expect(bar.y + bar.height).toBe(844 - 34);
-  await app.press("id:tab-bar >> role:tab[Shows]");
+  await app.press("id:tab-bar >> role:tab[Libraries]");
+  await app.press("role:button[Shows]");
   expect(app.shows("role:header[Shows]")).toBe(true);
-  await app.press("id:tab-bar >> role:tab[Home]");
-  await app.press("role:button[Settings]");
+  await app.press("id:tab-bar >> role:tab[Settings]");
   expect(app.shows("role:header[Settings]")).toBe(true);
 });
 
@@ -80,17 +84,16 @@ test("resizing swaps the sidebar for the tab bar", async () => {
   expect(app.shows("id:tab-bar")).toBe(true);
 });
 
-test("library filters and sorts", async () => {
+test("a library counts and sorts its items", async () => {
   const app = await openDemo(desktop);
   await app.press("id:sidebar >> role:button[Movies]");
   expect(app.texts()).toContain("12 movies");
-  await app.press("role:tab[Watched]");
-  expect(app.texts()).toContain("2 movies");
-  await app.press("role:tab[All]");
   await app.press("label:Sort by");
   await app.press("text:Title");
-  expect(app.layout("role:button[/^A Trip to the Moon/]")!.y).toBe(app.layout("role:button[/^Big Buck Bunny/]")!.y);
-  expect(app.layout("role:button[/^A Trip to the Moon/]")!.x).toBeLessThan(app.layout("role:button[/^Big Buck Bunny/]")!.x);
+  const first = app.layout("role:button[/^A Trip to the Moon/]")!;
+  const second = app.layout("role:button[/^Big Buck Bunny/]")!;
+  expect(first.y).toBe(second.y);
+  expect(first.x).toBeLessThan(second.x);
 });
 
 test("a show lists its seasons and goes back", async () => {
@@ -99,24 +102,52 @@ test("a show lists its seasons and goes back", async () => {
   await app.press("role:button[/^Signal North/]");
   expect(app.texts()).toContain("Resume S2 E2");
   expect(app.texts()).toContain("2. Noise Floor");
+  expect(app.texts()).toContain("Dr. Maren Holt");
   await app.press("role:tab[Season 1]");
   expect(app.texts()).toContain("1. Carrier Wave");
-  await app.press("id:play");
-  expect(app.texts()).toContain("Playback isn't available in this build yet.");
+  expect(app.texts()).toContain("Resume S2 E2");
   await app.press("role:button[Back]");
   expect(app.shows("role:header[Shows]")).toBe(true);
 });
 
-test("search filters as you type", async () => {
+test("resume opens the player where the item was left", async () => {
+  const app = await openDemo(desktop);
+  await app.press("id:sidebar >> role:button[Movies]");
+  await app.press("role:button[/^Metropolis/]");
+  await app.press("id:play");
+  expect(app.shows("id:player")).toBe(true);
+  expect(app.shows("id:player >> role:header[Metropolis]")).toBe(true);
+  expect(app.texts()).toContain("1:04:00");
+  expect(app.texts()).toContain("2:33:00");
+  await app.press("label:Subtitles");
+  expect(app.texts()).toContain("Off");
+  await app.press("text:English");
+  await app.press("role:button[Close player]");
+  expect(app.shows("id:player")).toBe(false);
+  expect(app.shows("role:header[Metropolis]")).toBe(true);
+});
+
+test("escape closes the player, not the page under it", async () => {
+  const app = await openDemo(desktop);
+  await app.press("id:sidebar >> role:button[Shows]");
+  await app.press("role:button[/^Signal North/]");
+  await app.press("role:button[Play episode 2, Noise Floor]");
+  expect(app.texts()).toContain("S2 E2 · Noise Floor");
+  await app.keyboard.press("escape");
+  expect(app.shows("id:player")).toBe(false);
+  expect(app.shows("role:header[Signal North]")).toBe(true);
+});
+
+test("search waits for a pause in the typing", async () => {
   const app = await openDemo(desktop);
   await app.keyboard.press("mod+k");
   await app.type("id:search-input", "cary grant");
-  expect(app.texts()).toContain("2 results");
+  await app.waitFor("text:2 results");
   expect(app.shows("role:button[/^Charade/]")).toBe(true);
   await app.press("role:button[Clear search]");
-  expect(app.texts()).toContain("Browse by genre");
+  expect(app.texts()).toContain("Browse a library");
   await app.type("id:search-input", "zzz");
-  expect(app.texts()).toContain("No results");
+  await app.waitFor("text:No results");
 });
 
 test("leaving the demo returns to connect", async () => {

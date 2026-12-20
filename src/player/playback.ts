@@ -1,0 +1,284 @@
+import { batch, cleanup, computed, signal } from "nsh";
+import { errorText } from "../data/bridge";
+import { invalidateData, type PlayRequest, source } from "../store";
+import type { PlaybackEvent, PlaybackPlan, Track } from "../types";
+import { type Playable, playableUrl } from "./localPlaylist";
+import { type Cue, cueAt, parseVtt } from "./vtt";
+
+const PROGRESS_EVERY_MS = 10_000;
+/** How long the player may still report the old position after a seek. */
+const SEEK_SETTLE_MS = 2000;
+const MESSAGE_MS = 5000;
+/** A server may need a while to start transcoding. */
+const LOAD_TIMEOUT_MS = 45_000;
+
+const UNPLAYABLE = "This video couldn't be played. The file may be damaged, or in a format this device can't open.";
+const MISSING_PLUGIN =
+  "This computer is missing a GStreamer plug-in the video needs. The gst-plugins-good and gst-libav packages cover most files.";
+
+/** Subtitles made of pictures. Only the server can draw them, into the video. */
+const IMAGE_CODECS = ["pgssub", "pgs", "dvdsub", "dvbsub", "vobsub", "hdmv_pgs_subtitle", "dvd_subtitle"];
+const isImage = (track: Track | undefined) => !!track && IMAGE_CODECS.includes(track.codec.toLowerCase());
+
+/**
+ * One playback of one item: negotiates the stream, follows the `<Video>` that
+ * plays it and reports to the server. `seekTo` moves that video, in seconds.
+ */
+export function createPlayback(request: PlayRequest, seekTo: (seconds: number) => void) {
+  const library = source();
+  const plan = signal<PlaybackPlan | null>(null);
+  const url = signal("");
+  const status = signal<"loading" | "ready" | "error">("loading");
+  const error = signal("");
+  const message = signal("");
+  const positionMs = signal(request.startMs);
+  const durationMs = signal(0);
+  const paused = signal(false);
+  const buffering = signal(false);
+  const audio = signal<number | null>(null);
+  const subtitle = signal<number | null>(null);
+  const cues = signal<Cue[]>([]);
+
+  let run = 0;
+  let cueRun = 0;
+  let disposed = false;
+  let started = false;
+  let settling: { targetMs: number; until: number } | undefined;
+  let file: Playable | undefined;
+  let loadTimer: ReturnType<typeof setTimeout> | undefined;
+  let messageTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function say(text: string) {
+    clearTimeout(messageTimer);
+    message.set(text);
+    messageTimer = setTimeout(() => message.set(""), MESSAGE_MS);
+  }
+
+  // Reports go out one at a time, so "stopped" can't overtake "progress".
+  let reports: Promise<void> = Promise.resolve();
+  function report(event: PlaybackEvent) {
+    const current = plan();
+    if (!current || (event !== "start" && !started)) return;
+    started = event !== "stopped";
+    const snapshot = {
+      plan: current,
+      positionMs: positionMs(),
+      isPaused: paused(),
+      audioIndex: audio(),
+      subtitleIndex: subtitle(),
+    };
+    // A lost report costs a little progress. It must never interrupt the video.
+    reports = reports.then(() => library.report(event, snapshot)).catch(() => {});
+  }
+
+  function settleLoad() {
+    clearTimeout(loadTimer);
+    file?.release();
+    file = undefined;
+  }
+
+  function fail(text: string) {
+    settleLoad();
+    report("stopped");
+    batch(() => {
+      status.set("error");
+      error.set(text);
+      buffering.set(false);
+    });
+  }
+
+  async function loadCues(current: PlaybackPlan, index: number) {
+    const id = ++cueRun;
+    cues.set([]);
+    try {
+      const file = await library.subtitles(current, index);
+      if (id === cueRun && !disposed) cues.set(parseVtt(file));
+    } catch {
+      if (id !== cueRun || disposed) return;
+      subtitle.set(null);
+      say("Couldn't load those subtitles.");
+    }
+  }
+
+  /** Asks for a stream with these tracks. Nothing if it failed or a newer request took over. */
+  async function resolve(audioIndex?: number, burnIn?: number): Promise<PlaybackPlan | undefined> {
+    const id = ++run;
+    try {
+      const next = await library.plan(request.itemId, positionMs(), audioIndex, burnIn);
+      return id === run && !disposed ? next : undefined;
+    } catch (cause) {
+      if (id === run && !disposed) fail(errorText(cause));
+      return undefined;
+    }
+  }
+
+  async function show(next: PlaybackPlan) {
+    const id = ++run;
+    settleLoad();
+    report("stopped");
+    batch(() => {
+      plan.set(next);
+      status.set("loading");
+      error.set("");
+      if (next.durationMs) durationMs.set(next.durationMs);
+    });
+    loadTimer = setTimeout(() => fail("The video took too long to start."), LOAD_TIMEOUT_MS);
+    try {
+      const playable = await playableUrl(next.streamUrl);
+      if (id !== run || disposed) return playable.release();
+      file = playable;
+      url.set(playable.url);
+    } catch {
+      if (id === run && !disposed) fail("Couldn't get the stream from the server.");
+    }
+  }
+
+  async function open() {
+    const burn = burnedIn();
+    batch(() => {
+      status.set("loading");
+      error.set("");
+      plan.set(null);
+      url.set("");
+    });
+    const next = await resolve(audio() ?? undefined, burn ?? undefined);
+    if (!next) return;
+    if (audio() === null) {
+      const pick = (tracks: Track[]) => tracks.find((track) => track.isDefault);
+      audio.set((pick(next.audioTracks) ?? next.audioTracks[0])?.index ?? null);
+      const captions = pick(next.subtitleTracks);
+      if (captions && !isImage(captions)) {
+        subtitle.set(captions.index);
+        void loadCues(next, captions.index);
+      }
+    }
+    await show(next);
+  }
+
+  const track = (tracks: Track[] | undefined, index: number | null) => tracks?.find((item) => item.index === index);
+  /** The subtitle track the server draws into the video, if one is on. */
+  const burnedIn = () => (isImage(track(plan()?.subtitleTracks, subtitle())) ? subtitle() : null);
+
+  /** Swaps to a stream with other tracks in place. Says so when the server answers with the same one. */
+  async function swap(audioIndex: number | null, subtitleIndex: number | null, refusal: string) {
+    const current = plan();
+    if (!current) return;
+    const before = { audio: audio(), subtitle: subtitle() };
+    const burn = isImage(track(current.subtitleTracks, subtitleIndex)) ? subtitleIndex : null;
+    batch(() => {
+      audio.set(audioIndex);
+      subtitle.set(subtitleIndex);
+      buffering.set(true);
+    });
+    const next = await resolve(audioIndex ?? undefined, burn ?? undefined);
+    if (!next) return;
+    if (next.streamUrl !== current.streamUrl) return show(next);
+    batch(() => {
+      audio.set(before.audio);
+      subtitle.set(before.subtitle);
+      buffering.set(false);
+    });
+    if (before.subtitle !== null && before.subtitle !== burn && !cues().length) void loadCues(current, before.subtitle);
+    say(refusal);
+  }
+
+  function seek(ms: number) {
+    const targetMs = Math.max(0, durationMs() ? Math.min(ms, durationMs() - 500) : ms);
+    positionMs.set(targetMs);
+    if (status() !== "ready") return; // `onLoad` starts from here.
+    settling = { targetMs, until: Date.now() + SEEK_SETTLE_MS };
+    seekTo(targetMs / 1000);
+    report("progress");
+  }
+
+  const timer = setInterval(() => {
+    if (status() === "ready" && !paused()) report("progress");
+  }, PROGRESS_EVERY_MS);
+
+  cleanup(() => {
+    disposed = true;
+    settleLoad();
+    clearInterval(timer);
+    clearTimeout(messageTimer);
+    report("stopped");
+    // Home and Detail show the new progress once the server has it.
+    void reports.then(invalidateData);
+  });
+
+  void open();
+
+  return {
+    plan: () => plan(),
+    /** What the `<Video>` opens. Empty while there's nothing to open. */
+    url: () => url(),
+    status: () => status(),
+    error: () => error(),
+    message: () => message(),
+    positionMs: () => positionMs(),
+    durationMs: () => durationMs(),
+    paused: () => paused(),
+    waiting: () => status() === "loading" || (status() === "ready" && buffering()),
+    audio: () => audio(),
+    subtitle: () => subtitle(),
+    caption: computed(() => cueAt(cues(), positionMs())),
+
+    retry: () => void open(),
+    togglePaused() {
+      if (status() !== "ready") return;
+      paused.set(!paused());
+      report("progress");
+    },
+    seek,
+    skip: (ms: number) => seek(positionMs() + ms),
+    setAudio(index: number) {
+      if (index === audio()) return;
+      void swap(index, subtitle(), "This stream can't switch audio on this device.");
+    },
+    setSubtitle(index: number | null) {
+      const current = plan();
+      if (!current || index === subtitle()) return;
+      const wasBurnedIn = burnedIn() !== null;
+      const image = isImage(track(current.subtitleTracks, index));
+      cueRun++;
+      cues.set([]);
+      if (index !== null && !image) void loadCues(current, index);
+      if (image || wasBurnedIn) void swap(audio(), index, "This stream can't change those subtitles on this device.");
+      else {
+        subtitle.set(index);
+        report("progress");
+      }
+    },
+
+    onLoad(durationSeconds: number) {
+      settleLoad();
+      batch(() => {
+        if (durationSeconds > 0 && Number.isFinite(durationSeconds)) durationMs.set(durationSeconds * 1000);
+        status.set("ready");
+        buffering.set(false);
+      });
+      // A file shorter than the server said starts over rather than at its end.
+      const targetMs = positionMs() < durationMs() ? positionMs() : 0;
+      positionMs.set(targetMs);
+      settling = undefined;
+      if (targetMs) {
+        settling = { targetMs, until: Date.now() + SEEK_SETTLE_MS };
+        seekTo(targetMs / 1000);
+      }
+      report("start");
+    },
+    onProgress(seconds: number) {
+      if (status() !== "ready") return;
+      const ms = seconds * 1000;
+      if (settling) {
+        if (Math.abs(ms - settling.targetMs) > 1500 && Date.now() < settling.until) return;
+        settling = undefined;
+      }
+      positionMs.set(ms);
+    },
+    onBuffer: (value: boolean) => buffering.set(value),
+    onError: (detail: string) => fail(/plug-in/.test(detail) ? MISSING_PLUGIN : UNPLAYABLE),
+    /** Counts as watched to the end. */
+    onEnd: () => positionMs.set(durationMs()),
+  };
+}
+export type Playback = ReturnType<typeof createPlayback>;

@@ -1,78 +1,117 @@
-import { safeArea, Scroll, Text, View } from "nsh";
-import { continueWatching, featured, movies, nextEpisode, nextUp, recentlyAdded, shows, albums } from "../fixtures";
-import { runtime } from "../format";
-import { openItem, openSection } from "../store";
+import { resource, Scroll, Text, View } from "nsh";
+import { cardSubtitle, cardTitle } from "../format";
+import { Hub, openItem, play, source } from "../store";
 import { isCompact, pageInset } from "../theme";
+import type { MediaItem, MediaKind } from "../types";
 import { Artwork } from "../ui/Artwork";
-import { Button, IconButton } from "../ui/Button";
+import { Button } from "../ui/Button";
 import { PosterCard, WatchCard } from "../ui/Cards";
+import { Empty } from "../ui/Page";
 import { Rail } from "../ui/Rail";
+import { ErrorState, LoadingState } from "../ui/Status";
 
-function Hero() {
-  const next = nextEpisode(featured);
+function Hero(props: { item: MediaItem }) {
+  // The hub's rows have no overview or genres. The hero shows without them until they arrive.
+  const library = source();
+  const detail = resource(
+    () => props.item.id,
+    (id) => library.detail(id),
+  );
+  const current = () => (detail()?.id === props.item.id ? detail() : undefined);
+  const facts = () =>
+    [
+      props.item.kind === "episode" ? cardSubtitle(props.item) : props.item.year,
+      current()?.officialRating,
+      ...(current()?.genres ?? []),
+    ].filter(Boolean);
+  const playable = () => props.item.kind === "movie" || props.item.kind === "episode";
+
   return (
-    <Artwork art={featured.art} url={featured.backdropUrl} class="justify-end">
+    <Artwork art={props.item.art} url={props.item.wideUrl} class="justify-end">
       <View
         class="justify-end gap-3 bg-linear-to-t from-background to-transparent pb-6"
         style={{ minHeight: isCompact() ? 400 : 440, paddingHorizontal: pageInset() }}
       >
         <Text role="header" class="max-w-[640px] text-4xl font-bold leading-tight text-white md:text-5xl md:leading-tight">
-          {featured.title}
+          {cardTitle(props.item)}
         </Text>
-        <Text class="text-sm font-medium text-foreground">
-          {[featured.year, featured.officialRating, ...featured.genres].join(" · ")}
+        <Text class="text-sm font-medium text-foreground">{facts().join(" · ")}</Text>
+        <Text class="line-clamp-3 max-w-[560px] text-base leading-normal text-foreground">
+          {current()?.overview ?? props.item.overview ?? ""}
         </Text>
-        <Text class="line-clamp-3 max-w-[560px] text-base leading-normal text-foreground">{featured.overview}</Text>
         <View class="mt-1 flex-row flex-wrap items-center gap-3">
+          <If when={playable()}>
+            <Button
+              variant="primary"
+              size="lg"
+              icon="play"
+              label={props.item.resumeMs > 0 ? "Resume" : "Play"}
+              onPress={() => play(props.item)}
+            />
+          </If>
           <Button
-            variant="primary"
+            variant={playable() ? "secondary" : "primary"}
             size="lg"
             icon="info"
             label="View Details"
-            onPress={() => openItem(featured)}
+            onPress={() => openItem(props.item)}
           />
-          <If when={next}>
-            {(up) => (
-              <Text class="text-sm text-muted-foreground">
-                {`S${up().season} E${up().episode.number}, ${runtime(up().episode.runtimeMs - up().episode.resumeMs)} left`}
-              </Text>
-            )}
-          </If>
         </View>
       </View>
     </Artwork>
   );
 }
 
-export function Home() {
+function PosterRail(props: { title: string; items: MediaItem[]; kinds: MediaKind[] }) {
+  const items = () => props.items.filter((item) => props.kinds.includes(item.kind));
   return (
-    <View class="flex-1">
+    <If when={items().length > 0}>
+      <Rail title={props.title} items={items()} shape={props.kinds.includes("album") ? "square" : "poster"}>
+        {(item) => <PosterCard item={item()} onPress={() => openItem(item())} />}
+      </Rail>
+    </If>
+  );
+}
+
+function WatchRail(props: { title: string; items: MediaItem[] }) {
+  return (
+    <If when={props.items.length > 0}>
+      <Rail title={props.title} items={props.items} shape="wide">
+        {(item) => <WatchCard item={item()} onPress={() => openItem(item())} />}
+      </Rail>
+    </If>
+  );
+}
+
+export function Home() {
+  const hub = Hub()!;
+  const recent = () => hub()?.recentlyAdded ?? [];
+  const featured = () => hub()?.continueWatching[0] ?? hub()?.nextUp[0] ?? recent()[0];
+
+  return (
+    <If
+      when={hub()}
+      else={
+        <If when={hub.error()} else={<LoadingState label="Loading Home" />}>
+          <ErrorState title="Couldn't load Home" error={hub.error()} onRetry={hub.refetch} />
+        </If>
+      }
+    >
       <Scroll testID="home" class="flex-1">
-        <Hero />
+        <If
+          when={featured()}
+          else={<Empty title="Nothing here yet" hint="Add movies, shows or music to the server to see them here." />}
+        >
+          {(item) => <Hero item={item()} />}
+        </If>
         <View class="gap-8 pb-10 pt-2">
-          <Rail title="Continue Watching" items={continueWatching} shape="wide">
-            {(entry) => <WatchCard entry={entry()} onPress={() => openItem(entry().item)} />}
-          </Rail>
-          <Rail title="Next Up" items={nextUp} shape="wide">
-            {(entry) => <WatchCard entry={entry()} onPress={() => openItem(entry().item)} />}
-          </Rail>
-          <Rail title="Recently Added Movies" items={recentlyAdded(movies)} shape="poster">
-            {(item) => <PosterCard item={item()} onPress={() => openItem(item())} />}
-          </Rail>
-          <Rail title="Recently Added Shows" items={recentlyAdded(shows)} shape="poster">
-            {(item) => <PosterCard item={item()} onPress={() => openItem(item())} />}
-          </Rail>
-          <Rail title="Recently Added Music" items={recentlyAdded(albums)} shape="square">
-            {(item) => <PosterCard item={item()} onPress={() => openItem(item())} />}
-          </Rail>
+          <WatchRail title="Continue Watching" items={hub()?.continueWatching ?? []} />
+          <WatchRail title="Next Up" items={hub()?.nextUp ?? []} />
+          <PosterRail title="Recently Added Movies" items={recent()} kinds={["movie"]} />
+          <PosterRail title="Recently Added Shows" items={recent()} kinds={["series", "season", "episode"]} />
+          <PosterRail title="Recently Added Music" items={recent()} kinds={["album"]} />
         </View>
       </Scroll>
-      {/* The tab bar has no room for Settings, so phones reach it from here. */}
-      <If when={isCompact()}>
-        <View class="absolute right-3" style={{ top: safeArea().top + 8 }}>
-          <IconButton icon="settings" label="Settings" onPress={() => openSection("settings")} class="size-11 bg-black/40" />
-        </View>
-      </If>
-    </View>
+    </If>
   );
 }

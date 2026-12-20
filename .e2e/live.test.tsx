@@ -1,0 +1,87 @@
+// The real bridge against the mock server. Not part of `nsh test`, which needs no server:
+//   just mock-server
+//   XDG_DATA_HOME=$(mktemp -d) nsh test .e2e/live.test.tsx
+// Without XDG_DATA_HOME it would sign in with your own Finsh data folder.
+import { type App, expect, open, test } from "nsh/test";
+
+const SERVER = "http://127.0.0.1:8096";
+
+async function connect(): Promise<App> {
+  const app = await open("../App.tsx", { platform: "linux", width: 1280, height: 820 });
+  await app.type("id:server-url", SERVER);
+  return app;
+}
+
+async function signIn(): Promise<App> {
+  const app = await connect();
+  await app.type("id:username", "ada");
+  await app.type("id:password", "secret");
+  await app.press("role:button[Sign In]");
+  await app.waitFor("id:home");
+  return app;
+}
+
+test("a wrong password says so", async () => {
+  const app = await connect();
+  await app.type("id:username", "ada");
+  await app.type("id:password", "wrong");
+  await app.press("role:button[Sign In]");
+  await app.waitFor("text:/don't match an account/");
+});
+
+test("signs in, shows the server's libraries and signs out", async () => {
+  const app = await signIn();
+  for (const library of ["Movies", "TV Shows", "Anime", "Music"]) {
+    expect(app.shows(`id:sidebar >> role:button[${library}]`)).toBe(true);
+  }
+  await app.press("id:sidebar >> role:button[Anime]");
+  await app.waitFor("text:1 show");
+  await app.press("id:sidebar >> role:button[Settings]");
+  expect(app.texts()).toContain("ada");
+  await app.press("role:button[Sign Out]");
+  await app.waitFor("text:Connect a Jellyfin server");
+});
+
+test("quick connect shows a code and signs in once it's approved", async () => {
+  const app = await connect();
+  await app.press("role:tab[Quick Connect]");
+  await app.press("role:button[Get Code]");
+  await app.waitFor("id:quick-connect-code");
+  await app.press("role:button[Cancel]");
+  expect(app.shows("role:button[Get Code]")).toBe(true);
+  await app.press("role:button[Get Code]");
+  await app.waitFor("id:quick-connect-code");
+  await app.waitFor("id:home", { timeout: 15_000 });
+});
+
+test("a movie shows its scores, cast and tracks", async () => {
+  const app = await signIn();
+  await app.press("id:sidebar >> role:button[Movies]");
+  await app.waitFor("role:button[/^Dune: Part Two/]");
+  await app.press("role:button[/^Dune: Part Two/]");
+  await app.waitFor("text:Critics 92%");
+  for (const text of ["8.5", "Timothee Chalamet", "Legendary Pictures, Warner Bros."]) {
+    expect(app.texts()).toContain(text);
+  }
+  expect(app.shows("text:/TrueHD/")).toBe(true);
+});
+
+test("a show plays its next episode", async () => {
+  const app = await signIn();
+  await app.press("id:sidebar >> role:button[TV Shows]");
+  await app.waitFor("role:button[/^Severance/]");
+  await app.press("role:button[/^Severance/]");
+  await app.waitFor("text:Resume S1 E2");
+  await app.press("id:play");
+  await app.waitFor("text:S1 E2 · Half Loop");
+  await app.press("role:button[Close player]");
+  expect(app.shows("text:Resume S1 E2")).toBe(true);
+});
+
+test("search asks the server", async () => {
+  const app = await signIn();
+  await app.keyboard.press("mod+k");
+  await app.type("id:search-input", "arrival");
+  await app.waitFor("text:1 result");
+  expect(app.shows("role:button[/^Arrival/]")).toBe(true);
+});

@@ -4,6 +4,14 @@ import { focusRing } from "./Button";
 import { Icon } from "./Icon";
 import type { Option } from "./Segmented";
 
+/** How every drop-down's list looks. */
+export const popupLook = {
+  popupClass: "rounded-lg border border-border-strong bg-popover p-1 shadow-lg",
+  backdropClass: "bg-black/60",
+  itemClass:
+    "h-11 justify-center rounded-sm px-3 text-sm text-foreground focus:bg-border-strong selected:text-primary pointer-fine:h-8",
+};
+
 /** A drop-down on desktop, a bottom sheet on phones. */
 export function Select<T extends string>(props: {
   label: string;
@@ -27,9 +35,7 @@ export function Select<T extends string>(props: {
           <Icon name="chevronDown" />
         </View>
       }
-      popupClass="rounded-lg border border-border-strong bg-popover p-1 shadow-lg"
-      backdropClass="bg-black/60"
-      itemClass="h-11 justify-center rounded-sm px-3 text-sm text-foreground focus:bg-border-strong selected:text-primary pointer-fine:h-8"
+      {...popupLook}
     />
   );
 }

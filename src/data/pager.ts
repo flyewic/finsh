@@ -1,0 +1,85 @@
+import { batch, effect, signal, untracked } from "nsh";
+import { dataVersion, source } from "../store";
+import type { ItemQuery, MediaItem } from "../types";
+
+const PAGE_SIZE = 60;
+
+export type PagerQuery = Omit<ItemQuery, "start" | "limit">;
+
+/**
+ * Pages of a library or a search, loaded as the user scrolls. A new query keeps
+ * the old items until its first page arrives. Answers to an older query are dropped.
+ */
+export function createPager(query: () => PagerQuery | null) {
+  const items = signal<MediaItem[]>([]);
+  const total = signal(0);
+  const state = signal<"idle" | "loading" | "ready">("idle");
+  const error = signal<unknown>(undefined);
+  let next = 0;
+  let run = 0;
+  let version = untracked(dataVersion);
+
+  async function load(current: PagerQuery, start: number, limit = PAGE_SIZE) {
+    const id = ++run;
+    batch(() => {
+      state.set("loading");
+      error.set(undefined);
+    });
+    try {
+      const page = await source().items({ ...current, start, limit });
+      if (id !== run) return;
+      next = start + page.items.length;
+      const kept = start ? items() : [];
+      const seen = new Set(kept.map((item) => item.id));
+      batch(() => {
+        // A library that changed between pages can repeat an item.
+        items.set([...kept, ...page.items.filter((item) => !seen.has(item.id))]);
+        total.set(page.items.length ? page.total : next);
+        state.set("ready");
+      });
+    } catch (cause) {
+      if (id !== run) return;
+      batch(() => {
+        // Items of another query would contradict the filters on screen.
+        if (!start) items.set([]);
+        error.set(cause);
+        state.set("ready");
+      });
+    }
+  }
+
+  effect(() => {
+    const current = query();
+    const refresh = dataVersion() !== version;
+    version = dataVersion();
+    untracked(() => {
+      // Refreshing reloads everything already on screen, so the list doesn't shrink under the user.
+      if (current) return void load(current, 0, refresh ? Math.max(PAGE_SIZE, items().length) : PAGE_SIZE);
+      run++;
+      batch(() => {
+        items.set([]);
+        total.set(0);
+        error.set(undefined);
+        state.set("idle");
+      });
+    });
+  });
+
+  return {
+    items: () => items(),
+    total: () => total(),
+    loading: () => state() === "loading",
+    /** The first page of the first query is still on its way. */
+    starting: () => state() === "loading" && items().length === 0,
+    error: () => error(),
+    loadMore() {
+      const current = query();
+      if (current && state() === "ready" && !error() && next < total()) void load(current, next);
+    },
+    retry() {
+      const current = query();
+      if (current) void load(current, items().length ? next : 0);
+    },
+  };
+}
+export type Pager = ReturnType<typeof createPager>;

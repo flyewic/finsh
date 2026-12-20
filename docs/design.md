@@ -8,7 +8,9 @@ Dark only for now. The palette is Klang Dark, which is also the maintainer's KDE
 - `src/theme.ts`: numbers that layout code computes with (breakpoint, insets, card widths, aspect ratios).
 - `src/ui/`: styled controls over `nsh/base`. Screens use these and don't import `nsh/base` controls for anything a `src/ui` control covers.
 - `src/screens/`, `src/shell/`: screens, and the navigation around them.
-- `src/fixtures.ts`: the demo library. `src/types.ts` holds the shapes the bridge has to fill.
+- `src/data/`: where screens get their data. `source.ts` is the interface, `bridge.ts` the signed-in server, `demo.ts` the sample library in `src/fixtures.ts`. Screens call `source()` and can't tell which they have.
+- `src/player/`: playback state, subtitles and the player's menus.
+- `src/types.ts`: the shapes screens draw. Only `bridge.ts` knows the bridge's JSON.
 
 ## Color
 
@@ -46,20 +48,43 @@ Literal colors belong in `theme.json` or an item's `art`. White and black are fi
 | Poster | 2:3 | Movies, shows |
 | Wide | 16:9 | Continue Watching, Next Up, episodes |
 | Square | 1:1 | Albums |
+| Person | Circle | Cast and crew, with initials when there's no portrait |
 
 `Artwork` shows the server image when the item has a URL, and a gradient from the item's `art` colors when it doesn't. Progress is a 4pt bar inset from the bottom edge. Watched items get a check, so state never depends on color alone.
 
 ## Layout
 
-- 768 and wider: 216pt sidebar with all six sections.
-- Narrower: bottom tab bar with Home, Movies, Shows, Music and Search. Settings opens from the gear on Home.
+- 768 and wider: 216pt sidebar with Home, every library on the server, Search and Settings.
+- Narrower: bottom tab bar with Home, Libraries, Search and Settings.
 - Desktop windows hide the system title bar. `WindowBar` takes its place, moves the window, and holds the Back button.
 - Phones put Back over the hero, below the status bar.
 - Touch targets are 44pt or taller. With a mouse, controls shrink to about 36pt.
 
+## Loading and errors
+
+- A load shows nothing for 250ms, then a spinner (`LoadingState`). Refreshes keep the old content on screen.
+- A failed load says what happened and offers Try Again in place (`ErrorState`).
+- Playback reports progress in the background. A report that fails never interrupts the video.
+
+## Player
+
+The player is a page over the whole app. Its controls are white on black gradients, hide after 3 seconds without input, and stay while the video is paused, loading or has a menu open.
+
+Text subtitles are fetched as WebVTT and drawn over the video. Picture subtitles (PGS, VobSub) and other audio tracks need a new stream from the server.
+
+On Linux, video needs the `gst-plugins-good` and `gst-libav` GStreamer packages.
+
+| Key | Action |
+|---|---|
+| `space`, `k` | Play or pause |
+| `left`, `j` / `right`, `l` | Back or forward 10 seconds |
+| `m` | Mute |
+| `f` | Full screen |
+| `escape` | Closes the menu, then full screen, then the player |
+
 ## Keyboard
 
-`mod+1` to `mod+5` open the first five sections, `mod+k` opens Search and `mod+,` opens Settings. Escape goes back.
+`mod+1` to `mod+9` open the sidebar's rows in order, `mod+k` opens Search and `mod+,` opens Settings. Escape goes back.
 
 ## Motion
 

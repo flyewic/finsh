@@ -1,15 +1,59 @@
-import type { Art, Episode, MediaItem, Season, Track, WatchEntry } from "./types";
+// The sample library behind Demo Preview. `data/demo.ts` serves it to the screens.
+import type { Art } from "./types";
+
+export interface DemoEpisode {
+  id: string;
+  number: number;
+  title: string;
+  overview: string;
+  runtimeMs: number;
+  resumeMs: number;
+  played: boolean;
+}
+
+export interface DemoSeason {
+  number: number;
+  episodes: DemoEpisode[];
+}
+
+export interface DemoTrack {
+  number: number;
+  title: string;
+  runtimeMs: number;
+}
+
+export interface DemoItem {
+  id: string;
+  kind: "movie" | "series" | "album";
+  title: string;
+  /** Director, network or artist. */
+  subtitle: string;
+  year: number;
+  runtimeMs: number;
+  resumeMs: number;
+  played: boolean;
+  officialRating?: string;
+  communityRating?: number;
+  genres: string[];
+  overview: string;
+  people: { name: string; role: string }[];
+  /** ISO date the item joined the library. */
+  addedAt: string;
+  art: Art;
+  seasons?: DemoSeason[];
+  tracks?: DemoTrack[];
+}
 
 const MIN = 60_000;
 
 const art = (base: string, glow: string, x: number, y: number): Art => ({ base, glow, x, y });
 
 type MovieSeed = Pick<
-  MediaItem,
+  DemoItem,
   "id" | "title" | "subtitle" | "year" | "genres" | "overview" | "people" | "addedAt" | "art"
 > & { minutes: number; resume?: number; played?: boolean; rating: string; score: number };
 
-const movie = ({ minutes, resume = 0, played = false, rating, score, ...rest }: MovieSeed): MediaItem => ({
+const movie = ({ minutes, resume = 0, played = false, rating, score, ...rest }: MovieSeed): DemoItem => ({
   ...rest,
   kind: "movie",
   runtimeMs: minutes * MIN,
@@ -22,10 +66,10 @@ const movie = ({ minutes, resume = 0, played = false, rating, score, ...rest }: 
 type EpisodeSeed = [title: string, minutes: number, overview: string];
 
 /** Builds a season with the first `watched` episodes played and the next one at `resume` minutes. */
-const season = (series: string, number: number, seeds: EpisodeSeed[], watched = 0, resume = 0): Season => ({
+const season = (series: string, number: number, seeds: EpisodeSeed[], watched = 0, resume = 0): DemoSeason => ({
   number,
   episodes: seeds.map(
-    ([title, minutes, overview], i): Episode => ({
+    ([title, minutes, overview], i): DemoEpisode => ({
       id: `${series}-s${number}e${i + 1}`,
       number: i + 1,
       title,
@@ -37,9 +81,9 @@ const season = (series: string, number: number, seeds: EpisodeSeed[], watched = 
   ),
 });
 
-type SeriesSeed = Omit<MediaItem, "kind" | "runtimeMs" | "resumeMs" | "played" | "seasons"> & { seasons: Season[] };
+type SeriesSeed = Omit<DemoItem, "kind" | "runtimeMs" | "resumeMs" | "played" | "seasons"> & { seasons: DemoSeason[] };
 
-const series = (seed: SeriesSeed): MediaItem => ({
+const series = (seed: SeriesSeed): DemoItem => ({
   ...seed,
   kind: "series",
   runtimeMs: seed.seasons[0]?.episodes[0]?.runtimeMs ?? 0,
@@ -47,12 +91,12 @@ const series = (seed: SeriesSeed): MediaItem => ({
   played: seed.seasons.every((s) => s.episodes.every((e) => e.played)),
 });
 
-type AlbumSeed = Pick<MediaItem, "id" | "title" | "subtitle" | "year" | "genres" | "overview" | "addedAt" | "art"> & {
+type AlbumSeed = Pick<DemoItem, "id" | "title" | "subtitle" | "year" | "genres" | "overview" | "addedAt" | "art"> & {
   tracks: [title: string, seconds: number][];
 };
 
-const album = ({ tracks, ...rest }: AlbumSeed): MediaItem => {
-  const list = tracks.map(([title, seconds], i): Track => ({ number: i + 1, title, runtimeMs: seconds * 1000 }));
+const album = ({ tracks, ...rest }: AlbumSeed): DemoItem => {
+  const list = tracks.map(([title, seconds], i): DemoTrack => ({ number: i + 1, title, runtimeMs: seconds * 1000 }));
   return {
     ...rest,
     kind: "album",
@@ -65,7 +109,7 @@ const album = ({ tracks, ...rest }: AlbumSeed): MediaItem => {
 };
 
 // Movies are openly licensed or public domain. Shows are invented.
-export const movies: MediaItem[] = [
+export const movies: DemoItem[] = [
   movie({
     id: "tears-of-steel", title: "Tears of Steel", subtitle: "Ian Hubert", year: 2012, minutes: 12, resume: 5,
     rating: "PG-13", score: 6.4, genres: ["Science Fiction", "Action"], addedAt: "2026-12-18",
@@ -152,7 +196,7 @@ export const movies: MediaItem[] = [
   }),
 ];
 
-export const shows: MediaItem[] = [
+export const shows: DemoItem[] = [
   series({
     id: "signal-north", title: "Signal North", subtitle: "Polar One", year: 2024,
     officialRating: "TV-14", communityRating: 8.4, genres: ["Science Fiction", "Mystery"], addedAt: "2026-12-19",
@@ -230,7 +274,7 @@ export const shows: MediaItem[] = [
   }),
 ];
 
-export const albums: MediaItem[] = [
+export const albums: DemoItem[] = [
   album({
     id: "goldberg", title: "The Open Goldberg Variations", subtitle: "Kimiko Ishizaka", year: 2012,
     genres: ["Classical"], addedAt: "2026-12-17", overview: "Bach's BWV 988, recorded and released into the public domain.",
@@ -256,34 +300,3 @@ export const albums: MediaItem[] = [
     tracks: [["Operator", 263], ["Party Line", 318], ["Long Distance", 441]],
   }),
 ];
-
-export const allItems: MediaItem[] = [...movies, ...shows, ...albums];
-
-const byId = new Map(allItems.map((item) => [item.id, item]));
-export const findItem = (id: string): MediaItem | undefined => byId.get(id);
-
-/** The episode to play next: the one in progress, else the first unplayed. */
-export function nextEpisode(item: MediaItem): { season: number; episode: Episode } | undefined {
-  for (const s of item.seasons ?? []) {
-    const episode = s.episodes.find((e) => !e.played);
-    if (episode) return { season: s.number, episode };
-  }
-  return undefined;
-}
-
-const watching = shows.flatMap((item): WatchEntry[] => {
-  const next = nextEpisode(item);
-  return next ? [{ id: next.episode.id, item, ...next }] : [];
-});
-
-export const continueWatching: WatchEntry[] = [
-  ...watching.filter((entry) => entry.episode!.resumeMs > 0),
-  ...movies.filter((item) => item.resumeMs > 0).map((item) => ({ id: item.id, item })),
-];
-
-export const nextUp: WatchEntry[] = watching.filter((entry) => entry.episode!.resumeMs === 0);
-
-export const recentlyAdded = (items: MediaItem[], count = 10): MediaItem[] =>
-  [...items].sort((a, b) => b.addedAt.localeCompare(a.addedAt)).slice(0, count);
-
-export const featured = shows[0];

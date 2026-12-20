@@ -1,0 +1,74 @@
+import { expect, test } from "nsh/test";
+import { BridgeError, decode, errorText, reportJson, toItem, toPlan } from "./bridge";
+
+const images = {
+  primary: (id: string, tag: string, width: number) => `primary/${id}/${tag}/${width}`,
+  backdrop: (id: string, tag: string, width: number) => `backdrop/${id}/${tag}/${width}`,
+};
+
+const wireEpisode = {
+  id: "ep",
+  title: "Half Loop",
+  subtitle: "Severance",
+  kind: "episode" as const,
+  year: null,
+  runtime_ms: 3_300_000,
+  resume_ms: 60_000,
+  played: false,
+  unplayed_count: null,
+  season_number: 1,
+  episode_number: 2,
+  primary_image_tag: "p",
+  backdrop_image_tag: "b",
+};
+
+test("decode unwraps data and throws readable errors", () => {
+  expect(decode('{"ok":"true","data":[1]}')).toEqual([1]);
+  let caught: unknown;
+  try {
+    decode('{"ok":"false","error":"network error: io: Connection refused"}');
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught instanceof BridgeError).toBe(true);
+  expect(errorText(caught)).toBe("Couldn't reach the server. Check the address and your connection.");
+  expect(errorText(new TypeError("x is undefined"))).toBe("Something went wrong. Try again.");
+});
+
+test("decode keeps fractions, and text that looks like one", () => {
+  const data = decode('{"ok":"true","data":[8.5,-0.25,1.5e3,0.05,"v1.2 \\"3.4\\"",7]}');
+  expect(data).toEqual([8.5, -0.25, 1500, 0.05, 'v1.2 "3.4"', 7]);
+});
+
+test("an episode's still is its wide picture", () => {
+  const item = toItem(wireEpisode, images);
+  expect(item.wideUrl).toBe("primary/ep/p/480");
+  expect(item.seasonNumber).toBe(1);
+  expect(item.year).toBeUndefined();
+  expect(toItem({ ...wireEpisode, kind: "series" }, images).wideUrl).toBe("backdrop/ep/b/1280");
+  expect(toItem({ ...wireEpisode, primary_image_tag: null }, images).posterUrl).toBeUndefined();
+});
+
+test("reports carry whole milliseconds in the bridge's field names", () => {
+  const plan = toPlan({
+    item_id: "ep",
+    play_session_id: "ps",
+    media_source_id: "ms",
+    play_method: "direct_play",
+    stream_url: "http://server/stream.mp4",
+    duration_ms: 1000,
+    audio_tracks: [],
+    subtitle_tracks: [],
+  });
+  const report = { plan, positionMs: 1234.56, isPaused: true, audioIndex: 1, subtitleIndex: null };
+  expect(JSON.parse(reportJson(report))).toEqual({
+    item_id: "ep",
+    media_source_id: "ms",
+    play_session_id: "ps",
+    play_method: "direct_play",
+    position_ms: 1235,
+    is_paused: true,
+    audio_stream_index: 1,
+    subtitle_stream_index: null,
+  });
+});
