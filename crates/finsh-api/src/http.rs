@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use finsh_core::{
     ClientIdentity, ItemDetail, ItemId, LibraryQuery, LibrarySort, LibraryView, MediaItem,
-    PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, QuickConnectState, ServerInfo,
-    ServerProfile, SortOrder, UserId,
+    MediaKind, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, QuickConnectState,
+    ServerInfo, ServerProfile, SortOrder, UserId,
 };
 use serde::de::DeserializeOwned;
 
@@ -271,9 +271,28 @@ impl JellyfinClient for HttpJellyfinClient {
             SortOrder::Descending => "Descending",
         };
         let mut url = format!(
-            "{}/Users/{}/Items?Recursive=true&StartIndex={}&Limit={}&SortBy={sort_by}&SortOrder={sort_order}&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
+            "{}/Users/{}/Items?Recursive=true&StartIndex={}&Limit={}&SortBy={sort_by}&SortOrder={sort_order}&Fields=Overview&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
             server.base_url, user_id.0, query.start_index, query.limit
         );
+        if !query.include_item_types.is_empty() {
+            let types: Vec<&str> = query
+                .include_item_types
+                .iter()
+                .filter_map(|kind| match kind {
+                    MediaKind::Movie => Some("Movie"),
+                    MediaKind::Series => Some("Series"),
+                    MediaKind::Season => Some("Season"),
+                    MediaKind::Episode => Some("Episode"),
+                    MediaKind::Album => Some("MusicAlbum"),
+                    MediaKind::Audio => Some("Audio"),
+                    MediaKind::Other => None,
+                })
+                .collect();
+            if !types.is_empty() {
+                url.push_str("&IncludeItemTypes=");
+                url.push_str(&types.join(","));
+            }
+        }
         if let Some(parent_id) = &query.parent_id {
             url.push_str("&ParentId=");
             url.push_str(&urlencoding::encode(&parent_id.0));
@@ -283,6 +302,19 @@ impl JellyfinClient for HttpJellyfinClient {
         {
             url.push_str("&SearchTerm=");
             url.push_str(&urlencoding::encode(term.trim()));
+        }
+        if !query.genres.is_empty() {
+            url.push_str("&Genres=");
+            let encoded: Vec<String> = query
+                .genres
+                .iter()
+                .map(|g| urlencoding::encode(g).into_owned())
+                .collect();
+            url.push_str(&encoded.join("|"));
+        }
+        if let Some(played) = query.is_played {
+            url.push_str("&IsPlayed=");
+            url.push_str(if played { "true" } else { "false" });
         }
         let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
         Ok(envelope.into_paged_media())

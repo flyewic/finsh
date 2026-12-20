@@ -43,6 +43,52 @@ pub enum EngineError {
     Player(#[from] PlayerError),
 }
 
+/// Lock-free Jellyfin URL builders that only need a [`ServerProfile`].
+pub mod urls {
+    use finsh_core::{ItemId, ServerProfile};
+
+    /// Builds a primary poster image URL.
+    pub fn primary_image_url(
+        server: &ServerProfile,
+        item_id: &ItemId,
+        tag: Option<&str>,
+        max_width: Option<u32>,
+    ) -> String {
+        finsh_api::primary_image_url(server, item_id, tag, max_width)
+    }
+
+    /// Builds a backdrop image URL.
+    pub fn backdrop_image_url(
+        server: &ServerProfile,
+        item_id: &ItemId,
+        tag: Option<&str>,
+        max_width: Option<u32>,
+    ) -> String {
+        finsh_api::backdrop_image_url(server, item_id, tag, max_width)
+    }
+
+    /// Builds an external subtitle URL.
+    pub fn subtitle_url(
+        server: &ServerProfile,
+        item_id: &ItemId,
+        media_source_id: &str,
+        stream_index: u32,
+        format: &str,
+    ) -> String {
+        finsh_api::subtitle_url(server, item_id, media_source_id, stream_index, format)
+    }
+
+    /// Builds a trickplay sprite tile URL.
+    pub fn trickplay_tile_url(
+        server: &ServerProfile,
+        item_id: &ItemId,
+        width: u32,
+        tile_index: u32,
+    ) -> String {
+        finsh_api::trickplay_tile_url(server, item_id, width, tile_index)
+    }
+}
+
 /// Default native engine concrete type using `ureq`, SQLite WAL, and `0600` file vault.
 #[cfg(not(target_arch = "wasm32"))]
 pub type NativeEngine = Engine<HttpJellyfinClient, SqliteStore, FileVault, MockPlayer>;
@@ -68,7 +114,9 @@ impl NativeEngine {
         let store = SqliteStore::open(data_dir.join("cache.db"))?;
         let vault = FileVault::open(data_dir.join("vault.json"))?;
         let api = HttpJellyfinClient::new(identity);
-        Ok(Self::new(api, store, vault, MockPlayer::new()))
+        let mut engine = Self::new(api, store, vault, MockPlayer::new());
+        drop(engine.restore_session());
+        Ok(engine)
     }
 }
 
@@ -113,6 +161,27 @@ where
         Ok(self.api.get_public_info(server)?)
     }
 
+    /// Restores the last persisted session from local store + vault, if a token is still present.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if reading from store or vault fails.
+    pub fn restore_session(&mut self) -> Result<Option<SessionSummary>, EngineError> {
+        let Some(summary) = self.store.load_active_session()? else {
+            return Ok(None);
+        };
+        let has_token = self
+            .vault
+            .get(&summary.server.id.0)?
+            .is_some_and(|tok| !tok.is_empty());
+        if !has_token {
+            self.store.save_active_session(None)?;
+            return Ok(None);
+        }
+        self.session = Some(summary.clone());
+        Ok(Some(summary))
+    }
+
     /// Signs into `server` using username and password, storing the token in the vault.
     ///
     /// # Errors
@@ -132,6 +201,7 @@ where
             user_id: auth.user_id,
             username: auth.username,
         };
+        self.store.save_active_session(Some(&summary))?;
         self.session = Some(summary.clone());
         Ok(summary)
     }
@@ -179,6 +249,7 @@ where
             user_id: auth.user_id,
             username: auth.username,
         };
+        self.store.save_active_session(Some(&summary))?;
         self.session = Some(summary.clone());
         Ok(summary)
     }
@@ -187,11 +258,12 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError::Vault`] if token deletion fails.
+    /// Returns [`EngineError`] if clearing token or session fails.
     pub fn sign_out(&mut self) -> Result<(), EngineError> {
         if let Some(session) = self.session.take() {
             self.vault.delete(&session.server.id.0)?;
         }
+        self.store.save_active_session(None)?;
         self.player.stop();
         Ok(())
     }
@@ -563,6 +635,7 @@ mod tests {
                 people: vec![],
                 audio_tracks: vec![],
                 subtitle_tracks: vec![],
+                chapters: vec![],
             })
         }
 
@@ -648,6 +721,8 @@ mod tests {
             unplayed_count: None,
             season_number: None,
             episode_number: None,
+            series_id: None,
+            overview: None,
             primary_image_tag: Some("tag1".to_owned()),
             backdrop_image_tag: None,
         }

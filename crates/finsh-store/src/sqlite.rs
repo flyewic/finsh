@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use finsh_core::{LibraryView, MediaItem, ServerId, ServerProfile};
+use finsh_core::{LibraryView, MediaItem, ServerId, ServerProfile, SessionSummary};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::{CacheStore, StoreError};
@@ -159,6 +159,41 @@ impl CacheStore for SqliteStore {
 
     fn load_resume_items(&self, server_id: &ServerId) -> Result<Vec<MediaItem>, StoreError> {
         self.load_bucket(server_id, "resume_items")
+    }
+
+    fn save_active_session(&mut self, session: Option<&SessionSummary>) -> Result<(), StoreError> {
+        let meta_server = ServerId("__meta__".to_owned());
+        if let Some(summary) = session {
+            self.save_bucket(&meta_server, "active_session", summary)
+        } else {
+            self.conn
+                .execute(
+                    "DELETE FROM kv_cache WHERE server_id = ?1 AND bucket = ?2",
+                    params![&meta_server.0, "active_session"],
+                )
+                .map_err(|err| StoreError::Backend(err.to_string()))?;
+            Ok(())
+        }
+    }
+
+    fn load_active_session(&self) -> Result<Option<SessionSummary>, StoreError> {
+        let row: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM kv_cache WHERE server_id = ?1 AND bucket = ?2",
+                params!["__meta__", "active_session"],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|err| StoreError::Backend(err.to_string()))?;
+        match row {
+            Some(json) => {
+                let summary: SessionSummary = serde_json::from_str(&json)
+                    .map_err(|err| StoreError::Backend(err.to_string()))?;
+                Ok(Some(summary))
+            }
+            None => Ok(None),
+        }
     }
 }
 
