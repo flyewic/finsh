@@ -1,12 +1,30 @@
 import { Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { focusRing } from "./Button";
 import { Icon, type IconName } from "./Icon";
 
-/** A small piece of metadata: a rating, a year, a runtime. */
-export function Pill(props: { label: string; icon?: IconName; iconClass?: string; accessibilityLabel?: string }) {
+const look = "h-6 flex-row items-center gap-1 rounded-sm border border-border-strong bg-card/70 px-2";
+
+/** A small piece of metadata: a rating, a year, a runtime. With `onPress`, a way to more like it. */
+export function Pill(props: {
+  label: string;
+  icon?: IconName;
+  iconClass?: string;
+  accessibilityLabel?: string;
+  onPress?: () => void;
+}) {
+  const text = <Text class="text-xs font-medium text-foreground">{props.label}</Text>;
+  if (props.onPress) {
+    return (
+      <Button onPress={props.onPress} hitSlop={8} class={`${look} hover:bg-accent active:bg-secondary ${focusRing}`}>
+        {text}
+      </Button>
+    );
+  }
   return (
-    <View accessibilityLabel={props.accessibilityLabel} class="h-6 flex-row items-center gap-1 rounded-sm border border-border-strong bg-card/70 px-2">
+    <View accessibilityLabel={props.accessibilityLabel} class={look}>
       <If when={props.icon}>{(name) => <Icon name={name()} class={`size-3 ${props.iconClass ?? ""}`} />}</If>
-      <Text class="text-xs font-medium text-foreground">{props.label}</Text>
+      {text}
     </View>
   );
 }

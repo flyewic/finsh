@@ -3,7 +3,7 @@ import { NavPage, NavStack } from "nsh/base";
 import { Detail } from "../screens/Detail";
 import { Home } from "../screens/Home";
 import { Libraries } from "../screens/Libraries";
-import { Library } from "../screens/Library";
+import { Genre, Library } from "../screens/Library";
 import { Search } from "../screens/Search";
 import { Settings } from "../screens/Settings";
 import { dataVersion, Hub, nav, openSection, type Route, source } from "../store";
@@ -23,6 +23,8 @@ function Screen(props: { route: Route }) {
       return <Libraries />;
     case "library":
       return <Library id={route.id} />;
+    case "genre":
+      return <Genre genre={route.genre} />;
     case "search":
       return <Search />;
     case "settings":
@@ -33,7 +35,7 @@ function Screen(props: { route: Route }) {
 }
 
 const renderRoute = (route: Route) => (
-  <NavPage headerVisible={false} class="flex-1 bg-background" animation={route.name === "item" ? "default" : "none"}>
+  <NavPage headerVisible={false} class="flex-1 bg-background" animation={route.name === "item" || route.name === "genre" ? "default" : "none"}>
     <Screen route={route} />
   </NavPage>
 );

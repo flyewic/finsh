@@ -1,7 +1,7 @@
 import { type JSX, platform, resource, safeArea, Scroll, signal, Text, untracked, View } from "nsh";
 import { Avatar, Button as BaseButton } from "nsh/base";
 import { clock, episodeCode, percent, plural, runtime } from "../format";
-import { dataVersion, nav, play, source } from "../store";
+import { dataVersion, nav, openGenre, openItem, play, source } from "../store";
 import { ASPECT, isCompact, pageInset } from "../theme";
 import type { ItemDetail, MediaItem, Person, Track } from "../types";
 import { Artwork } from "../ui/Artwork";
@@ -160,8 +160,8 @@ function AlbumTracks(props: { id: string }) {
   const { id } = props;
   const library = source();
   const tracks = resource(async () => {
-    const page = await library.items({ parentId: id, sort: "title", start: 0, limit: 200 });
-    return page.items.filter((item) => item.kind === "audio");
+    const page = await library.items({ parentId: id, kinds: ["audio"], sort: "title", start: 0, limit: 200 });
+    return page.items;
   });
   return (
     <Section title="Tracks">
@@ -274,9 +274,18 @@ function Loaded(props: { item: ItemDetail }) {
           </If>
           <View class="flex-1 gap-3">
             <If when={kind === "episode" && props.item.subtitle}>
-              <Text class="text-sm font-semibold text-foreground-strong">
-                {`${props.item.subtitle} · ${episodeCode(props.item)}`}
-              </Text>
+              <BaseButton
+                role="link"
+                disabled={!props.item.seriesId}
+                accessibilityLabel={`Go to ${props.item.subtitle}`}
+                onPress={() => props.item.seriesId && openItem({ id: props.item.seriesId })}
+                hitSlop={8}
+                class={`group self-start rounded-sm ${focusRing}`}
+              >
+                <Text class="text-sm font-semibold text-foreground-strong group-hover:underline">
+                  {`${props.item.subtitle} · ${episodeCode(props.item)}`}
+                </Text>
+              </BaseButton>
             </If>
             <Text role="header" class="text-3xl font-bold leading-tight text-white md:text-4xl md:leading-tight">
               {props.item.title}
@@ -302,7 +311,7 @@ function Loaded(props: { item: ItemDetail }) {
               <If when={props.item.criticRating !== undefined}>
                 <Pill label={`Critics ${props.item.criticRating}%`} />
               </If>
-              <Each of={props.item.genres}>{(genre) => <Pill label={genre()} />}</Each>
+              <Each of={props.item.genres}>{(genre) => <Pill label={genre()} onPress={() => openGenre(genre())} />}</Each>
             </View>
           </View>
         </View>

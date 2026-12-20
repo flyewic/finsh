@@ -3,21 +3,30 @@ import { expect, open, type OpenOptions, test } from "nsh/test";
 const desktop: OpenOptions = { platform: "linux", width: 1280, height: 820 };
 const phone: OpenOptions = { platform: "ios", width: 390, height: 844, safeArea: { top: 47, bottom: 34 } };
 
-async function openDemo(options: OpenOptions) {
+/** Opens the app signed out. The native session can't be faked, so a saved one would be the developer's own. */
+async function start(options: OpenOptions) {
   const app = await open("./App.tsx", options);
+  if (!app.shows("id:server-url")) {
+    throw new Error("Finsh is signed in on this machine. Run the tests with XDG_DATA_HOME=$(mktemp -d).");
+  }
+  return app;
+}
+
+async function openDemo(options: OpenOptions) {
+  const app = await start(options);
   await app.press("role:button[Demo Preview]");
   return app;
 }
 
 test("starts on the connect screen", async () => {
-  const app = await open("./App.tsx", desktop);
+  const app = await start(desktop);
   expect(app.texts()).toContain("Finsh");
   expect(app.texts()).toContain("Connect a Jellyfin server");
   expect(app.shows("id:sidebar")).toBe(false);
 });
 
 test("rejects a server address without a scheme", async () => {
-  const app = await open("./App.tsx", desktop);
+  const app = await start(desktop);
   await app.type("id:server-url", "jellyfin.local:8096");
   await app.press("role:button[Sign In]");
   expect(app.texts()).toContain("Enter a full address, starting with http:// or https://");
@@ -25,13 +34,13 @@ test("rejects a server address without a scheme", async () => {
 });
 
 test("shows the normalized server address", async () => {
-  const app = await open("./App.tsx", desktop);
+  const app = await start(desktop);
   await app.type("id:server-url", "https://media.example.com/");
   expect(app.texts()).toContain("Connects to https://media.example.com");
 });
 
 test("sign-in reports a server that isn't there", async () => {
-  const app = await open("./App.tsx", desktop);
+  const app = await start(desktop);
   await app.type("id:server-url", "http://127.0.0.1:9");
   await app.type("id:username", "ada");
   await app.type("id:password", "secret");
@@ -45,7 +54,7 @@ test("sign-in reports a server that isn't there", async () => {
 });
 
 test("quick connect has its own tab and checks the address", async () => {
-  const app = await open("./App.tsx", desktop);
+  const app = await start(desktop);
   await app.press("role:tab[Quick Connect]");
   expect(app.shows("id:username")).toBe(false);
   await app.press("role:button[Get Code]");
@@ -94,6 +103,29 @@ test("a library counts and sorts its items", async () => {
   const second = app.layout("role:button[/^Big Buck Bunny/]")!;
   expect(first.y).toBe(second.y);
   expect(first.x).toBeLessThan(second.x);
+  await app.press("role:tab[Watched]");
+  expect(app.texts()).toContain("2 movies");
+  expect(app.shows("role:button[/^Sintel/]")).toBe(true);
+});
+
+test("a genre opens everything in it, across libraries", async () => {
+  const app = await openDemo(desktop);
+  await app.press("id:sidebar >> role:button[Movies]");
+  await app.press("role:button[/^Metropolis/]");
+  await app.press("role:button[Science Fiction]");
+  expect(app.shows("role:header[Science Fiction]")).toBe(true);
+  expect(app.texts()).toContain("4 items");
+  expect(app.shows("role:button[/^Signal North/]")).toBe(true);
+  await app.press("role:button[Back]");
+  expect(app.shows("role:header[Metropolis]")).toBe(true);
+});
+
+test("an episode links to its show", async () => {
+  const app = await openDemo(desktop);
+  await app.press("role:button[View Details]");
+  expect(app.shows("role:header[Noise Floor]")).toBe(true);
+  await app.press("label:Go to Signal North");
+  expect(app.shows("role:header[Signal North]")).toBe(true);
 });
 
 test("a show lists its seasons and goes back", async () => {
@@ -119,6 +151,10 @@ test("resume opens the player where the item was left", async () => {
   expect(app.shows("id:player >> role:header[Metropolis]")).toBe(true);
   expect(app.texts()).toContain("1:04:00");
   expect(app.texts()).toContain("2:33:00");
+  expect(app.texts()).toContain("End");
+  await app.press("label:Chapters");
+  await app.press("text:/Middle/");
+  expect(app.texts()).toContain("0:12");
   await app.press("label:Subtitles");
   expect(app.texts()).toContain("Off");
   await app.press("text:English");

@@ -3,6 +3,7 @@ import { platform } from "nsh";
 import type { FinshSession } from "finsh-native";
 import type {
   Art,
+  Chapter,
   HomeHub,
   ItemDetail,
   LibraryView,
@@ -28,6 +29,8 @@ interface WireItem {
   resume_ms: number;
   played: boolean;
   unplayed_count: Maybe<number>;
+  series_id: Maybe<string>;
+  overview: Maybe<string>;
   season_number: Maybe<number>;
   episode_number: Maybe<number>;
   primary_image_tag: Maybe<string>;
@@ -42,6 +45,11 @@ interface WireTrack {
   is_default: boolean;
 }
 
+interface WireChapter {
+  name: string;
+  start_ms: number;
+}
+
 interface WireDetail {
   item: WireItem;
   overview: Maybe<string>;
@@ -54,6 +62,7 @@ interface WireDetail {
   people: { id: string; name: string; role: Maybe<string>; kind: string; primary_image_tag: Maybe<string> }[];
   audio_tracks: WireTrack[];
   subtitle_tracks: WireTrack[];
+  chapters: WireChapter[];
 }
 
 interface WireHub {
@@ -72,6 +81,7 @@ interface WirePlan {
   duration_ms: number;
   audio_tracks: WireTrack[];
   subtitle_tracks: WireTrack[];
+  chapters: WireChapter[];
 }
 
 export interface QuickConnectState {
@@ -169,6 +179,8 @@ export function toItem(wire: WireItem, images: ImageUrls): MediaItem {
     resumeMs: wire.resume_ms,
     played: wire.played,
     unplayedCount: wire.unplayed_count ?? undefined,
+    seriesId: wire.series_id ?? undefined,
+    overview: wire.overview ?? undefined,
     seasonNumber: wire.season_number ?? undefined,
     episodeNumber: wire.episode_number ?? undefined,
     art: artFor(wire.id),
@@ -184,6 +196,8 @@ const toTrack = (wire: WireTrack): Track => ({
   codec: wire.codec,
   isDefault: wire.is_default,
 });
+
+const toChapter = (wire: WireChapter): Chapter => ({ name: wire.name, startMs: wire.start_ms });
 
 export const toDetail = (wire: WireDetail, images: ImageUrls): ItemDetail => ({
   ...toItem(wire.item, images),
@@ -205,6 +219,7 @@ export const toDetail = (wire: WireDetail, images: ImageUrls): ItemDetail => ({
   })),
   audioTracks: wire.audio_tracks.map(toTrack),
   subtitleTracks: wire.subtitle_tracks.map(toTrack),
+  chapters: wire.chapters.map(toChapter),
 });
 
 export const toPlan = (wire: WirePlan): PlaybackPlan => ({
@@ -216,6 +231,7 @@ export const toPlan = (wire: WirePlan): PlaybackPlan => ({
   durationMs: wire.duration_ms,
   audioTracks: wire.audio_tracks.map(toTrack),
   subtitleTracks: wire.subtitle_tracks.map(toTrack),
+  chapters: wire.chapters.map(toChapter),
 });
 
 /** A `finsh_core::PlaybackReport`. Its positions are whole milliseconds. */
@@ -240,25 +256,15 @@ const SORTS: Record<Sort, [by: string, order: "asc" | "desc"]> = {
 
 const HOME_ROW_LIMIT = 20;
 
-/** The server's data through `session`, which must be signed in and idle. */
+/** `resolvePlaybackJson`'s stand-ins for an index. */
+const SERVER_DEFAULT = -1;
+const NO_SUBTITLES = -2;
+
+/** The server's data through `session`, which must be signed in. */
 export function liveSource(session: FinshSession): Source {
-  // The URL getters wait for the engine, which a request holds until it ends. So
-  // each is called once, now, with stand-ins that are replaced per image.
-  const ID = "FINSHID";
-  const TAG = "FINSHTAG";
-  const WIDTH = 987654321;
-  const INDEX = 987654321;
-  const primary = session.primaryImageUrl(ID, TAG, WIDTH);
-  const backdrop = session.backdropImageUrl(ID, TAG, WIDTH);
-  const subtitle = session.subtitleUrl(ID, TAG, INDEX, "vtt");
-  const fill = (template: string, id: string, tag: string, number: number) =>
-    template
-      .replace(ID, () => id)
-      .replace(TAG, () => encodeURIComponent(tag))
-      .replace(String(WIDTH), String(number));
   const images: ImageUrls = {
-    primary: (id, tag, width) => fill(primary, id, tag, width),
-    backdrop: (id, tag, width) => fill(backdrop, id, tag, width),
+    primary: (id, tag, width) => session.primaryImageUrl(id, tag, width),
+    backdrop: (id, tag, width) => session.backdropImageUrl(id, tag, width),
   };
   const item = (wire: WireItem) => toItem(wire, images);
 
@@ -272,25 +278,37 @@ export function liveSource(session: FinshSession): Source {
         recentlyAdded: hub.recently_added.map(item),
       };
     },
-    async items({ parentId = "", search = "", sort, start, limit }) {
+    async items({ parentId = "", search = "", kinds = [], genre = "", watched = "all", sort, start, limit }) {
       const [by, order] = SORTS[sort];
       const page = await call<{ items: WireItem[]; total_count: number }>(
-        session.queryItemsJson(parentId, search, by, order, start, limit),
+        session.queryItemsFilteredJson(
+          parentId,
+          search,
+          kinds.join(","),
+          genre,
+          watched === "all" ? "" : watched,
+          by,
+          order,
+          start,
+          limit,
+        ),
       );
       return { items: page.items.map(item), total: page.total_count };
     },
     detail: async (id) => toDetail(await call<WireDetail>(session.getItemDetailJson(id)), images),
     seasons: async (id) => (await call<WireItem[]>(session.getSeasonsJson(id))).map(item),
     episodes: async (id, seasonId) => (await call<WireItem[]>(session.getEpisodesJson(id, seasonId))).map(item),
-    plan: async (id, startMs, audioIndex = -1, subtitleIndex = -1) =>
+    plan: async (id, startMs, audioIndex = SERVER_DEFAULT, burnIn) =>
       toPlan(
-        await call<WirePlan>(session.resolvePlaybackJson(id, platform.os, startMs, audioIndex, subtitleIndex)),
+        await call<WirePlan>(
+          session.resolvePlaybackJson(id, platform.os, startMs, audioIndex, burnIn ?? NO_SUBTITLES),
+        ),
       ),
     async report(event, report) {
       await call(session.reportPlaybackJson(event, reportJson(report)));
     },
     async subtitles(plan, index) {
-      const response = await fetch(fill(subtitle, plan.itemId, plan.mediaSourceId, index));
+      const response = await fetch(session.subtitleUrl(plan.itemId, plan.mediaSourceId, index, "vtt"));
       if (!response.ok) throw new Error(`Subtitles answered ${response.status}`);
       return response.text();
     },

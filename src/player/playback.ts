@@ -1,7 +1,7 @@
 import { batch, cleanup, computed, signal } from "nsh";
 import { errorText } from "../data/bridge";
 import { invalidateData, type PlayRequest, source } from "../store";
-import type { PlaybackEvent, PlaybackPlan, Track } from "../types";
+import type { Chapter, PlaybackEvent, PlaybackPlan, Track } from "../types";
 import { type Playable, playableUrl } from "./localPlaylist";
 import { type Cue, cueAt, parseVtt } from "./vtt";
 
@@ -38,11 +38,14 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   const audio = signal<number | null>(null);
   const subtitle = signal<number | null>(null);
   const cues = signal<Cue[]>([]);
+  const chapters = signal<Chapter[]>([]);
 
   let run = 0;
   let cueRun = 0;
   let disposed = false;
   let started = false;
+  /** The default tracks were picked. From then on the choice is the user's. */
+  let chosen = false;
   let settling: { targetMs: number; until: number } | undefined;
   let file: Playable | undefined;
   let loadTimer: ReturnType<typeof setTimeout> | undefined;
@@ -101,7 +104,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   }
 
   /** Asks for a stream with these tracks. Nothing if it failed or a newer request took over. */
-  async function resolve(audioIndex?: number, burnIn?: number): Promise<PlaybackPlan | undefined> {
+  async function resolve(audioIndex: number | undefined, burnIn: number | null): Promise<PlaybackPlan | undefined> {
     const id = ++run;
     try {
       const next = await library.plan(request.itemId, positionMs(), audioIndex, burnIn);
@@ -133,6 +136,17 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     }
   }
 
+  /** Chapters are a nicety: without them the player is as good as before. */
+  async function loadChapters(current: PlaybackPlan) {
+    const list = current.chapters.length
+      ? current.chapters
+      : await library.detail(request.itemId).then(
+          (detail) => detail.chapters,
+          () => [],
+        );
+    if (!disposed) chapters.set(list);
+  }
+
   async function open() {
     const burn = burnedIn();
     batch(() => {
@@ -141,16 +155,21 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       plan.set(null);
       url.set("");
     });
-    const next = await resolve(audio() ?? undefined, burn ?? undefined);
+    let next = await resolve(audio() ?? undefined, burn);
     if (!next) return;
-    if (audio() === null) {
+    if (!chosen) {
+      chosen = true;
       const pick = (tracks: Track[]) => tracks.find((track) => track.isDefault);
       audio.set((pick(next.audioTracks) ?? next.audioTracks[0])?.index ?? null);
       const captions = pick(next.subtitleTracks);
-      if (captions && !isImage(captions)) {
-        subtitle.set(captions.index);
+      if (captions) subtitle.set(captions.index);
+      if (isImage(captions)) {
+        next = await resolve(audio() ?? undefined, subtitle());
+        if (!next) return;
+      } else if (captions) {
         void loadCues(next, captions.index);
       }
+      void loadChapters(next);
     }
     await show(next);
   }
@@ -170,7 +189,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       subtitle.set(subtitleIndex);
       buffering.set(true);
     });
-    const next = await resolve(audioIndex ?? undefined, burn ?? undefined);
+    const next = await resolve(audioIndex ?? undefined, burn);
     if (!next) return;
     if (next.streamUrl !== current.streamUrl) return show(next);
     batch(() => {
@@ -220,6 +239,11 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     waiting: () => status() === "loading" || (status() === "ready" && buffering()),
     audio: () => audio(),
     subtitle: () => subtitle(),
+    /** In order, and within the video. One alone says nothing, so it's left out. */
+    chapters: computed(() => {
+      const inside = chapters().filter((chapter) => chapter.startMs < durationMs());
+      return inside.length > 1 ? inside : [];
+    }),
     caption: computed(() => cueAt(cues(), positionMs())),
 
     retry: () => void open(),

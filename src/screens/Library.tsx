@@ -2,9 +2,10 @@ import { signal, View } from "nsh";
 import { createPager } from "../data/pager";
 import { plural } from "../format";
 import { useLibraries } from "../shell/sections";
-import type { LibraryKind, Sort } from "../types";
+import type { LibraryKind, Sort, Watched } from "../types";
 import { MediaGrid } from "../ui/MediaGrid";
 import { Empty, Page } from "../ui/Page";
+import { Segmented } from "../ui/Segmented";
 import { Select } from "../ui/Select";
 
 const noun: Record<LibraryKind, string> = {
@@ -22,19 +23,32 @@ const sorts: { value: Sort; label: string }[] = [
   { value: "rating", label: "Top rated" },
 ];
 
-export function Library(props: { id: string }) {
-  const { id } = props; // A route's library never changes.
-  const libraries = useLibraries();
-  const library = () => libraries().find((candidate) => candidate.id === id);
+const watchedOptions: { value: Watched; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "unwatched", label: "Unwatched" },
+  { value: "watched", label: "Watched" },
+];
+
+/** A grid of everything in a library or a genre, with ways to narrow and order it. */
+function Browse(props: { title: string; noun: string; parentId?: string; genre?: string; watchable: boolean }) {
   const sort = signal<Sort>("added");
-  const pager = createPager(() => ({ parentId: id, sort: sort() }));
+  const watched = signal<Watched>("all");
+  const pager = createPager(() => ({
+    parentId: props.parentId,
+    genre: props.genre,
+    watched: watched(),
+    sort: sort(),
+  }));
 
   return (
     <Page
-      title={library()?.name ?? "Library"}
-      detail={pager.starting() || pager.error() ? undefined : plural(pager.total(), noun[library()?.kind ?? "other"])}
+      title={props.title}
+      detail={pager.starting() || pager.error() ? undefined : plural(pager.total(), props.noun)}
       tools={
-        <View class="flex-row">
+        <View class="flex-row flex-wrap items-center gap-2">
+          <If when={props.watchable}>
+            <Segmented label="Show" options={watchedOptions} value={watched()} onChange={(value) => watched.set(value)} />
+          </If>
           <Select label="Sort by" options={sorts} value={sort()} onChange={(value) => sort.set(value)} />
         </View>
       }
@@ -42,8 +56,34 @@ export function Library(props: { id: string }) {
       <MediaGrid
         testID="library-grid"
         pager={pager}
-        empty={<Empty title="Nothing here yet" hint="Items show up once the server has scanned them." />}
+        empty={
+          <If
+            when={watched() === "all"}
+            else={<Empty title={`Nothing ${watched()}`} hint="Choose All to see everything here." />}
+          >
+            <Empty title="Nothing here yet" hint="Items show up once the server has scanned them." />
+          </If>
+        }
       />
     </Page>
   );
+}
+
+export function Library(props: { id: string }) {
+  const { id } = props; // A route's library never changes.
+  const libraries = useLibraries();
+  const library = () => libraries().find((candidate) => candidate.id === id);
+  return (
+    <Browse
+      title={library()?.name ?? "Library"}
+      noun={noun[library()?.kind ?? "other"]}
+      parentId={id}
+      watchable={library()?.kind !== "music"}
+    />
+  );
+}
+
+/** One genre across every library. */
+export function Genre(props: { genre: string }) {
+  return <Browse title={props.genre} noun="item" genre={props.genre} watchable />;
 }

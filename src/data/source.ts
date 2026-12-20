@@ -16,8 +16,11 @@ export interface Source {
   detail(id: string): Promise<ItemDetail>;
   seasons(seriesId: string): Promise<MediaItem[]>;
   episodes(seriesId: string, seasonId: string): Promise<MediaItem[]>;
-  /** `undefined` indexes leave the choice to the server. */
-  plan(itemId: string, startMs: number, audioIndex?: number, subtitleIndex?: number): Promise<PlaybackPlan>;
+  /**
+   * An `undefined` audio track leaves the choice to the server. `burnIn` is the
+   * subtitle track it should draw into the video, `null` for none.
+   */
+  plan(itemId: string, startMs: number, audioIndex: number | undefined, burnIn: number | null): Promise<PlaybackPlan>;
   report(event: PlaybackEvent, report: PlaybackReport): Promise<void>;
   /** A text subtitle track as WebVTT. */
   subtitles(plan: PlaybackPlan, trackIndex: number): Promise<string>;
