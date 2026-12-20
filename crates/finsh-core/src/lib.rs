@@ -3,6 +3,19 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Number of 100-nanosecond Jellyfin ticks per millisecond.
+pub const TICKS_PER_MS: u64 = 10_000;
+
+/// Converts Jellyfin 100-nanosecond ticks into milliseconds.
+pub const fn ticks_to_ms(ticks: u64) -> u64 {
+    ticks / TICKS_PER_MS
+}
+
+/// Converts milliseconds into Jellyfin 100-nanosecond ticks (saturating on overflow).
+pub const fn ms_to_ticks(ms: u64) -> u64 {
+    ms.saturating_mul(TICKS_PER_MS)
+}
+
 /// Errors returned by pure domain validation helpers.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CoreError {
@@ -61,6 +74,70 @@ impl ServerProfile {
             base_url: trimmed.to_owned(),
         })
     }
+}
+
+/// Public server metadata returned by `GET /System/Info/Public`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    /// Server-reported unique ID.
+    pub id: ServerId,
+    /// Human-readable server name.
+    pub name: String,
+    /// Jellyfin server version string (e.g. `10.10.3`).
+    pub version: String,
+    /// Whether the server has Quick Connect enabled.
+    pub quick_connect_enabled: bool,
+}
+
+/// Active Quick Connect authorization challenge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickConnectState {
+    /// Opaque polling secret returned by `POST /QuickConnect/Initiate`.
+    pub secret: String,
+    /// Short human-readable code displayed to the user (e.g. `482913`).
+    pub code: String,
+    /// Whether the user has approved this challenge on another device.
+    pub authenticated: bool,
+}
+
+/// Client identity metadata formatted into Jellyfin's `Authorization` header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientIdentity {
+    /// Application name (e.g. `Finsh`).
+    pub client: String,
+    /// Device display name (e.g. `Linux Desktop`, `Web`).
+    pub device: String,
+    /// Stable per-installation device identifier.
+    pub device_id: String,
+    /// Application version string.
+    pub version: String,
+}
+
+impl ClientIdentity {
+    /// Formats a Jellyfin `Authorization: MediaBrowser ...` header value.
+    pub fn authorization_header(&self, token: Option<&str>) -> String {
+        let client = escape_header_value(&self.client);
+        let device = escape_header_value(&self.device);
+        let device_id = escape_header_value(&self.device_id);
+        let version = escape_header_value(&self.version);
+        match token {
+            Some(tok) if !tok.is_empty() => {
+                let escaped_token = escape_header_value(tok);
+                format!(
+                    "MediaBrowser Client=\"{client}\", Device=\"{device}\", DeviceId=\"{device_id}\", Version=\"{version}\", Token=\"{escaped_token}\""
+                )
+            }
+            Some(_) | None => {
+                format!(
+                    "MediaBrowser Client=\"{client}\", Device=\"{device}\", DeviceId=\"{device_id}\", Version=\"{version}\""
+                )
+            }
+        }
+    }
+}
+
+fn escape_header_value(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 /// Active authenticated session summary safe to expose to UI layers.
@@ -138,10 +215,113 @@ pub struct MediaItem {
     pub runtime_ms: Option<u64>,
     /// Current resume position in milliseconds.
     pub resume_ms: u64,
+    /// Whether the user has marked this item played.
+    pub played: bool,
+    /// Number of unwatched episodes/items (for Series/Seasons).
+    pub unplayed_count: Option<u32>,
     /// Primary poster/thumb image tag for cache-busted URLs.
     pub primary_image_tag: Option<String>,
     /// Backdrop image tag for hero banners.
     pub backdrop_image_tag: Option<String>,
+}
+
+/// Full item details shown on the Item Detail screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemDetail {
+    /// Core card fields.
+    pub item: MediaItem,
+    /// Plot synopsis / overview text.
+    pub overview: Option<String>,
+    /// Tagline if present.
+    pub tagline: Option<String>,
+    /// Content rating (e.g. `PG-13`, `TV-MA`).
+    pub official_rating: Option<String>,
+    /// Community rating out of 10 (e.g. `8.4`).
+    pub community_rating: Option<f32>,
+    /// Genre labels.
+    pub genres: Vec<String>,
+    /// Available audio tracks.
+    pub audio_tracks: Vec<TrackInfo>,
+    /// Available subtitle tracks.
+    pub subtitle_tracks: Vec<TrackInfo>,
+}
+
+/// Sort field for library queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibrarySort {
+    /// Alphabetical by sort name.
+    Name,
+    /// Most recently added to Jellyfin.
+    DateCreated,
+    /// Release date / premiere year.
+    PremiereDate,
+    /// Community rating.
+    CommunityRating,
+}
+
+/// Sort direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortOrder {
+    /// Ascending order.
+    Ascending,
+    /// Descending order.
+    Descending,
+}
+
+/// Paginated library browse or search request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryQuery {
+    /// Optional parent library/folder ID.
+    pub parent_id: Option<ItemId>,
+    /// Optional search term.
+    pub search_term: Option<String>,
+    /// Sort field.
+    pub sort_by: LibrarySort,
+    /// Sort direction.
+    pub sort_order: SortOrder,
+    /// Zero-based pagination offset.
+    pub start_index: u32,
+    /// Maximum items to return in this page.
+    pub limit: u32,
+}
+
+impl Default for LibraryQuery {
+    fn default() -> Self {
+        Self {
+            parent_id: None,
+            search_term: None,
+            sort_by: LibrarySort::Name,
+            sort_order: SortOrder::Ascending,
+            start_index: 0,
+            limit: 40,
+        }
+    }
+}
+
+/// Paginated slice returned to UI views to keep bridge payloads bounded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PagedResult<T> {
+    /// Items in this page.
+    pub items: Vec<T>,
+    /// Total matching items on the server.
+    pub total_count: u32,
+    /// Zero-based start index of this slice.
+    pub start_index: u32,
+}
+
+/// Home hub payload aggregating the primary rows shown on launch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomeHub {
+    /// Top-level libraries.
+    pub libraries: Vec<LibraryView>,
+    /// Partially watched items.
+    pub continue_watching: Vec<MediaItem>,
+    /// Next unwatched episodes of active series.
+    pub next_up: Vec<MediaItem>,
+    /// Recently added items.
+    pub recently_added: Vec<MediaItem>,
 }
 
 /// Audio or subtitle stream metadata.
@@ -252,5 +432,29 @@ mod tests {
         let err = ServerProfile::new("srv-1", "Home", "media.example.com:8096")
             .expect_err("scheme required");
         assert!(matches!(err, CoreError::InvalidServerUrl(_)));
+    }
+
+    #[test]
+    fn ticks_roundtrip_ms() {
+        assert_eq!(ticks_to_ms(93_000_000_000), 9_300_000);
+        assert_eq!(ms_to_ticks(1_250), 12_500_000);
+    }
+
+    #[test]
+    fn authorization_header_formats_with_and_without_token() {
+        let id = ClientIdentity {
+            client: "Finsh".to_owned(),
+            device: "Linux".to_owned(),
+            device_id: "dev-1".to_owned(),
+            version: "0.1.0".to_owned(),
+        };
+        assert_eq!(
+            id.authorization_header(None),
+            "MediaBrowser Client=\"Finsh\", Device=\"Linux\", DeviceId=\"dev-1\", Version=\"0.1.0\""
+        );
+        assert_eq!(
+            id.authorization_header(Some("tok123")),
+            "MediaBrowser Client=\"Finsh\", Device=\"Linux\", DeviceId=\"dev-1\", Version=\"0.1.0\", Token=\"tok123\""
+        );
     }
 }
