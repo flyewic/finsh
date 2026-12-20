@@ -33,6 +33,17 @@ Klang draws its focus ring at 35% opacity. Finsh uses a solid one, because it ha
 
 Literal colors belong in `theme.json` or an item's `art`. White and black are fine over artwork, where the page tokens don't apply.
 
+## App icon
+
+A play button shaped like a fin, over its wake, in `assets/icon/`. `nsh.json` picks a file per platform, because each shapes icons its own way: `square` for iOS and the web, `rounded` for Linux and Windows, `macos` with its margin, and a foreground with a monochrome version for Android. NSH reads Android's two only as PNG, so export them again after a change to their SVGs:
+
+```sh
+rsvg-convert -w 1024 assets/icon/android-foreground.svg -o assets/icon/android-foreground.png
+rsvg-convert -w 1024 assets/icon/android-monochrome.svg -o assets/icon/android-monochrome.png
+```
+
+The other ideas are in `assets/icon-concepts/`.
+
 ## Type, spacing, shape
 
 - System font. 12 for captions, 14 for controls and lists, 16 for body text and section titles, 24 and up for page and details titles.

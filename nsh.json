@@ -5,6 +5,18 @@
   "build": 1,
   "appearance": "dark",
   "theme": "src/theme.json",
+  "icon": {
+    "ios": "assets/icon/square.svg",
+    "android": {
+      "foreground": "assets/icon/android-foreground.png",
+      "background": "#1a1a1e",
+      "monochrome": "assets/icon/android-monochrome.png"
+    },
+    "macos": "assets/icon/macos.svg",
+    "windows": "assets/icon/rounded.svg",
+    "linux": "assets/icon/rounded.svg",
+    "web": "assets/icon/square.svg"
+  },
   "capabilities": {
     "network": { "hosts": ["*"] },
     "fs": { "read": ["${cacheDir}/streams"], "write": ["${cacheDir}/streams"] },
