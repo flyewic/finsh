@@ -21,6 +21,7 @@ import { WindowBar } from "../shell/WindowBar";
 import { type PlayRequest, rootNav } from "../store";
 import { bindArrows, moveFocus, releaseFocus } from "../focus";
 import { isCompact, isTv, scale } from "../layout";
+import type { SegmentKind } from "../types";
 import { pageInset } from "../theme";
 import { Button, focusRing } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
@@ -30,6 +31,14 @@ import { Press } from "../ui/Press";
 const HIDE_AFTER_MS = 3000;
 const SKIP_MS = 10_000;
 const NO_SUBTITLES = -1;
+const skipLabel: Record<SegmentKind, string> = {
+  intro: "Skip Intro",
+  outro: "Skip Credits",
+  recap: "Skip Recap",
+  preview: "Skip Preview",
+  commercial: "Skip Ad",
+  unknown: "Skip",
+};
 
 function HudButton(props: { icon: IconName; label: string; onPress: () => void; large?: boolean; testID?: string }) {
   return (
@@ -102,7 +111,18 @@ export function Player(props: { request: PlayRequest }) {
   bind(["right"], () => playback.skip(SKIP_MS));
   bind(["j"], () => playback.skip(-SKIP_MS));
   bind(["l"], () => playback.skip(SKIP_MS));
-  if (isTv()) bind(["enter"], playback.togglePaused);
+  const skipSegment = () => {
+    const segment = playback.segment();
+    if (segment) playback.seek(segment.endMs);
+    return !!segment;
+  };
+  bind(["s"], skipSegment);
+  // With the controls out of reach, a remote's Return takes what's on offer.
+  if (isTv()) {
+    bind(["enter"], () => {
+      if (inControls() || !skipSegment()) playback.togglePaused();
+    });
+  }
   bindArrows(
     () => true,
     (direction) => {
@@ -363,6 +383,26 @@ export function Player(props: { request: PlayRequest }) {
             </View>
           </View>
         </View>
+      </If>
+
+      {/* Always clear of the controls: one that moved when they appear would slip away from the pointer. */}
+      <If when={playback.status() === "ready" ? playback.segment() : undefined}>
+        {(segment) => (
+          <View
+            class="absolute right-4 md:right-7"
+            style={{ bottom: 190 * scale(), ...(isTv() && { right: pageInset() }) }}
+          >
+            <Press
+              testID="skip-segment"
+              onPress={skipSegment}
+              style={isTv() ? { height: 44 * scale(), paddingHorizontal: 20 * scale() } : undefined}
+              class={`h-11 flex-row items-center justify-center gap-2 rounded-md bg-white px-5 shadow-lg transition duration-150 hover:bg-white/90 active:scale-[0.97] motion-reduce:active:scale-100 ${focusRing}`}
+            >
+              <Text class="text-sm font-semibold text-black">{skipLabel[segment().kind]}</Text>
+              <Icon name="chevronRight" class="tint-black" />
+            </Press>
+          </View>
+        )}
       </If>
     </View>
   );

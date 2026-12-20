@@ -15,6 +15,7 @@ const wireEpisode = {
   runtime_ms: 3_300_000,
   resume_ms: 60_000,
   played: false,
+  is_favorite: false,
   unplayed_count: null,
   series_id: "ser",
   overview: "The team trains Helly.",

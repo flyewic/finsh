@@ -7,6 +7,7 @@ import type {
   PlaybackEvent,
   PlaybackPlan,
   PlaybackReport,
+  Segment,
 } from "../types";
 
 /** Where the screens get their data: the signed-in server, or the sample library. */
@@ -16,6 +17,12 @@ export interface Source {
   detail(id: string): Promise<ItemDetail>;
   seasons(seriesId: string): Promise<MediaItem[]>;
   episodes(seriesId: string, seasonId: string): Promise<MediaItem[]>;
+  setPlayed(id: string, played: boolean): Promise<void>;
+  setFavorite(id: string, favorite: boolean): Promise<void>;
+  similar(id: string): Promise<MediaItem[]>;
+  /** What a person worked on. */
+  personItems(personId: string): Promise<MediaItem[]>;
+  segments(id: string): Promise<Segment[]>;
   /**
    * An `undefined` audio track leaves the choice to the server. `burnIn` is the
    * subtitle track it should draw into the video, `null` for none.
