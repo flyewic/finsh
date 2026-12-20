@@ -110,6 +110,7 @@ A wide card opens the item's details. The round button on it resumes or plays ri
 ## Marks and people
 
 - Watched and favorite buttons sit next to Play, and every episode has its own watched button. A mark shows at once and goes back, with a message, when the server refuses it.
+- Favorites lists everything with a heart, from every library. Wide layouts have it in the navigation, phones at the top of Libraries.
 - Cast cards open everything the person worked on. Movies and shows end in More Like This.
 
 ## Seerr and ratings
@@ -137,6 +138,8 @@ The player is a page over the whole app. Its controls are white on black gradien
 Text subtitles are fetched as WebVTT and drawn over the video. Picture subtitles (PGS, VobSub) and other audio tracks need a new stream from the server.
 
 With two or more chapters, the seek bar marks where each starts, the current one's name sits above it, and a menu jumps between them.
+
+Pointing at the seek bar, or dragging its thumb, shows that moment above it: a small picture when the server has trickplay images, the chapter and the time.
 
 During an intro, recap, preview, ad or the credits a Skip button stays on screen, with or without the controls. `S` presses it, and so does Return on a remote while the controls are out of focus.
 

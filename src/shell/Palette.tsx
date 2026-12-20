@@ -113,6 +113,14 @@ function Panel(props: { close: () => void }) {
       }),
     ),
     { id: "home", group: "Go to", label: "Home", icon: "home", run: () => openSection({ name: "home" }) },
+    {
+      id: "favorites",
+      group: "Go to",
+      label: "Favorites",
+      keywords: ["liked", "heart"],
+      icon: "heart",
+      run: () => openSection({ name: "favorites" }),
+    },
     ...libraries().map(
       (library): Entry => ({
         id: `library:${library.id}`,

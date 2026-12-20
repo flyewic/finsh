@@ -83,6 +83,15 @@ interface WireDetail {
   subtitle_tracks: WireTrack[];
   provider_ids: Record<string, string>;
   chapters: WireChapter[];
+  trickplay?: Maybe<{
+    media_source_id: string;
+    width: number;
+    height: number;
+    tile_width: number;
+    tile_height: number;
+    thumbnail_count: number;
+    interval_ms: number;
+  }>;
 }
 
 interface WireHub {
@@ -253,6 +262,17 @@ export const toDetail = (wire: WireDetail, images: ImageUrls): ItemDetail => ({
   chapters: wire.chapters.map(toChapter),
   links: databaseLinks(wire.item.kind, wire.provider_ids),
   providerIds: wire.provider_ids,
+  trickplay: wire.trickplay
+    ? {
+        mediaSourceId: wire.trickplay.media_source_id,
+        width: wire.trickplay.width,
+        height: wire.trickplay.height,
+        columns: wire.trickplay.tile_width,
+        rows: wire.trickplay.tile_height,
+        count: wire.trickplay.thumbnail_count,
+        intervalMs: wire.trickplay.interval_ms,
+      }
+    : undefined,
 });
 
 export const toPlan = (wire: WirePlan): PlaybackPlan => ({
@@ -329,11 +349,11 @@ export const reportJson = ({ plan, positionMs, isPaused, audioIndex, subtitleInd
     subtitle_stream_index: subtitleIndex,
   });
 
-const SORTS: Record<Sort, [by: string, order: "asc" | "desc"]> = {
-  added: ["date_created", "desc"],
-  title: ["name", "asc"],
-  year: ["premiere_date", "desc"],
-  rating: ["community_rating", "desc"],
+const SORTS: Record<Sort, [by: string, order: "ascending" | "descending"]> = {
+  added: ["date_created", "descending"],
+  title: ["name", "ascending"],
+  year: ["premiere_date", "descending"],
+  rating: ["community_rating", "descending"],
 };
 
 const HOME_ROW_LIMIT = 20;
@@ -362,20 +382,22 @@ export function liveSource(session: FinshSession): Source {
         latest: hub.latest_by_library.map(({ library, items }) => ({ library, items: items.map(item) })),
       };
     },
-    async items({ parentId = "", search = "", kinds = [], genre = "", watched = "all", sort, start, limit }) {
+    async items({ parentId, search, kinds = [], genre, watched = "all", favorites, sort, start, limit }) {
       const [by, order] = SORTS[sort];
+      const query = {
+        parent_id: parentId || null,
+        search_term: search || null,
+        include_item_types: kinds,
+        genres: genre ? [genre] : [],
+        is_played: watched === "all" ? null : watched === "watched",
+        is_favorite: favorites ? true : null,
+        sort_by: by,
+        sort_order: order,
+        start_index: start,
+        limit,
+      };
       const page = await call<{ items: WireItem[]; total_count: number }>(
-        session.queryItemsFilteredJson(
-          parentId,
-          search,
-          kinds.join(","),
-          genre,
-          watched === "all" ? "" : watched,
-          by,
-          order,
-          start,
-          limit,
-        ),
+        session.queryItemsQueryJson(JSON.stringify(query)),
       );
       return { items: page.items.map(item), total: page.total_count };
     },
@@ -410,6 +432,8 @@ export function liveSource(session: FinshSession): Source {
     async report(event, report) {
       await call(session.reportPlaybackJson(event, reportJson(report)));
     },
+    previewSheet: (id, { mediaSourceId, width }, sheet) =>
+      session.trickplayTileForSourceUrl(id, mediaSourceId, width, sheet),
     async subtitles(plan, index) {
       const response = await fetch(session.subtitleUrl(plan.itemId, plan.mediaSourceId, index, "vtt"));
       if (!response.ok) throw new Error(`Subtitles answered ${response.status}`);

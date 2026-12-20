@@ -121,7 +121,7 @@ export function demoSource(): Source {
         })),
       };
     },
-    async items({ parentId, search = "", genre, watched = "all", sort, start, limit }): Promise<ItemPage> {
+    async items({ parentId, search = "", genre, watched = "all", favorites: onlyFavorites, sort, start, limit }): Promise<ItemPage> {
       const parent = allItems.find((item) => item.id === parentId);
       if (parent?.tracks) {
         const tracks = parent.tracks.map(
@@ -143,6 +143,7 @@ export function demoSource(): Source {
         .filter((item) => words.every((word) => haystack(item).includes(word)))
         .filter((item) => !genre || item.genres.includes(genre))
         .filter((item) => watched === "all" || toItem(item).played === (watched === "watched"))
+        .filter((item) => !onlyFavorites || favorites.has(item.id))
         .sort(compare[sort]);
       return { items: found.slice(start, start + limit).map(toItem), total: found.length };
     },
@@ -224,6 +225,7 @@ export function demoSource(): Source {
     },
     // The clip stands in for every item, so where it stopped says nothing about them.
     report: async () => {},
+    previewSheet: () => "",
     subtitles: async () => SAMPLE_VTT,
   };
 }

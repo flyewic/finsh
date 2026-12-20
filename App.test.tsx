@@ -254,6 +254,21 @@ test("i shows and hides how the video is streamed", async () => {
   expect(app.shows("id:player-info")).toBe(false);
 });
 
+test("a favorite shows on the Favorites page until its heart is pressed again", async () => {
+  const app = await openDemo(desktop);
+  await app.press("id:sidebar >> role:button[Favorites]");
+  expect(app.texts()).toContain("No favorites yet");
+  await app.press("id:sidebar >> role:button[Movies]");
+  await app.press("id:library-grid >> role:button[/^Charade/]");
+  await app.press("role:button[Add to favorites]");
+  await app.press("id:sidebar >> role:button[Favorites]");
+  expect(app.texts()).toContain("1 item");
+  await app.press("id:library-grid >> role:button[/^Charade/]");
+  await app.press("role:button[Remove from favorites]");
+  await app.press("id:sidebar >> role:button[Favorites]");
+  expect(app.texts()).toContain("No favorites yet");
+});
+
 test("escape closes the player, not the page under it", async () => {
   const app = await openDemo(desktop);
   await app.press("id:sidebar >> role:button[Shows]");

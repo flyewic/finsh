@@ -5,7 +5,7 @@ import { Detail } from "../screens/Detail";
 import { Discover } from "../screens/Discover";
 import { Home } from "../screens/Home";
 import { Libraries } from "../screens/Libraries";
-import { Genre, Library } from "../screens/Library";
+import { Favorites, Genre, Library } from "../screens/Library";
 import { Person } from "../screens/Person";
 import { Search } from "../screens/Search";
 import { ConnectSeerr, RatingSites } from "../screens/Services";
@@ -33,6 +33,8 @@ function Screen(props: { route: Route }) {
       return <Libraries />;
     case "library":
       return <Library id={route.id} />;
+    case "favorites":
+      return <Favorites />;
     case "genre":
       return <Genre genre={route.genre} />;
     case "person":
