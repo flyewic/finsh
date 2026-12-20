@@ -50,6 +50,19 @@ test("signs in, shows the server's libraries and signs out", async () => {
   await app.waitFor("text:Connect a Jellyfin server");
 });
 
+test("the playlist button doesn't move the page", async () => {
+  const app = await signIn();
+  await app.press("id:sidebar >> role:button[Collections]");
+  await app.waitFor("role:tab[Playlists]");
+  const top = app.layout("role:tab[Playlists]")!.y;
+  await app.press("role:tab[Playlists]");
+  await app.waitFor("role:button[New Playlist]");
+  expect(app.layout("role:tab[Playlists]")!.y).toBe(top);
+  await app.press("id:sidebar >> role:button[Settings]");
+  await app.press("role:button[Sign Out]");
+  await app.waitFor("id:server-url");
+});
+
 test("quick connect shows a code and signs in once it's approved", async () => {
   const app = await connect();
   await app.press("role:tab[Quick Connect]");

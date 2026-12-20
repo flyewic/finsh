@@ -1,4 +1,5 @@
 import { type JSX, Scroll, Text, View } from "nsh";
+import { isTv, scale } from "../layout";
 import { barInset, pageInset } from "../theme";
 
 interface HeaderProps {
@@ -15,7 +16,11 @@ export function PageHeader(props: HeaderProps) {
       <If when={props.title}>
         {(title) => (
           <View class="gap-4 pb-4 pt-4">
-            <View class="flex-row items-center gap-3">
+            {/* As tall as a button, so one that comes and goes in the corner doesn't move the page. */}
+            <View
+              class="min-h-11 flex-row items-center gap-3 pointer-fine:min-h-9"
+              style={isTv() ? { minHeight: 38 * scale() } : undefined}
+            >
               <View class="min-w-0 flex-1 flex-row items-baseline gap-3">
                 <Text role="header" class="text-2xl font-bold text-foreground-strong">
                   {title()}
