@@ -174,6 +174,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       if (isImage(captions)) {
         next = await resolve(audio() ?? undefined, subtitle());
         if (!next) return;
+        if (next.playMethod !== "transcode") subtitle.set(null);
       } else if (captions) {
         void loadCues(next, captions.index);
       }
@@ -200,7 +201,9 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     });
     const next = await resolve(audioIndex ?? undefined, burn);
     if (!next) return;
-    if (next.streamUrl !== current.streamUrl) return show(next);
+    // Only a transcode has the subtitles in its picture.
+    const drawn = burn === null || next.playMethod === "transcode";
+    if (drawn && next.streamUrl !== current.streamUrl) return show(next);
     batch(() => {
       audio.set(before.audio);
       subtitle.set(before.subtitle);
@@ -248,6 +251,8 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     waiting: () => status() === "loading" || (status() === "ready" && buffering()),
     audio: () => audio(),
     subtitle: () => subtitle(),
+    /** The server draws the subtitles into the video. */
+    burnsIn: () => burnedIn() !== null,
     /** In order, and within the video. One alone says nothing, so it's left out. */
     chapters: computed(() => {
       const inside = chapters().filter((chapter) => chapter.startMs < durationMs());
@@ -319,4 +324,5 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     onEnd: () => positionMs.set(durationMs()),
   };
 }
+
 export type Playback = ReturnType<typeof createPlayback>;

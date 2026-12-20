@@ -54,6 +54,9 @@ export function NavRail() {
           {(saved) => (
             <Press
               nav
+              hint={`Switch to ${saved().name}`}
+              keys="mod+shift+p"
+              hintSide="right"
               accessibilityLabel={`Switch to ${saved().name}`}
               onPress={() => void swapTo(saved())}
               class={`min-h-14 items-center justify-center gap-1 rounded-lg px-1 hover:bg-sidebar-accent/60 active:bg-sidebar-accent ${focusRing}`}
@@ -63,7 +66,7 @@ export function NavRail() {
             </Press>
           )}
         </Each>
-        <AccountButton nav size={32} class="h-12" />
+        <AccountButton nav hintSide="right" size={32} class="h-12" />
         <RailButton link={settings} />
       </View>
     </View>

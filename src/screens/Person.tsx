@@ -3,7 +3,7 @@ import type { Pager } from "../data/pager";
 import { plural } from "../format";
 import { dataVersion, source } from "../store";
 import { MediaGrid } from "../ui/MediaGrid";
-import { Empty, Page } from "../ui/Page";
+import { Empty, PageHeader } from "../ui/Page";
 
 /** Everything on the server someone worked on. */
 export function Person(props: { id: string; name: string }) {
@@ -21,12 +21,11 @@ export function Person(props: { id: string; name: string }) {
     retry: () => void work.refetch(),
   };
   return (
-    <Page title={props.name} detail={work() ? plural(pager.total(), "title") : undefined}>
-      <MediaGrid
-        testID="person-grid"
-        pager={pager}
-        empty={<Empty title="Nothing else here" hint="No other title on the server credits them." />}
-      />
-    </Page>
+    <MediaGrid
+      testID="person-grid"
+      pager={pager}
+      header={<PageHeader title={props.name} detail={work() ? plural(pager.total(), "title") : undefined} />}
+      empty={<Empty title="Nothing else here" hint="No other title on the server credits them." />}
+    />
   );
 }

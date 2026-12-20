@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import { artFor } from "../data/bridge";
 import { libraryIcon, useLibraries } from "../shell/sections";
 import { Hub, openItem, openLibrary } from "../store";
@@ -70,7 +70,7 @@ export function Home() {
   const newest = (id: string) => latest().find(({ library }) => library.id === id)?.items[0];
 
   return (
-    <Page title={isCompact() ? "Home" : undefined} corner={<AccountButton size={32} class="size-11" />}>
+    <Page testID="home" title={isCompact() ? "Home" : undefined} corner={<AccountButton size={32} class="size-11" />}>
       <If
         when={hub()}
         else={
@@ -85,23 +85,21 @@ export function Home() {
           </If>
         }
       >
-        <Scroll testID="home" class="flex-1">
-          <View class="pb-10 pt-1" style={{ gap: 24 * scale() }}>
-            <If
-              when={libraries().length > 0}
-              else={<Empty title="No libraries" hint="This account can't see any libraries on the server." />}
-            >
-              <Rail title="My Media" items={libraries()} shape="library">
-                {(library) => <LibraryCard library={library()} newest={newest(library().id)} />}
-              </Rail>
-            </If>
-            <WatchRail title="Continue Watching" items={hub()?.continueWatching ?? []} />
-            <WatchRail title="Next Up" items={hub()?.nextUp ?? []} />
-            <Each of={latest()} key={({ library }) => library.id}>
-              {(row) => <LatestRail library={row().library} items={row().items} />}
-            </Each>
-          </View>
-        </Scroll>
+        <View class="pb-10 pt-1" style={{ gap: 24 * scale() }}>
+          <If
+            when={libraries().length > 0}
+            else={<Empty title="No libraries" hint="This account can't see any libraries on the server." />}
+          >
+            <Rail title="My Media" items={libraries()} shape="library">
+              {(library) => <LibraryCard library={library()} newest={newest(library().id)} />}
+            </Rail>
+          </If>
+          <WatchRail title="Continue Watching" items={hub()?.continueWatching ?? []} />
+          <WatchRail title="Next Up" items={hub()?.nextUp ?? []} />
+          <Each of={latest()} key={({ library }) => library.id}>
+            {(row) => <LatestRail library={row().library} items={row().items} />}
+          </Each>
+        </View>
       </If>
     </Page>
   );

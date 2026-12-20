@@ -1,4 +1,4 @@
-import { type JSX, Scroll, signal, Text, View } from "nsh";
+import { type JSX, signal, Text, View } from "nsh";
 import { FinshMeta } from "finsh-native";
 import { errorText } from "../data/bridge";
 import { host } from "../format";
@@ -65,92 +65,90 @@ export function Settings() {
 
   return (
     <Page title="Settings">
-      <Scroll class="flex-1">
-        <View class="gap-6 pb-10" style={{ maxWidth: 640 * scale() + pageInset() * 2, paddingHorizontal: pageInset() }}>
-          <Group title="Account">
-            <Row label="Server" value={demo() ? "Sample library" : serverUrl()} />
-            <View class="h-px bg-border-strong" />
-            <Row label="Signed in as" value={demo() ? "Demo" : username()} />
-          </Group>
-          <If when={otherAccounts().length > 0}>
-            <Group title="Other Accounts">
-              <Each of={otherAccounts()} key={(saved) => saved.id}>
-                {(saved) => (
-                  <View class="min-h-14 flex-row items-center gap-3 py-2">
-                    <Avatar name={saved().name} url={saved().avatarUrl} size={32 * scale()} />
-                    <View class="min-w-0 flex-1">
-                      <Text class="truncate text-sm font-medium text-foreground-strong">{saved().name}</Text>
-                      <Text class="truncate text-xs text-muted-foreground">{host(saved().serverUrl)}</Text>
-                    </View>
-                    <Button
-                      label="Remove"
-                      accessibilityLabel={`Remove ${saved().name}, ${host(saved().serverUrl)}`}
-                      variant="ghost"
-                      onPress={() => void attempt(() => removeAccount(saved()))}
-                    />
+      <View class="gap-6 pb-10" style={{ maxWidth: 640 * scale() + pageInset() * 2, paddingHorizontal: pageInset() }}>
+        <Group title="Account">
+          <Row label="Server" value={demo() ? "Sample library" : serverUrl()} />
+          <View class="h-px bg-border-strong" />
+          <Row label="Signed in as" value={demo() ? "Demo" : username()} />
+        </Group>
+        <If when={otherAccounts().length > 0}>
+          <Group title="Other Accounts">
+            <Each of={otherAccounts()} key={(saved) => saved.id}>
+              {(saved) => (
+                <View class="min-h-14 flex-row items-center gap-3 py-2">
+                  <Avatar name={saved().name} url={saved().avatarUrl} size={32 * scale()} />
+                  <View class="min-w-0 flex-1">
+                    <Text class="truncate text-sm font-medium text-foreground-strong">{saved().name}</Text>
+                    <Text class="truncate text-xs text-muted-foreground">{host(saved().serverUrl)}</Text>
                   </View>
-                )}
-              </Each>
-            </Group>
-          </If>
-          <If when={!demo()}>
-            <Group title="Services">
-              <Service
-                label="Seerr"
-                value={
-                  seerrUser() ? [seerrUser()!.name, host(seerrUser()!.url)].filter(Boolean).join(" · ") : "Request movies and shows"
-                }
-              >
-                <If
-                  when={seerrUser()}
-                  else={<Button label="Connect" accessibilityLabel="Connect Seerr" onPress={() => nav.push({ name: "connectSeerr" })} />}
-                >
                   <Button
+                    label="Remove"
+                    accessibilityLabel={`Remove ${saved().name}, ${host(saved().serverUrl)}`}
                     variant="ghost"
-                    label="Disconnect"
-                    accessibilityLabel="Disconnect Seerr"
-                    onPress={() => void attempt(disconnectSeerr)}
+                    onPress={() => void attempt(() => removeAccount(saved()))}
                   />
-                </If>
-              </Service>
-              <View class="h-px bg-border-strong" />
-              <Service label="Ratings" value={sites() || "Scores from IMDb, Rotten Tomatoes and more"}>
-                <Button
-                  label={sites() ? "Change" : "Set Up"}
-                  accessibilityLabel="Set up ratings"
-                  onPress={() => nav.push({ name: "ratingSites" })}
-                />
-              </Service>
-            </Group>
-          </If>
-          <Group title="Appearance">
-            <View class="min-h-11 flex-row flex-wrap items-center justify-between gap-3 py-2">
-              <Text class="text-sm text-foreground">Layout</Text>
-              <If
-                when={isCompact()}
-                else={
-                  <Segmented label="Layout" options={layoutChoices} value={layoutChoice()} onChange={chooseLayout} />
-                }
-              >
-                <Select label="Layout" options={layoutChoices} value={layoutChoice()} onChange={chooseLayout} />
-              </If>
-            </View>
+                </View>
+              )}
+            </Each>
           </Group>
-          <Group title="About">
-            <Row label="Version" value={FinshMeta.version()} />
-          </Group>
-          <View class="flex-row flex-wrap gap-3">
-            <Button icon="users" label="Switch Account" onPress={() => openAccounts()} />
-            <If
-              when={demo()}
-              else={<Button icon="logOut" label="Sign Out" busy={busy()} onPress={() => void attempt(signOut)} />}
+        </If>
+        <If when={!demo()}>
+          <Group title="Services">
+            <Service
+              label="Seerr"
+              value={
+                seerrUser() ? [seerrUser()!.name, host(seerrUser()!.url)].filter(Boolean).join(" · ") : "Request movies and shows"
+              }
             >
-              <Button icon="logOut" label="Leave Demo" onPress={leaveDemo} />
+              <If
+                when={seerrUser()}
+                else={<Button label="Connect" accessibilityLabel="Connect Seerr" onPress={() => nav.push({ name: "connectSeerr" })} />}
+              >
+                <Button
+                  variant="ghost"
+                  label="Disconnect"
+                  accessibilityLabel="Disconnect Seerr"
+                  onPress={() => void attempt(disconnectSeerr)}
+                />
+              </If>
+            </Service>
+            <View class="h-px bg-border-strong" />
+            <Service label="Ratings" value={sites() || "Scores from IMDb, Rotten Tomatoes and more"}>
+              <Button
+                label={sites() ? "Change" : "Set Up"}
+                accessibilityLabel="Set up ratings"
+                onPress={() => nav.push({ name: "ratingSites" })}
+              />
+            </Service>
+          </Group>
+        </If>
+        <Group title="Appearance">
+          <View class="min-h-11 flex-row flex-wrap items-center justify-between gap-3 py-2">
+            <Text class="text-sm text-foreground">Layout</Text>
+            <If
+              when={isCompact()}
+              else={
+                <Segmented label="Layout" options={layoutChoices} value={layoutChoice()} onChange={chooseLayout} />
+              }
+            >
+              <Select label="Layout" options={layoutChoices} value={layoutChoice()} onChange={chooseLayout} />
             </If>
           </View>
-          <If when={notice()}>{(text) => <Notice text={text()} />}</If>
+        </Group>
+        <Group title="About">
+          <Row label="Version" value={FinshMeta.version()} />
+        </Group>
+        <View class="flex-row flex-wrap gap-3">
+          <Button icon="users" label="Switch Account" onPress={() => openAccounts()} />
+          <If
+            when={demo()}
+            else={<Button icon="logOut" label="Sign Out" busy={busy()} onPress={() => void attempt(signOut)} />}
+          >
+            <Button icon="logOut" label="Leave Demo" onPress={leaveDemo} />
+          </If>
         </View>
-      </Scroll>
+        <If when={notice()}>{(text) => <Notice text={text()} />}</If>
+      </View>
     </Page>
   );
 }

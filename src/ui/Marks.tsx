@@ -44,6 +44,7 @@ export function WatchedButton(props: { item: MediaItem; onError: (error: unknown
   );
   return (
     <Press
+      hint={mark.on() ? "Mark as unwatched" : "Mark as watched"}
       accessibilityLabel={`Mark ${props.name ? `${props.name} ` : ""}as ${mark.on() ? "unwatched" : "watched"}`}
       onPress={() => void mark.toggle()}
       class={`${round} ${props.class}`}
@@ -62,6 +63,7 @@ export function FavoriteButton(props: { item: MediaItem; onError: (error: unknow
   );
   return (
     <Press
+      hint={mark.on() ? "Remove from favorites" : "Add to favorites"}
       accessibilityLabel={mark.on() ? "Remove from favorites" : "Add to favorites"}
       onPress={() => void mark.toggle()}
       class={`${round} ${props.class}`}

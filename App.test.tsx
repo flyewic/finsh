@@ -228,6 +228,32 @@ test("resume opens the player where the item was left", async () => {
   expect(app.shows("role:header[Metropolis]")).toBe(true);
 });
 
+test("a dropdown works from the keyboard, and escape leaves it as it was", async () => {
+  const app = await openDemo(desktop);
+  await app.press("id:sidebar >> role:button[Movies]");
+  await app.press("label:Sort by");
+  await app.keyboard.press("down");
+  await app.keyboard.press("escape");
+  expect(app.shows("text:Newest first")).toBe(false);
+  expect(app.shows("text:Recently added")).toBe(true);
+  await app.press("label:Sort by");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  expect(app.shows("text:Recently added")).toBe(false);
+  expect(app.shows("text:Title")).toBe(true);
+});
+
+test("i shows and hides how the video is streamed", async () => {
+  const app = await openDemo(desktop);
+  await app.press("label:Continue Watching >> role:button[/^Metropolis/]");
+  await app.press("id:play");
+  expect(app.shows("id:player-info")).toBe(false);
+  await app.keyboard.press("i");
+  expect(app.shows("id:player-info >> text:/Direct play/")).toBe(true);
+  await app.keyboard.press("i");
+  expect(app.shows("id:player-info")).toBe(false);
+});
+
 test("escape closes the player, not the page under it", async () => {
   const app = await openDemo(desktop);
   await app.press("id:sidebar >> role:button[Shows]");

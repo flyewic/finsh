@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import { libraryIcon, useLibraries } from "../shell/sections";
 import { Hub, openLibrary } from "../store";
 import { pageInset } from "../theme";
@@ -22,25 +22,23 @@ export function Libraries() {
           </If>
         }
       >
-        <Scroll class="flex-1">
-          <View class="gap-2 pb-8" style={{ paddingHorizontal: pageInset() }}>
-            <If when={libraries().length === 0}>
-              <Empty title="No libraries" hint="This account can't see any libraries on the server." />
-            </If>
-            <Each of={libraries()} key={(library) => library.id}>
-              {(library) => (
-                <Press
-                  onPress={() => openLibrary(library().id)}
-                  class={`min-h-14 flex-row items-center gap-3 rounded-lg border border-border-strong bg-card px-4 hover:bg-accent active:bg-secondary ${focusRing}`}
-                >
-                  <Icon name={libraryIcon[library().kind]} class="size-5 tint-primary" />
-                  <Text class="flex-1 text-base font-medium text-foreground-strong">{library().name}</Text>
-                  <Icon name="chevronRight" />
-                </Press>
-              )}
-            </Each>
-          </View>
-        </Scroll>
+        <View class="gap-2 pb-8" style={{ paddingHorizontal: pageInset() }}>
+          <If when={libraries().length === 0}>
+            <Empty title="No libraries" hint="This account can't see any libraries on the server." />
+          </If>
+          <Each of={libraries()} key={(library) => library.id}>
+            {(library) => (
+              <Press
+                onPress={() => openLibrary(library().id)}
+                class={`min-h-14 flex-row items-center gap-3 rounded-lg border border-border-strong bg-card px-4 hover:bg-accent active:bg-secondary ${focusRing}`}
+              >
+                <Icon name={libraryIcon[library().kind]} class="size-5 tint-primary" />
+                <Text class="flex-1 text-base font-medium text-foreground-strong">{library().name}</Text>
+                <Icon name="chevronRight" />
+              </Press>
+            )}
+          </Each>
+        </View>
       </If>
     </Page>
   );

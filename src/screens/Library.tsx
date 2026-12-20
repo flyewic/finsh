@@ -4,7 +4,7 @@ import { plural } from "../format";
 import { useLibraries } from "../shell/sections";
 import type { LibraryKind, Sort, Watched } from "../types";
 import { MediaGrid } from "../ui/MediaGrid";
-import { Empty, Page } from "../ui/Page";
+import { Empty, PageHeader } from "../ui/Page";
 import { Segmented } from "../ui/Segmented";
 import { Select } from "../ui/Select";
 
@@ -41,31 +41,32 @@ function Browse(props: { title: string; noun: string; parentId?: string; genre?:
   }));
 
   return (
-    <Page
-      title={props.title}
-      detail={pager.starting() || pager.error() ? undefined : plural(pager.total(), props.noun)}
-      tools={
-        <View class="flex-row flex-wrap items-center gap-2">
-          <If when={props.watchable}>
-            <Segmented label="Show" options={watchedOptions} value={watched()} onChange={(value) => watched.set(value)} />
-          </If>
-          <Select label="Sort by" options={sorts} value={sort()} onChange={(value) => sort.set(value)} />
-        </View>
+    <MediaGrid
+      testID="library-grid"
+      pager={pager}
+      header={
+        <PageHeader
+          title={props.title}
+          detail={pager.starting() || pager.error() ? undefined : plural(pager.total(), props.noun)}
+          tools={
+            <View class="flex-row flex-wrap items-center gap-2">
+              <If when={props.watchable}>
+                <Segmented label="Show" options={watchedOptions} value={watched()} onChange={(value) => watched.set(value)} />
+              </If>
+              <Select label="Sort by" options={sorts} value={sort()} onChange={(value) => sort.set(value)} />
+            </View>
+          }
+        />
       }
-    >
-      <MediaGrid
-        testID="library-grid"
-        pager={pager}
-        empty={
-          <If
-            when={watched() === "all"}
-            else={<Empty title={`Nothing ${watched()}`} hint="Choose All to see everything here." />}
-          >
-            <Empty title="Nothing here yet" hint="Items show up once the server has scanned them." />
-          </If>
-        }
-      />
-    </Page>
+      empty={
+        <If
+          when={watched() === "all"}
+          else={<Empty title={`Nothing ${watched()}`} hint="Choose All to see everything here." />}
+        >
+          <Empty title="Nothing here yet" hint="Items show up once the server has scanned them." />
+        </If>
+      }
+    />
   );
 }
 

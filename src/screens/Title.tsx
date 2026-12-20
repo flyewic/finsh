@@ -4,7 +4,7 @@ import { plural } from "../format";
 import { requestTitle, seerr, seerrStatusOf } from "../integrations";
 import { isCompact, scale } from "../layout";
 import { nav, openSearch } from "../store";
-import { ASPECT, pageInset } from "../theme";
+import { ASPECT, barInset, pageInset } from "../theme";
 import type { SeerrTitle } from "../types";
 import { Artwork } from "../ui/Artwork";
 import { Button, focusRing, IconButton } from "../ui/Button";
@@ -103,8 +103,8 @@ export function Title(props: { title: SeerrTitle }) {
     <View class="flex-1" style={{ paddingTop: "env(safe-area-inset-top)" }}>
       <Scroll testID="seerr-title" class="flex-1">
         <View
-          class={`gap-6 pb-12 ${platform.desktop ? "pt-4" : "pt-14"} ${isCompact() ? "" : "flex-row"}`}
-          style={{ paddingHorizontal: pageInset() }}
+          class={`gap-6 pb-12 ${platform.desktop ? "" : "pt-14"} ${isCompact() ? "" : "flex-row"}`}
+          style={{ paddingHorizontal: pageInset(), ...(platform.desktop && { paddingTop: barInset() + 16 }) }}
         >
           <View style={{ width: (isCompact() ? 140 : 220) * scale(), aspectRatio: ASPECT.poster }}>
             <Artwork art={title.art} url={title.posterUrl} class="flex-1 rounded-lg border border-white/15" />

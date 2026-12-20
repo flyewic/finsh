@@ -1,5 +1,5 @@
 // The forms behind Settings that connect Seerr and the rating sites.
-import { cleanup, type JSX, openUrl, Scroll, signal, Text, View } from "nsh";
+import { cleanup, type JSX, openUrl, signal, Text, View } from "nsh";
 import { FinshMeta } from "finsh-native";
 import { errorText } from "../data/bridge";
 import { connectSeerr, connectSeerrWithPlex, savedRatingKeys, setRatingKeys } from "../integrations";
@@ -17,12 +17,10 @@ import { Spinner } from "../ui/Status";
 function Form(props: { title: string; intro: string; children?: JSX.Element }) {
   return (
     <Page title={props.title}>
-      <Scroll class="flex-1">
-        <View class="gap-5 pb-10" style={{ maxWidth: 440 * scale() + pageInset() * 2, paddingHorizontal: pageInset() }}>
-          <Text class="text-sm leading-normal text-foreground">{props.intro}</Text>
-          {props.children}
-        </View>
-      </Scroll>
+      <View class="gap-5 pb-10" style={{ maxWidth: 440 * scale() + pageInset() * 2, paddingHorizontal: pageInset() }}>
+        <Text class="text-sm leading-normal text-foreground">{props.intro}</Text>
+        {props.children}
+      </View>
     </Page>
   );
 }

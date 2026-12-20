@@ -43,6 +43,7 @@ function Card(props: { item: MediaItem; shape: CardShape; onPress: () => void; c
 function PlayButton(props: { item: MediaItem; class: string }) {
   return (
     <Press
+      hint={props.item.resumeMs > 0 ? "Resume" : "Play"}
       accessibilityLabel={`${props.item.resumeMs > 0 ? "Resume" : "Play"} ${cardTitle(props.item)}`}
       onPress={() => play(props.item)}
       class={`absolute top-2 size-11 items-center justify-center rounded-full border border-white/20 bg-black/60 transition duration-150 hover:border-primary hover:bg-primary active:scale-[0.97] motion-reduce:active:scale-100 pointer-fine:size-9 ${focusRing} ${props.class}`}

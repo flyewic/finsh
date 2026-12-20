@@ -5,7 +5,7 @@ import { clock, episodeCode, percent, plural, runtime } from "../format";
 import { dataVersion, nav, openGenre, openItem, openPerson, play, source } from "../store";
 import { ratingsFor, savedRatingKeys } from "../integrations";
 import { isCompact, isTv, scale } from "../layout";
-import { ASPECT, pageInset } from "../theme";
+import { ASPECT, barInset, pageInset } from "../theme";
 import type { ItemDetail, MediaItem, Person, Track } from "../types";
 import { Artwork } from "../ui/Artwork";
 import { Button, focusRing, IconButton } from "../ui/Button";
@@ -325,6 +325,8 @@ function Loaded(props: { item: ItemDetail }) {
   const notice = signal("");
   const failed = (error: unknown) => notice.set(errorText(error));
   const markSize = "size-12 pointer-fine:size-11";
+  const pictureHeight = () =>
+    isTv() ? 260 * scale() : (isCompact() ? 320 : 400) + barInset();
   const poster = () => (kind === "episode" ? undefined : props.item.posterUrl);
 
   return (
@@ -332,7 +334,7 @@ function Loaded(props: { item: ItemDetail }) {
       <Artwork art={props.item.art} url={props.item.wideUrl}>
         <View
           class="flex-row items-end gap-6 bg-linear-to-t from-background to-transparent pb-6"
-          style={{ minHeight: isCompact() ? 320 : isTv() ? 260 * scale() : 400, paddingHorizontal: pageInset() }}
+          style={{ minHeight: pictureHeight(), paddingHorizontal: pageInset() }}
         >
           <If when={!isCompact() && kind !== "episode"}>
             <View style={{ width: isTv() ? 140 * scale() : 180, aspectRatio: kind === "album" ? ASPECT.square : ASPECT.poster }}>
