@@ -1,0 +1,44 @@
+//! Standalone CLI launcher for the local Jellyfin mock HTTP server (`just mock`).
+#![expect(clippy::print_stdout, reason = "CLI output")]
+
+use anyhow::{Result, bail};
+use finsh_mock::{MockConfig, MockJellyfinServer};
+
+fn main() -> Result<()> {
+    let mut port: u16 = 8096;
+    let mut latency_ms: u64 = 0;
+
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--port" => {
+                let raw = args.next().unwrap_or_default();
+                port = raw.parse()?;
+            }
+            "--latency-ms" => {
+                let raw = args.next().unwrap_or_default();
+                latency_ms = raw.parse()?;
+            }
+            "-h" | "--help" => {
+                println!("Usage: finsh-mock [--port 8096] [--latency-ms 0]");
+                return Ok(());
+            }
+            other => bail!("unknown argument `{other}`"),
+        }
+    }
+
+    let bind_addr = format!("127.0.0.1:{port}");
+    println!("Finsh mock Jellyfin server listening on http://{bind_addr}");
+    println!("  Sign in: any non-empty username + any password (except \"wrong\")");
+    println!("  Quick Connect: auto-approves after 2 polls");
+    if latency_ms > 0 {
+        println!("  Artificial latency: {latency_ms} ms");
+    }
+
+    MockJellyfinServer::run_blocking(&MockConfig {
+        bind_addr,
+        latency_ms,
+        quick_connect_auto_approve_polls: 2,
+    })?;
+    Ok(())
+}

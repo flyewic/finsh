@@ -16,3 +16,7 @@ finsh-player = { workspace = true }
 finsh-store = { workspace = true }
 finsh-vault = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+finsh-mock = { workspace = true }
+ureq = { workspace = true }

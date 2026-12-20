@@ -8,7 +8,8 @@
 use std::path::PathBuf;
 
 use finsh_core::{
-    ClientIdentity, DeviceProfile, ItemId, LibraryQuery, LibrarySort, ServerProfile, SortOrder,
+    ClientIdentity, DeviceProfile, ItemId, LibraryQuery, LibrarySort, PlaybackReport,
+    PlaybackRequest, ServerProfile, SortOrder,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_engine::NativeEngine;
@@ -417,6 +418,169 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (item_id, tag, max_width);
+            String::new()
+        }
+    }
+
+    /// Lists seasons for a TV series as JSON.
+    pub fn get_seasons_json(&self, series_id: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = &self.engine else {
+                return encode_err("native engine unavailable");
+            };
+            match engine.get_seasons(&ItemId(series_id)) {
+                Ok(seasons) => encode_ok(seasons),
+                Err(err) => encode_err(err.to_string()),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = series_id;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Lists episodes for a TV series (pass empty `season_id` for all seasons) as JSON.
+    pub fn get_episodes_json(&self, series_id: String, season_id: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = &self.engine else {
+                return encode_err("native engine unavailable");
+            };
+            let season = (!season_id.is_empty()).then_some(ItemId(season_id));
+            match engine.get_episodes(&ItemId(series_id), season.as_ref()) {
+                Ok(episodes) => encode_ok(episodes),
+                Err(err) => encode_err(err.to_string()),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (series_id, season_id);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Negotiates a playable stream (`PlaybackPlan`) via Jellyfin `PlaybackInfo`.
+    /// Pass negative `audio_index` / `subtitle_index` for server defaults.
+    pub fn resolve_playback_json(
+        &self,
+        item_id: String,
+        platform: String,
+        start_position_ms: f64,
+        audio_index: i32,
+        subtitle_index: i32,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = &self.engine else {
+                return encode_err("native engine unavailable");
+            };
+            let start_ms = if start_position_ms.is_finite() && start_position_ms > 0.0 {
+                #[expect(
+                    clippy::as_conversions,
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "clamped finite non-negative JS number to u64 milliseconds"
+                )]
+                {
+                    start_position_ms as u64
+                }
+            } else {
+                0
+            };
+            let request = PlaybackRequest {
+                item_id: ItemId(item_id),
+                device_profile: DeviceProfile::for_platform(&platform),
+                start_position_ms: start_ms,
+                audio_stream_index: u32::try_from(audio_index).ok(),
+                subtitle_stream_index: u32::try_from(subtitle_index).ok(),
+            };
+            match engine.resolve_playback(&request) {
+                Ok(plan) => encode_ok(plan),
+                Err(err) => encode_err(err.to_string()),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (
+                item_id,
+                platform,
+                start_position_ms,
+                audio_index,
+                subtitle_index,
+            );
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Reports playback lifecycle (`"start"`, `"progress"`, or `"stopped"`) using a JSON-encoded `PlaybackReport`.
+    pub fn report_playback_json(&self, event: String, report_json: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = &self.engine else {
+                return encode_err("native engine unavailable");
+            };
+            let report: PlaybackReport = match serde_json::from_str(&report_json) {
+                Ok(r) => r,
+                Err(err) => return encode_err(format!("invalid playback report: {err}")),
+            };
+            let res = match event.as_str() {
+                "start" => engine.report_playback_start(&report),
+                "progress" => engine.report_playback_progress(&report),
+                "stopped" => engine.report_playback_stopped(&report),
+                other => return encode_err(format!("unknown playback event `{other}`")),
+            };
+            match res {
+                Ok(()) => encode_ok(true),
+                Err(err) => encode_err(err.to_string()),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (event, report_json);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Returns an external subtitle URL for the active server.
+    pub fn subtitle_url(
+        &self,
+        item_id: String,
+        media_source_id: String,
+        stream_index: u32,
+        format: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = &self.engine else {
+                return String::new();
+            };
+            engine
+                .subtitle_url(&ItemId(item_id), &media_source_id, stream_index, &format)
+                .unwrap_or_default()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (item_id, media_source_id, stream_index, format);
+            String::new()
+        }
+    }
+
+    /// Returns a trickplay sprite tile URL for timeline scrubbing previews.
+    pub fn trickplay_tile_url(&self, item_id: String, width: u32, tile_index: u32) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = &self.engine else {
+                return String::new();
+            };
+            engine
+                .trickplay_tile_url(&ItemId(item_id), width, tile_index)
+                .unwrap_or_default()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (item_id, width, tile_index);
             String::new()
         }
     }

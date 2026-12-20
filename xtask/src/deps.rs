@@ -69,6 +69,8 @@ fn allowed_edges() -> BTreeMap<&'static str, Vec<&'static str>> {
             ],
         ),
         ("finsh-native", vec!["finsh-core", "finsh-engine"]),
+        ("finsh-mock", vec!["finsh-core"]),
+        ("finsh-mock-cli", vec!["finsh-mock"]),
         ("xtask", vec![]),
     ])
 }

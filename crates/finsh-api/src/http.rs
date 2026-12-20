@@ -4,13 +4,15 @@ use std::time::Duration;
 
 use finsh_core::{
     ClientIdentity, ItemDetail, ItemId, LibraryQuery, LibrarySort, LibraryView, MediaItem,
-    PagedResult, QuickConnectState, ServerInfo, ServerProfile, SortOrder, UserId,
+    PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, QuickConnectState, ServerInfo,
+    ServerProfile, SortOrder, UserId,
 };
 use serde::de::DeserializeOwned;
 
 use crate::dto::{
     AuthenticateByNameRequest, AuthenticateQuickConnectRequest, AuthenticationResultDto,
-    BaseItemDto, ItemsEnvelopeDto, PublicSystemInfoDto, QuickConnectDto,
+    BaseItemDto, ItemsEnvelopeDto, PlaybackInfoRequestDto, PlaybackInfoResponseDto,
+    PlaybackReportDto, PublicSystemInfoDto, QuickConnectDto,
 };
 use crate::{ApiError, AuthResult, JellyfinClient};
 
@@ -81,6 +83,32 @@ impl HttpJellyfinClient {
             .send_empty()
             .map_err(|err| ApiError::Network(err.to_string()))?;
         decode_response(&mut response)
+    }
+
+    fn post_no_content<B: serde::Serialize>(
+        &self,
+        url: &str,
+        token: &str,
+        body: &B,
+    ) -> Result<(), ApiError> {
+        let payload =
+            serde_json::to_string(body).map_err(|err| ApiError::Protocol(err.to_string()))?;
+        let mut response = self
+            .agent
+            .post(url)
+            .header("Authorization", self.auth_header(Some(token)))
+            .header("Content-Type", "application/json")
+            .send(payload)
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        let status = response.status().as_u16();
+        if status == 401 || status == 403 {
+            return Err(ApiError::Unauthorized);
+        }
+        if !(200..300).contains(&status) {
+            let body_text = response.body_mut().read_to_string().unwrap_or_default();
+            return Err(ApiError::Protocol(format!("HTTP {status}: {body_text}")));
+        }
+        Ok(())
     }
 }
 
@@ -273,5 +301,100 @@ impl JellyfinClient for HttpJellyfinClient {
         );
         let dto: BaseItemDto = self.get_json(&url, Some(access_token))?;
         Ok(dto.into_item_detail())
+    }
+
+    fn get_seasons(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        series_id: &ItemId,
+    ) -> Result<Vec<MediaItem>, ApiError> {
+        let url = format!(
+            "{}/Shows/{}/Seasons?UserId={}&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
+            server.base_url, series_id.0, user_id.0
+        );
+        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
+        Ok(envelope
+            .items
+            .into_iter()
+            .map(BaseItemDto::into_media_item)
+            .collect())
+    }
+
+    fn get_episodes(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        series_id: &ItemId,
+        season_id: Option<&ItemId>,
+    ) -> Result<Vec<MediaItem>, ApiError> {
+        let mut url = format!(
+            "{}/Shows/{}/Episodes?UserId={}&Fields=Overview&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
+            server.base_url, series_id.0, user_id.0
+        );
+        if let Some(season) = season_id {
+            url.push_str("&SeasonId=");
+            url.push_str(&urlencoding::encode(&season.0));
+        }
+        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
+        Ok(envelope
+            .items
+            .into_iter()
+            .map(BaseItemDto::into_media_item)
+            .collect())
+    }
+
+    fn resolve_playback(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        request: &PlaybackRequest,
+    ) -> Result<PlaybackPlan, ApiError> {
+        let url = format!(
+            "{}/Items/{}/PlaybackInfo",
+            server.base_url, request.item_id.0
+        );
+        let req_dto = PlaybackInfoRequestDto::from_request(user_id, request);
+        let resp: PlaybackInfoResponseDto = self.post_json(&url, Some(access_token), &req_dto)?;
+        resp.into_plan(server, access_token, &request.item_id, Vec::new())
+            .ok_or_else(|| {
+                ApiError::Protocol("PlaybackInfo returned no playable media sources".to_owned())
+            })
+    }
+
+    fn report_playback_start(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        report: &PlaybackReport,
+    ) -> Result<(), ApiError> {
+        let url = format!("{}/Sessions/Playing", server.base_url);
+        let dto = PlaybackReportDto::from(report);
+        self.post_no_content(&url, access_token, &dto)
+    }
+
+    fn report_playback_progress(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        report: &PlaybackReport,
+    ) -> Result<(), ApiError> {
+        let url = format!("{}/Sessions/Playing/Progress", server.base_url);
+        let dto = PlaybackReportDto::from(report);
+        self.post_no_content(&url, access_token, &dto)
+    }
+
+    fn report_playback_stopped(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        report: &PlaybackReport,
+    ) -> Result<(), ApiError> {
+        let url = format!("{}/Sessions/Playing/Stopped", server.base_url);
+        let dto = PlaybackReportDto::from(report);
+        self.post_no_content(&url, access_token, &dto)
     }
 }

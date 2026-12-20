@@ -1,12 +1,14 @@
 [workspace]
 resolver = "3"
 members = [
+  "apps/finsh-mock",
   "crates/finsh-core",
   "crates/finsh-vault",
   "crates/finsh-api",
   "crates/finsh-store",
   "crates/finsh-player",
   "crates/finsh-engine",
+  "crates/finsh-mock",
   "ext/finsh-native",
   "xtask",
 ]
@@ -25,15 +27,18 @@ finsh-api = { path = "crates/finsh-api" }
 finsh-store = { path = "crates/finsh-store" }
 finsh-player = { path = "crates/finsh-player" }
 finsh-engine = { path = "crates/finsh-engine" }
+finsh-mock = { path = "crates/finsh-mock" }
 
 anyhow = "1.0"
 cargo_metadata = "0.23"
 nsh-base = { version = "0.10.1", default-features = false }
 nsh-core = "0.10.1"
+png = "0.17"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+tiny_http = "0.12"
 tracing = "0.1"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 urlencoding = "2.1"

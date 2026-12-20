@@ -219,10 +219,29 @@ pub struct MediaItem {
     pub played: bool,
     /// Number of unwatched episodes/items (for Series/Seasons).
     pub unplayed_count: Option<u32>,
+    /// Season index number for Seasons and Episodes.
+    pub season_number: Option<u32>,
+    /// Episode index number for Episodes.
+    pub episode_number: Option<u32>,
     /// Primary poster/thumb image tag for cache-busted URLs.
     pub primary_image_tag: Option<String>,
     /// Backdrop image tag for hero banners.
     pub backdrop_image_tag: Option<String>,
+}
+
+/// Cast or crew credit attached to a media item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonInfo {
+    /// Jellyfin person ID (used for avatar image URLs).
+    pub id: ItemId,
+    /// Person display name.
+    pub name: String,
+    /// Character role (for actors) or job title.
+    pub role: Option<String>,
+    /// Credit kind (e.g. `Actor`, `Director`, `Writer`).
+    pub kind: String,
+    /// Primary portrait image tag, if available.
+    pub primary_image_tag: Option<String>,
 }
 
 /// Full item details shown on the Item Detail screen.
@@ -238,8 +257,14 @@ pub struct ItemDetail {
     pub official_rating: Option<String>,
     /// Community rating out of 10 (e.g. `8.4`).
     pub community_rating: Option<f32>,
+    /// Critic rating out of 100 (e.g. `92`).
+    pub critic_rating: Option<u8>,
     /// Genre labels.
     pub genres: Vec<String>,
+    /// Production studios.
+    pub studios: Vec<String>,
+    /// Cast and crew credits.
+    pub people: Vec<PersonInfo>,
     /// Available audio tracks.
     pub audio_tracks: Vec<TrackInfo>,
     /// Available subtitle tracks.
@@ -414,6 +439,151 @@ impl DeviceProfile {
             max_bitrate_bps: None,
         }
     }
+
+    /// Returns a tuned [`DeviceProfile`] for the given NSH target platform.
+    pub fn for_platform(platform: &str) -> Self {
+        match platform {
+            "web" => Self {
+                name: "Finsh Web".to_owned(),
+                direct_play_containers: vec!["mp4".to_owned(), "webm".to_owned()],
+                video_codecs: vec!["h264".to_owned(), "vp9".to_owned(), "av1".to_owned()],
+                audio_codecs: vec!["aac".to_owned(), "opus".to_owned(), "mp3".to_owned()],
+                subtitle_formats: vec!["vtt".to_owned()],
+                max_bitrate_bps: Some(40_000_000),
+            },
+            "mpv" => Self {
+                name: "Finsh mpv".to_owned(),
+                direct_play_containers: vec![
+                    "mkv".to_owned(),
+                    "mp4".to_owned(),
+                    "m4v".to_owned(),
+                    "webm".to_owned(),
+                    "mov".to_owned(),
+                    "ts".to_owned(),
+                ],
+                video_codecs: vec![
+                    "h264".to_owned(),
+                    "hevc".to_owned(),
+                    "av1".to_owned(),
+                    "vp9".to_owned(),
+                ],
+                audio_codecs: vec![
+                    "aac".to_owned(),
+                    "ac3".to_owned(),
+                    "eac3".to_owned(),
+                    "opus".to_owned(),
+                    "flac".to_owned(),
+                    "truehd".to_owned(),
+                    "dts".to_owned(),
+                    "mp3".to_owned(),
+                ],
+                subtitle_formats: vec![
+                    "ass".to_owned(),
+                    "ssa".to_owned(),
+                    "srt".to_owned(),
+                    "vtt".to_owned(),
+                    "pgssub".to_owned(),
+                    "dvdsub".to_owned(),
+                ],
+                max_bitrate_bps: None,
+            },
+            "ios" | "macos" => Self {
+                name: format!("Finsh {platform}"),
+                direct_play_containers: vec!["mp4".to_owned(), "m4v".to_owned(), "mov".to_owned()],
+                video_codecs: vec!["h264".to_owned(), "hevc".to_owned()],
+                audio_codecs: vec![
+                    "aac".to_owned(),
+                    "ac3".to_owned(),
+                    "eac3".to_owned(),
+                    "flac".to_owned(),
+                    "alac".to_owned(),
+                ],
+                subtitle_formats: vec!["vtt".to_owned(), "srt".to_owned()],
+                max_bitrate_bps: None,
+            },
+            _ => Self::baseline(format!("Finsh {platform}")),
+        }
+    }
+}
+
+/// How Jellyfin is delivering the resolved media stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayMethod {
+    /// Original file streamed directly without container remuxing or transcoding.
+    DirectPlay,
+    /// Original codecs remuxed into a compatible container/HLS playlist.
+    DirectStream,
+    /// Server-side video or audio transcode.
+    Transcode,
+}
+
+/// Chapter marker within a media item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChapterInfo {
+    /// Chapter title (e.g. `Intro`, `Chapter 1`).
+    pub name: String,
+    /// Start offset in milliseconds.
+    pub start_ms: u64,
+}
+
+/// Request parameters for `POST /Items/{itemId}/PlaybackInfo`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackRequest {
+    /// Item ID to play.
+    pub item_id: ItemId,
+    /// Client capability profile.
+    pub device_profile: DeviceProfile,
+    /// Desired starting offset in milliseconds.
+    pub start_position_ms: u64,
+    /// Optional explicit audio track index.
+    pub audio_stream_index: Option<u32>,
+    /// Optional explicit subtitle track index.
+    pub subtitle_stream_index: Option<u32>,
+}
+
+/// Negotiated playback plan returned by Jellyfin `PlaybackInfo`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackPlan {
+    /// Item ID being played.
+    pub item_id: ItemId,
+    /// Server-assigned play session ID for progress reporting.
+    pub play_session_id: String,
+    /// Selected media source ID.
+    pub media_source_id: String,
+    /// Delivery method chosen by Jellyfin.
+    pub play_method: PlayMethod,
+    /// Fully qualified stream URL ready for the player.
+    pub stream_url: String,
+    /// Total duration in milliseconds if known.
+    pub duration_ms: u64,
+    /// Available audio tracks for this media source.
+    pub audio_tracks: Vec<TrackInfo>,
+    /// Available subtitle tracks for this media source.
+    pub subtitle_tracks: Vec<TrackInfo>,
+    /// Chapter markers, if available.
+    pub chapters: Vec<ChapterInfo>,
+}
+
+/// Playback progress payload posted to `/Sessions/Playing*` endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackReport {
+    /// Item ID being played.
+    pub item_id: ItemId,
+    /// Media source ID from [`PlaybackPlan`].
+    pub media_source_id: String,
+    /// Play session ID from [`PlaybackPlan`].
+    pub play_session_id: String,
+    /// Delivery method active during playback.
+    pub play_method: PlayMethod,
+    /// Current playback position in milliseconds.
+    pub position_ms: u64,
+    /// Whether playback is currently paused.
+    pub is_paused: bool,
+    /// Active audio stream index, if any.
+    pub audio_stream_index: Option<u32>,
+    /// Active subtitle stream index, if any.
+    pub subtitle_stream_index: Option<u32>,
 }
 
 #[cfg(test)]
