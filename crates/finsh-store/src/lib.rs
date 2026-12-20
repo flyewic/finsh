@@ -1,9 +1,15 @@
 //! Local metadata cache, server registry, and offline progress outbox for Finsh.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod sqlite;
+
 use std::collections::BTreeMap;
 
 use finsh_core::{LibraryView, MediaItem, ServerId, ServerProfile};
 use thiserror::Error;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use sqlite::SqliteStore;
 
 /// Errors returned by local cache store backends.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -66,7 +72,7 @@ pub trait CacheStore {
     fn load_resume_items(&self, server_id: &ServerId) -> Result<Vec<MediaItem>, StoreError>;
 }
 
-/// Deterministic in-memory [`CacheStore`] used in unit tests and M0 bootstrap.
+/// Deterministic in-memory [`CacheStore`] used in unit tests and web fallback.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryStore {
     servers: BTreeMap<String, ServerProfile>,
