@@ -1,28 +1,100 @@
-//! Secret and access-token storage abstraction for Finsh.
+//! Encrypted secret vault for Finsh (`$XDG_DATA_HOME/finsh/vault.enc`).
+//!
+//! Seals Jellyfin tokens, Seerr credentials (`connect.sid` / API keys), and external
+//! ratings API keys using XChaCha20-Poly1305 AEAD. The 256-bit master key is resolved from
+//! `$FINSH_VAULT_KEY`, the OS keyring (`secret-tool` on Linux, `security` on macOS), or a
+//! `0600`-permissioned sibling `vault.key` file fallback. Secret values and master keys are
+//! zeroized on drop and redacted from `Debug` output.
 
 use std::collections::BTreeMap;
+use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+use std::process::{Command, Stdio};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use chacha20poly1305::aead::{Aead as _, KeyInit as _, OsRng, Payload, rand_core::RngCore as _};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use zeroize::Zeroize as _;
+
+const VAULT_MAGIC: &[u8; 5] = b"FNSH1";
+const KEY_LEN: usize = 32;
+const NONCE_LEN: usize = 24;
+const VAULT_AAD: &[u8] = b"finsh secrets vault v1";
+
+/// Maximum accepted secret value length in bytes (16 KiB).
+pub const MAX_SECRET_LEN: usize = 16 * 1024;
 
 /// Errors returned by secret vault backends.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum VaultError {
+    /// Invalid secret key or value.
+    #[error("invalid secret input: {0}")]
+    InvalidInput(String),
+    /// Invalid or missing master key.
+    #[error("invalid vault master key: {0}")]
+    InvalidKey(String),
+    /// AEAD encryption or authentication failed (wrong key, wrong AAD, or tampered file).
+    #[error("vault cryptography error: {0}")]
+    Crypto(String),
     /// Underlying storage backend failed.
     #[error("vault storage error: {0}")]
     Backend(String),
 }
 
-/// Platform-agnostic secret storage contract for server access tokens.
+/// Secret string wrapper whose [`fmt::Debug`] always prints `"[REDACTED]"` and
+/// whose buffer is zeroized on drop.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    /// Wraps a raw secret string.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Exposes the raw secret string (only call at the final injection boundary).
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Returns a masked preview revealing at most the last 4 characters when long enough.
+    pub fn masked_preview(&self) -> String {
+        let chars: Vec<char> = self.0.chars().collect();
+        if chars.len() < 16 {
+            return "••••".to_owned();
+        }
+        let tail: String = chars.iter().skip(chars.len().saturating_sub(4)).collect();
+        format!("••••{tail}")
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl Drop for SecretValue {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+/// Platform-agnostic secret storage contract for server tokens and API keys.
 pub trait SecretVault {
     /// Stores or replaces a secret under `key`.
     ///
     /// # Errors
     ///
-    /// Returns [`VaultError`] if the backend cannot persist the secret.
+    /// Returns [`VaultError`] if validation, encryption, or persistence fails.
     fn put(&mut self, key: &str, secret: &str) -> Result<(), VaultError>;
 
     /// Retrieves a secret by `key`, returning `Ok(None)` when absent.
@@ -41,9 +113,17 @@ pub trait SecretVault {
 }
 
 /// In-memory [`SecretVault`] for headless unit tests and ephemeral sessions.
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct MemoryVault {
-    entries: BTreeMap<String, String>,
+    entries: BTreeMap<String, SecretValue>,
+}
+
+impl fmt::Debug for MemoryVault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MemoryVault")
+            .field("entry_count", &self.entries.len())
+            .finish()
+    }
 }
 
 impl MemoryVault {
@@ -55,12 +135,14 @@ impl MemoryVault {
 
 impl SecretVault for MemoryVault {
     fn put(&mut self, key: &str, secret: &str) -> Result<(), VaultError> {
-        self.entries.insert(key.to_owned(), secret.to_owned());
+        validate_entry(key, secret)?;
+        self.entries
+            .insert(key.to_owned(), SecretValue::new(secret));
         Ok(())
     }
 
     fn get(&self, key: &str) -> Result<Option<String>, VaultError> {
-        Ok(self.entries.get(key).cloned())
+        Ok(self.entries.get(key).map(|v| v.expose().to_owned()))
     }
 
     fn delete(&mut self, key: &str) -> Result<(), VaultError> {
@@ -69,47 +151,449 @@ impl SecretVault for MemoryVault {
     }
 }
 
-/// Atomic, owner-only (`0600` on Unix) file-backed [`SecretVault`] for native targets.
+#[derive(Default, Serialize, Deserialize)]
+struct VaultPayload {
+    entries: BTreeMap<String, SecretValue>,
+}
+
+/// XChaCha20-Poly1305 AEAD encrypted file-backed [`SecretVault`] for native targets.
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug)]
-pub struct FileVault {
+pub struct EncryptedVault {
     path: PathBuf,
-    entries: BTreeMap<String, String>,
+    key: [u8; KEY_LEN],
+    payload: VaultPayload,
+}
+
+/// Backward-compatible alias for [`EncryptedVault`].
+#[cfg(not(target_arch = "wasm32"))]
+pub type FileVault = EncryptedVault;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl fmt::Debug for EncryptedVault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncryptedVault")
+            .field("path", &self.path)
+            .field("key", &"[REDACTED]")
+            .field("entry_count", &self.payload.entries.len())
+            .finish()
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl FileVault {
-    /// Opens or initializes a [`FileVault`] at `path`.
+impl Drop for EncryptedVault {
+    fn drop(&mut self) {
+        self.key.zeroize();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EncryptedVault {
+    /// Opens or initializes an encrypted vault at `path` (e.g. `vault.enc`), resolving the
+    /// master key from `$FINSH_VAULT_KEY`, OS keyring, or a `0600` sibling `vault.key` file.
     ///
     /// # Errors
     ///
-    /// Returns [`VaultError`] if an existing file cannot be read or parsed.
+    /// Returns [`VaultError`] if the master key cannot be resolved or `path` cannot be decrypted.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, VaultError> {
-        let path = path.as_ref().to_path_buf();
-        let entries = if path.exists() {
-            let raw = fs::read_to_string(&path)
-                .map_err(|err| VaultError::Backend(format!("read {}: {err}", path.display())))?;
-            serde_json::from_str(&raw)
-                .map_err(|err| VaultError::Backend(format!("parse {}: {err}", path.display())))?
+        let path = path.as_ref();
+        let key_path = path.with_extension("key");
+        let init = if path.exists() {
+            KeyInitMode::RequireExisting
         } else {
-            BTreeMap::new()
+            KeyInitMode::CreateIfMissing
         };
-        Ok(Self { path, entries })
+        let key = load_or_create_master_key(&key_path, init)?;
+        Self::open_with_key(path, key)
+    }
+
+    /// Opens or initializes an encrypted vault at `path` using an explicit 32-byte master key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on I/O or AEAD decryption failure.
+    pub fn open_with_key(path: impl AsRef<Path>, key: [u8; KEY_LEN]) -> Result<Self, VaultError> {
+        let path = path.as_ref().to_path_buf();
+        let payload = if path.exists() {
+            let bytes = fs::read(&path)
+                .map_err(|err| VaultError::Backend(format!("read {}: {err}", path.display())))?;
+            decrypt_payload(&key, &bytes)?
+        } else {
+            VaultPayload::default()
+        };
+        Ok(Self { path, key, payload })
+    }
+
+    /// Imports entries from a legacy plaintext `vault.json` if present, persists them into
+    /// `vault.enc`, and deletes the legacy file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] if migration or persistence fails.
+    pub fn migrate_legacy_json(&mut self, legacy_path: &Path) -> Result<usize, VaultError> {
+        if !legacy_path.exists() {
+            return Ok(0);
+        }
+        let raw = fs::read_to_string(legacy_path)
+            .map_err(|err| VaultError::Backend(format!("read {}: {err}", legacy_path.display())))?;
+        let map: BTreeMap<String, String> = serde_json::from_str(&raw).map_err(|err| {
+            VaultError::Backend(format!("parse {}: {err}", legacy_path.display()))
+        })?;
+        let count = map.len();
+        for (k, v) in map {
+            if validate_entry(&k, &v).is_ok() {
+                self.payload
+                    .entries
+                    .entry(k)
+                    .or_insert_with(|| SecretValue::new(v));
+            }
+        }
+        if count > 0 {
+            self.persist()?;
+        }
+        drop(fs::remove_file(legacy_path));
+        Ok(count)
+    }
+
+    /// Seals one secret blob with this vault's master key using `name` as AEAD associated data.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::Crypto`] if sealing fails.
+    pub fn seal_named(&self, name: &str, plaintext: &[u8]) -> Result<Vec<u8>, VaultError> {
+        seal_with_aad(&self.key, name.as_bytes(), plaintext)
+    }
+
+    /// Opens a blob sealed by [`Self::seal_named`] for the exact same `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::Crypto`] if the key, name (AAD), or ciphertext does not match.
+    pub fn open_named(&self, name: &str, sealed: &[u8]) -> Result<Vec<u8>, VaultError> {
+        open_with_aad(&self.key, name.as_bytes(), sealed)
     }
 
     fn persist(&self) -> Result<(), VaultError> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| VaultError::Backend(format!("mkdir {}: {err}", parent.display())))?;
-        }
-        let payload = serde_json::to_string_pretty(&self.entries)
-            .map_err(|err| VaultError::Backend(err.to_string()))?;
-        let tmp = self.path.with_extension("tmp");
-        write_restricted(&tmp, payload.as_bytes())?;
-        fs::rename(&tmp, &self.path)
-            .map_err(|err| VaultError::Backend(format!("rename {}: {err}", self.path.display())))?;
-        Ok(())
+        let sealed = encrypt_payload(&self.key, &self.payload)?;
+        write_atomic_secure(&self.path, &sealed)
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SecretVault for EncryptedVault {
+    fn put(&mut self, key: &str, secret: &str) -> Result<(), VaultError> {
+        validate_entry(key, secret)?;
+        self.payload
+            .entries
+            .insert(key.to_owned(), SecretValue::new(secret));
+        self.persist()
+    }
+
+    fn get(&self, key: &str) -> Result<Option<String>, VaultError> {
+        Ok(self.payload.entries.get(key).map(|v| v.expose().to_owned()))
+    }
+
+    fn delete(&mut self, key: &str) -> Result<(), VaultError> {
+        self.payload.entries.remove(key);
+        self.persist()
+    }
+}
+
+fn validate_entry(key: &str, secret: &str) -> Result<(), VaultError> {
+    if key.trim().is_empty() {
+        return Err(VaultError::InvalidInput(
+            "secret key cannot be empty".to_owned(),
+        ));
+    }
+    if secret.len() > MAX_SECRET_LEN {
+        return Err(VaultError::InvalidInput(format!(
+            "secret exceeds maximum length of {MAX_SECRET_LEN} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn seal_with_aad(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, VaultError> {
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let mut nonce_bytes = [0_u8; NONCE_LEN];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let nonce = XNonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
+        .map_err(|_err| VaultError::Crypto("failed to seal payload".to_owned()))?;
+    let mut out = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ciphertext);
+    Ok(out)
+}
+
+fn open_with_aad(key: &[u8; KEY_LEN], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, VaultError> {
+    let Some((nonce_bytes, ciphertext)) = sealed.split_at_checked(NONCE_LEN) else {
+        return Err(VaultError::Crypto("sealed payload is truncated".to_owned()));
+    };
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let nonce = XNonce::from_slice(nonce_bytes);
+    cipher
+        .decrypt(
+            nonce,
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
+        .map_err(|_err| {
+            VaultError::Crypto(
+                "vault authentication failed (wrong key, wrong AAD, or tampered file)".to_owned(),
+            )
+        })
+}
+
+fn encrypt_payload(key: &[u8; KEY_LEN], payload: &VaultPayload) -> Result<Vec<u8>, VaultError> {
+    let mut plaintext = serde_json::to_vec(payload)
+        .map_err(|err| VaultError::Backend(format!("serialize vault: {err}")))?;
+    let sealed = seal_with_aad(key, VAULT_AAD, &plaintext);
+    plaintext.zeroize();
+    let sealed = sealed?;
+    let mut out = Vec::with_capacity(VAULT_MAGIC.len() + sealed.len());
+    out.extend_from_slice(VAULT_MAGIC);
+    out.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+fn decrypt_payload(key: &[u8; KEY_LEN], bytes: &[u8]) -> Result<VaultPayload, VaultError> {
+    let Some((header, rest)) = bytes.split_at_checked(VAULT_MAGIC.len()) else {
+        return Err(VaultError::Crypto("vault file is truncated".to_owned()));
+    };
+    if header != VAULT_MAGIC {
+        return Err(VaultError::Crypto(
+            "unrecognized vault file header".to_owned(),
+        ));
+    }
+    let mut plaintext = open_with_aad(key, VAULT_AAD, rest)?;
+    let parsed = serde_json::from_slice(&plaintext)
+        .map_err(|err| VaultError::Backend(format!("parse decrypted vault: {err}")));
+    plaintext.zeroize();
+    parsed
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyInitMode {
+    CreateIfMissing,
+    RequireExisting,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_or_create_master_key(
+    key_path: &Path,
+    init: KeyInitMode,
+) -> Result<[u8; KEY_LEN], VaultError> {
+    if let Ok(env_val) = std::env::var("FINSH_VAULT_KEY")
+        && !env_val.trim().is_empty()
+    {
+        return decode_key_str(env_val.trim());
+    }
+    if key_path.exists() {
+        let mut raw = fs::read_to_string(key_path)
+            .map_err(|err| VaultError::Backend(format!("read {}: {err}", key_path.display())))?;
+        let res = decode_key_str(raw.trim());
+        raw.zeroize();
+        return res;
+    }
+    if let Some(keyring_key) = try_keyring_lookup() {
+        return Ok(keyring_key);
+    }
+    if init == KeyInitMode::RequireExisting {
+        return Err(VaultError::InvalidKey(format!(
+            "vault exists but master key could not be loaded from keyring, FINSH_VAULT_KEY, or {}",
+            key_path.display()
+        )));
+    }
+
+    let mut key = [0_u8; KEY_LEN];
+    OsRng.fill_bytes(&mut key);
+    let mut encoded = encode_hex(&key);
+    if try_keyring_store(&encoded) {
+        encoded.zeroize();
+        return Ok(key);
+    }
+    let write_res = write_atomic_secure(key_path, encoded.as_bytes());
+    encoded.zeroize();
+    write_res?;
+    Ok(key)
+}
+
+/// Accepts either 64 hex digits or standard base64 encoding 32 key bytes.
+fn decode_key_str(encoded: &str) -> Result<[u8; KEY_LEN], VaultError> {
+    if encoded.len() == KEY_LEN * 2
+        && let Some(bytes) = decode_hex(encoded)
+        && let Ok(key) = <[u8; KEY_LEN]>::try_from(bytes)
+    {
+        return Ok(key);
+    }
+    let raw = BASE64
+        .decode(encoded)
+        .map_err(|err| VaultError::InvalidKey(format!("expected 64 hex or base64 key: {err}")))?;
+    raw.try_into()
+        .map_err(|_raw| VaultError::InvalidKey(format!("expected {KEY_LEN} key bytes")))
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    let digit = |nibble: u8| char::from_digit(u32::from(nibble), 16).unwrap_or('0');
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        hex.push(digit(byte >> 4));
+        hex.push(digit(byte & 0x0f));
+    }
+    hex
+}
+
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for [hi, lo] in pairs {
+        let hi_val = char::from(*hi).to_digit(16)?;
+        let lo_val = char::from(*lo).to_digit(16)?;
+        let byte = u8::try_from((hi_val << 4) | lo_val).ok()?;
+        out.push(byte);
+    }
+    Some(out)
+}
+
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+fn try_keyring_lookup() -> Option<[u8; KEY_LEN]> {
+    if std::env::var_os("FINSH_NO_KEYRING").is_some() {
+        return None;
+    }
+    let output = Command::new("secret-tool")
+        .args(["lookup", "application", "finsh", "type", "vault-master-key"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    decode_key_str(text.trim()).ok()
+}
+
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+fn try_keyring_store(encoded_key: &str) -> bool {
+    use std::io::Write as _;
+
+    if std::env::var_os("FINSH_NO_KEYRING").is_some() {
+        return false;
+    }
+    let Ok(mut child) = Command::new("secret-tool")
+        .args([
+            "store",
+            "--label=Finsh Vault Master Key",
+            "application",
+            "finsh",
+            "type",
+            "vault-master-key",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take()
+        && stdin.write_all(encoded_key.as_bytes()).is_err()
+    {
+        return false;
+    }
+    child.wait().is_ok_and(|s| s.success())
+}
+
+#[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+fn try_keyring_lookup() -> Option<[u8; KEY_LEN]> {
+    if std::env::var_os("FINSH_NO_KEYRING").is_some() {
+        return None;
+    }
+    let output = Command::new("security")
+        .args([
+            "find-generic-password",
+            "-s",
+            "dev.finsh.app",
+            "-a",
+            "vault-master-key",
+            "-w",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    decode_key_str(text.trim()).ok()
+}
+
+#[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+fn try_keyring_store(encoded_key: &str) -> bool {
+    if std::env::var_os("FINSH_NO_KEYRING").is_some() {
+        return false;
+    }
+    Command::new("security")
+        .args([
+            "add-generic-password",
+            "-U",
+            "-s",
+            "dev.finsh.app",
+            "-a",
+            "vault-master-key",
+            "-w",
+            encoded_key,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(all(
+    not(target_os = "linux"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+fn try_keyring_lookup() -> Option<[u8; KEY_LEN]> {
+    None
+}
+
+#[cfg(all(
+    not(target_os = "linux"),
+    not(target_os = "macos"),
+    not(target_arch = "wasm32")
+))]
+fn try_keyring_store(_encoded_key: &str) -> bool {
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_atomic_secure(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| VaultError::Backend(format!("mkdir {}: {err}", parent.display())))?;
+    }
+    let tmp = path.with_extension("tmp");
+    write_restricted(&tmp, bytes)?;
+    fs::rename(&tmp, path)
+        .map_err(|err| VaultError::Backend(format!("rename {}: {err}", path.display())))?;
+    Ok(())
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
@@ -137,58 +621,85 @@ fn write_restricted(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
         .map_err(|err| VaultError::Backend(format!("write {}: {err}", path.display())))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-impl SecretVault for FileVault {
-    fn put(&mut self, key: &str, secret: &str) -> Result<(), VaultError> {
-        self.entries.insert(key.to_owned(), secret.to_owned());
-        self.persist()
-    }
-
-    fn get(&self, key: &str) -> Result<Option<String>, VaultError> {
-        Ok(self.entries.get(key).cloned())
-    }
-
-    fn delete(&mut self, key: &str) -> Result<(), VaultError> {
-        self.entries.remove(key);
-        self.persist()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn memory_vault_roundtrip() {
+    fn memory_vault_roundtrip_and_redacted_debug() {
         let mut vault = MemoryVault::new();
-        vault.put("srv-1", "token-abc").expect("put");
+        vault
+            .put("srv-1:u-1", "super-secret-token-123456")
+            .expect("put");
         assert_eq!(
-            vault.get("srv-1").expect("get").as_deref(),
-            Some("token-abc")
+            vault.get("srv-1:u-1").expect("get").as_deref(),
+            Some("super-secret-token-123456")
         );
-        vault.delete("srv-1").expect("delete");
-        assert_eq!(vault.get("srv-1").expect("get after delete"), None);
+        let debug_str = format!("{:?}", SecretValue::new("super-secret-token-123456"));
+        assert_eq!(debug_str, "[REDACTED]");
+        assert_eq!(
+            SecretValue::new("super-secret-token-123456").masked_preview(),
+            "••••3456"
+        );
+        vault.delete("srv-1:u-1").expect("delete");
+        assert_eq!(vault.get("srv-1:u-1").expect("get after delete"), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn file_vault_persists_across_reopen() {
-        let dir = std::env::temp_dir().join(format!("finsh-vault-test-{}", std::process::id()));
-        let path = dir.join("vault.json");
+    fn encrypted_vault_seals_on_disk_detects_tampering_and_migrates_legacy() {
+        let dir = std::env::temp_dir().join(format!("finsh-enc-vault-test-{}", std::process::id()));
         if dir.exists() {
             fs::remove_dir_all(&dir).expect("clean prior test dir");
         }
+        fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("vault.enc");
+        let legacy = dir.join("vault.json");
+        fs::write(&legacy, r#"{"srv-legacy":"old-tok-42"}"#).expect("write legacy");
+
+        let mut key = [0_u8; KEY_LEN];
+        OsRng.fill_bytes(&mut key);
 
         {
-            let mut vault = FileVault::open(&path).expect("open new vault");
-            vault.put("srv-1", "tok-999").expect("put token");
+            let mut vault = EncryptedVault::open_with_key(&path, key).expect("open new vault");
+            let migrated = vault.migrate_legacy_json(&legacy).expect("migrate");
+            assert_eq!(migrated, 1);
+            assert!(!legacy.exists());
+            vault.put("srv-1:u-1", "tok-999").expect("put token");
         }
+
+        // Verify ciphertext on disk is sealed with FNSH1 magic and does not contain plaintext.
+        let disk_bytes = fs::read(&path).expect("read vault.enc");
+        assert!(disk_bytes.starts_with(VAULT_MAGIC));
+        assert!(!disk_bytes.windows(7).any(|w| w == b"tok-999"));
+
+        // Reopen with same key succeeds.
         {
-            let mut vault = FileVault::open(&path).expect("reopen vault");
-            assert_eq!(vault.get("srv-1").expect("get").as_deref(), Some("tok-999"));
-            vault.delete("srv-1").expect("delete");
-            assert_eq!(vault.get("srv-1").expect("after delete"), None);
+            let vault = EncryptedVault::open_with_key(&path, key).expect("reopen");
+            assert_eq!(
+                vault.get("srv-legacy").expect("legacy").as_deref(),
+                Some("old-tok-42")
+            );
+            assert_eq!(
+                vault.get("srv-1:u-1").expect("token").as_deref(),
+                Some("tok-999")
+            );
+
+            // Named AAD sealing rejects wrong name.
+            let sealed = vault
+                .seal_named("seerr.cookie", b"connect.sid=abc")
+                .expect("seal");
+            assert_eq!(
+                vault.open_named("seerr.cookie", &sealed).expect("open"),
+                b"connect.sid=abc"
+            );
+            assert!(vault.open_named("wrong.name", &sealed).is_err());
         }
+
+        // Wrong key fails authentication.
+        let mut wrong_key = key;
+        wrong_key[0] ^= 0xff;
+        assert!(EncryptedVault::open_with_key(&path, wrong_key).is_err());
 
         fs::remove_dir_all(&dir).expect("clean test dir");
     }

@@ -43,13 +43,24 @@ pub(crate) fn run() -> Result<()> {
         ],
         &[],
     )?;
-    run_cmd("cargo", &["test", "--workspace"], &[])?;
+    run_cmd(
+        "cargo",
+        &["test", "--workspace"],
+        &[("FINSH_NO_KEYRING", "1")],
+    )?;
     run_cmd("nsh", &["check"], &[])?;
 
-    // Isolate nsh test from any real saved Finsh session on the developer's machine.
+    // Isolate nsh test from any real saved Finsh session or OS keyring on the developer's machine.
     let temp_data = TempDataDir::new()?;
     let xdg_val = temp_data.0.to_string_lossy().into_owned();
-    run_cmd("nsh", &["test"], &[("XDG_DATA_HOME", xdg_val.as_str())])?;
+    run_cmd(
+        "nsh",
+        &["test"],
+        &[
+            ("XDG_DATA_HOME", xdg_val.as_str()),
+            ("FINSH_NO_KEYRING", "1"),
+        ],
+    )?;
 
     println!("xtask check: all checks passed");
     Ok(())

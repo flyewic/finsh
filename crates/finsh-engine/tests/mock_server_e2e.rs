@@ -329,4 +329,56 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).expect("clean test dir");
     }
+
+    #[test]
+    fn e2e_encrypted_vault_persists_seerr_and_ratings_across_restart() {
+        let mock = MockJellyfinServer::spawn(MockConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            latency_ms: 0,
+            quick_connect_auto_approve_polls: 0,
+        })
+        .expect("spawn mock");
+        let dir = std::env::temp_dir().join(format!("finsh-e2e-vault-{}", std::process::id()));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).expect("clean prior dir");
+        }
+        let identity = ClientIdentity {
+            client: "Finsh".to_owned(),
+            device: "Test".to_owned(),
+            device_id: "test-vault".to_owned(),
+            version: "0.1.0".to_owned(),
+        };
+
+        {
+            let mut engine = finsh_engine::NativeEngine::open_native(identity.clone(), &dir)
+                .expect("open native");
+            engine
+                .seerr_auth_plex(mock.base_url(), "plex-oauth-token-123")
+                .expect("seerr plex auth");
+            engine.configure_ratings(
+                Some("tvdb-secret-key".to_owned()),
+                Some("mdblist-secret-key".to_owned()),
+            );
+        }
+
+        // Verify vault.enc is XChaCha20-Poly1305 ciphertext (no plaintext secrets on disk)
+        let raw_vault = std::fs::read(dir.join("vault.enc")).expect("read vault.enc");
+        assert!(raw_vault.starts_with(b"FNSH1"));
+        let raw_lossy = String::from_utf8_lossy(&raw_vault);
+        assert!(!raw_lossy.contains("plex-oauth-token-123"));
+        assert!(!raw_lossy.contains("tvdb-secret-key"));
+        assert!(!raw_lossy.contains("mdblist-secret-key"));
+
+        // Reopen NativeEngine and confirm Seerr session cookie survived restart
+        {
+            let restarted = finsh_engine::NativeEngine::open_native(identity, &dir)
+                .expect("reopen native engine for seerr restore");
+            let discover = restarted
+                .seerr_discover(finsh_engine::SeerrDiscoverKind::Movies, 1)
+                .expect("restored seerr discover");
+            assert_eq!(discover.len(), 2);
+        }
+
+        std::fs::remove_dir_all(&dir).expect("clean test dir");
+    }
 }
