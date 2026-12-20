@@ -10,13 +10,14 @@ import {
   Text,
   untracked,
   Video,
-  type VideoRef,
   View,
 } from "nsh";
 import { Slider } from "nsh/base";
 import { currentWindow, isAvailable as hasWindows } from "nsh/desktop";
 import { episodeCode, clock } from "../format";
 import { InfoPanel } from "../player/InfoPanel";
+import { useMpv } from "../player/backend";
+import { MpvVideo } from "../player/MpvVideo";
 import { pauseMusic } from "../player/music";
 import { createPlayback, QUALITY_OPTIONS } from "../player/playback";
 import { SeekPreview } from "../player/SeekPreview";
@@ -70,8 +71,8 @@ function HudButton(props: { icon: IconName; label: string; keys?: string; hintSi
 
 export function Player(props: { request: PlayRequest }) {
   const { request } = props; // A route's request never changes.
-  let video: VideoRef | undefined;
-  const playback = createPlayback(request, (seconds) => video?.seek(seconds));
+  let seekPlayer: ((seconds: number) => void) | undefined;
+  const playback = createPlayback(request, (seconds) => seekPlayer?.(seconds));
   const muted = signal(false);
   const size = signal<{ width: number; height: number } | null>(null);
   const stalls = signal(0);
@@ -266,29 +267,55 @@ export function Player(props: { request: PlayRequest }) {
     >
       <If when={playback.url()}>
         {(url) => (
-          <Video
-            ref={(node) => (video = node)}
-            testID="player-video"
-            src={url()}
-            paused={playback.paused()}
-            muted={muted()}
-            class="absolute inset-0 object-contain"
-            onLoad={({ duration, size: pixels }) => {
-              size.set(pixels);
-              playback.onLoad(duration);
-            }}
-            onProgress={({ currentTime }) => playback.onProgress(currentTime)}
-            onBuffer={({ isBuffering }) => {
-              // The first one is the video starting.
-              if (isBuffering && playback.status() === "ready") stalls.update((n) => n + 1);
-              playback.onBuffer(isBuffering);
-            }}
-            onError={({ message }) => playback.onError(message)}
-            onEnd={() => {
-              playback.onEnd();
-              startUpNextCountdown();
-            }}
-          />
+          <If
+            when={useMpv()}
+            else={
+              <Video
+                ref={(node) => {
+                  seekPlayer = (seconds) => node?.seek(seconds);
+                }}
+                testID="player-video"
+                src={url()}
+                paused={playback.paused()}
+                muted={muted()}
+                class="absolute inset-0 object-contain"
+                onLoad={({ duration, size: pixels }) => {
+                  size.set(pixels);
+                  playback.onLoad(duration);
+                }}
+                onProgress={({ currentTime }) => playback.onProgress(currentTime)}
+                onBuffer={({ isBuffering }) => {
+                  // The first one is the video starting.
+                  if (isBuffering && playback.status() === "ready") stalls.update((n) => n + 1);
+                  playback.onBuffer(isBuffering);
+                }}
+                onError={({ message }) => playback.onError(message)}
+                onEnd={() => {
+                  playback.onEnd();
+                  startUpNextCountdown();
+                }}
+              />
+            }
+          >
+            <MpvVideo
+              testID="player-video"
+              src={url()}
+              startSec={request.startMs > 0 ? request.startMs / 1000 : 0}
+              paused={playback.paused()}
+              muted={muted()}
+              class="absolute inset-0"
+              onReady={(handle) => {
+                seekPlayer = handle.seek;
+              }}
+              onLoad={({ duration }) => playback.onLoad(duration)}
+              onProgress={({ currentTime }) => playback.onProgress(currentTime)}
+              onError={({ message }) => playback.onError(message)}
+              onEnd={() => {
+                playback.onEnd();
+                startUpNextCountdown();
+              }}
+            />
+          </If>
         )}
       </If>
 

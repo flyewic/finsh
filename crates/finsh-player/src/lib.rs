@@ -1,4 +1,19 @@
-//! Media player abstraction, device profile builders, and mock player backend.
+//! Media player abstraction, device profile builders, mock player, and `libmpv` backend.
+
+#[cfg(not(target_arch = "wasm32"))]
+mod mpv;
+#[cfg(not(target_arch = "wasm32"))]
+mod mpv_ffi;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use mpv::{MpvEngine, MpvEvent, is_mpv_available};
+
+/// On `wasm32`, `libmpv` is never available.
+#[cfg(target_arch = "wasm32")]
+#[must_use]
+pub fn is_mpv_available() -> bool {
+    false
+}
 
 use finsh_core::{ItemId, PlaybackState, PlaybackStatus};
 use thiserror::Error;
@@ -72,6 +87,7 @@ pub struct MockPlayer {
 
 impl MockPlayer {
     /// Creates an idle [`MockPlayer`].
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }

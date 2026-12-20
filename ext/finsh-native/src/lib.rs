@@ -34,13 +34,19 @@ use finsh_engine::{
     HttpJellyfinClient, HttpRatingsClient, HttpSeerrClient, JellyfinClient as _, NativeEngine,
     fetch_home_hub, resolve_server_profile_with_api, urls,
 };
+mod mpv_view;
+
 use nsh_core::prelude::*;
+use nsh_gpu::GpuRegistry as _;
 use serde::Serialize;
 
 /// Exports the `finsh-native` NSH module to TSX.
 #[native_module("finsh-native")]
 fn native(registry: &mut Registry) {
-    registry.module::<FinshMeta>().class::<FinshSession>();
+    registry
+        .module::<FinshMeta>()
+        .class::<FinshSession>()
+        .gpu_renderer("finsh/mpv", mpv_view::MpvGpuRenderer::new);
 }
 
 #[derive(Serialize)]
@@ -267,6 +273,11 @@ impl FinshMeta {
         ServerProfile::new("preview", "Preview", raw)
             .map(|profile| profile.base_url)
             .unwrap_or_default()
+    }
+
+    /// Returns `true` when `libmpv` is dynamically available on this machine.
+    pub fn mpv_available() -> bool {
+        finsh_player::is_mpv_available()
     }
 
     /// Returns the baseline device profile as JSON for inspection and debugging.
