@@ -73,6 +73,112 @@ desc = "Package an installable app (web, linux, macos, windows, ios, android)"
 args = [{ name = "target", default = "web", desc = "Platform to package for" }]
 run = "nsh package --target {{target}}"
 
+[tasks.install]
+desc = "Build and install Finsh to the host (~/.local on Linux with .desktop + icons, ~/Applications on macOS)"
+args = [{ name = "prefix", default = "", desc = "Install prefix on Linux (default: ~/.local)" }]
+run = '''
+set -eu
+os="$(uname -s)"
+case "$os" in
+  Linux)
+    prefix={{prefix}}
+    if [ -z "$prefix" ]; then
+      prefix="${HOME}/.local"
+    fi
+    nsh package --target linux
+    app_dir="${prefix}/lib/finsh"
+    bin_dir="${prefix}/bin"
+    apps_dir="${prefix}/share/applications"
+    icon_svg_dir="${prefix}/share/icons/hicolor/scalable/apps"
+    icon_png_dir="${prefix}/share/icons/hicolor/256x256/apps"
+    meta_dir="${prefix}/share/metainfo"
+
+    rm -rf "$app_dir"
+    mkdir -p "$app_dir" "$bin_dir" "$apps_dir" "$icon_svg_dir" "$icon_png_dir" "$meta_dir"
+    cp -a .nsh/out/Finsh/. "$app_dir/"
+    chmod +x "$app_dir/Finsh"
+    ln -sf "$app_dir/Finsh" "$bin_dir/finsh"
+
+    cp assets/icon/rounded.svg "$icon_svg_dir/dev.finsh.app.svg"
+    if [ -f .nsh/out/Finsh/dev.finsh.app.png ]; then
+      cp .nsh/out/Finsh/dev.finsh.app.png "$icon_png_dir/dev.finsh.app.png"
+    fi
+    if [ -f .nsh/out/Finsh/dev.finsh.app.metainfo.xml ]; then
+      cp .nsh/out/Finsh/dev.finsh.app.metainfo.xml "$meta_dir/dev.finsh.app.metainfo.xml"
+    fi
+
+    cat > "$apps_dir/dev.finsh.app.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Finsh
+GenericName=Media Player
+Comment=Native Jellyfin media client
+Exec=${bin_dir}/finsh %U
+Icon=dev.finsh.app
+StartupWMClass=dev.finsh.app
+Terminal=false
+Categories=AudioVideo;Video;Player;TV;
+Keywords=jellyfin;media;video;movies;shows;music;
+EOF
+
+    if command -v update-desktop-database >/dev/null 2>&1; then
+      update-desktop-database "$apps_dir" 2>/dev/null || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+      gtk-update-icon-cache -f -t "${prefix}/share/icons/hicolor" 2>/dev/null || true
+    fi
+    echo "Installed Finsh to ${bin_dir}/finsh and ${apps_dir}/dev.finsh.app.desktop"
+    ;;
+  Darwin)
+    nsh package --target macos --sign -
+    dest="${HOME}/Applications/Finsh.app"
+    mkdir -p "${HOME}/Applications"
+    rm -rf "$dest"
+    cp -a .nsh/out/Finsh.app "$dest"
+    echo "Installed Finsh to ${dest}"
+    ;;
+  *)
+    echo "Unsupported host OS for install: $os (use 'malm run package <target>')" >&2
+    exit 1
+    ;;
+esac
+'''
+
+[tasks.uninstall]
+desc = "Remove Finsh from the host"
+args = [{ name = "prefix", default = "", desc = "Install prefix on Linux (default: ~/.local)" }]
+run = '''
+set -eu
+os="$(uname -s)"
+case "$os" in
+  Linux)
+    prefix={{prefix}}
+    if [ -z "$prefix" ]; then
+      prefix="${HOME}/.local"
+    fi
+    rm -rf "${prefix}/lib/finsh"
+    rm -f \
+      "${prefix}/bin/finsh" \
+      "${prefix}/share/applications/dev.finsh.app.desktop" \
+      "${prefix}/share/icons/hicolor/scalable/apps/dev.finsh.app.svg" \
+      "${prefix}/share/icons/hicolor/256x256/apps/dev.finsh.app.png" \
+      "${prefix}/share/metainfo/dev.finsh.app.metainfo.xml"
+    if command -v update-desktop-database >/dev/null 2>&1; then
+      update-desktop-database "${prefix}/share/applications" 2>/dev/null || true
+    fi
+    echo "Uninstalled Finsh from ${prefix}"
+    ;;
+  Darwin)
+    rm -rf "${HOME}/Applications/Finsh.app"
+    echo "Uninstalled Finsh from ${HOME}/Applications/Finsh.app"
+    ;;
+  *)
+    echo "Unsupported host OS for uninstall: $os" >&2
+    exit 1
+    ;;
+esac
+'''
+
 [tasks.clean]
 desc = "Clean Cargo and NSH build artifacts"
 run = ["cargo clean", "rm -rf .nsh/out"]
