@@ -108,18 +108,28 @@ pub mod urls {
         media_source_id: &str,
         stream_index: u32,
         format: &str,
+        api_key: Option<&str>,
     ) -> String {
-        finsh_api::subtitle_url(server, item_id, media_source_id, stream_index, format)
+        finsh_api::subtitle_url(
+            server,
+            item_id,
+            media_source_id,
+            stream_index,
+            format,
+            api_key,
+        )
     }
 
     /// Builds a trickplay sprite tile URL.
     pub fn trickplay_tile_url(
         server: &ServerProfile,
         item_id: &ItemId,
+        media_source_id: Option<&str>,
         width: u32,
         tile_index: u32,
+        api_key: Option<&str>,
     ) -> String {
-        finsh_api::trickplay_tile_url(server, item_id, width, tile_index)
+        finsh_api::trickplay_tile_url(server, item_id, media_source_id, width, tile_index, api_key)
     }
 }
 
@@ -185,6 +195,12 @@ where
     /// Returns the currently active authenticated session, if any.
     pub fn session(&self) -> Option<&SessionSummary> {
         self.session.as_ref()
+    }
+
+    /// Returns the active session's Jellyfin access token from the vault, if signed in.
+    pub fn active_access_token(&self) -> Option<String> {
+        let session = self.session.as_ref()?;
+        self.read_session_token(session).ok().flatten()
     }
 
     /// Lists all locally saved server profiles.
@@ -954,12 +970,14 @@ where
         format: &str,
     ) -> Option<String> {
         let server = &self.session.as_ref()?.server;
+        let token = self.active_access_token();
         Some(subtitle_url(
             server,
             item_id,
             media_source_id,
             stream_index,
             format,
+            token.as_deref(),
         ))
     }
 
@@ -967,11 +985,20 @@ where
     pub fn trickplay_tile_url(
         &self,
         item_id: &ItemId,
+        media_source_id: Option<&str>,
         width: u32,
         tile_index: u32,
     ) -> Option<String> {
         let server = &self.session.as_ref()?.server;
-        Some(trickplay_tile_url(server, item_id, width, tile_index))
+        let token = self.active_access_token();
+        Some(trickplay_tile_url(
+            server,
+            item_id,
+            media_source_id,
+            width,
+            tile_index,
+            token.as_deref(),
+        ))
     }
 
     /// Starts playback of a resolved [`PlaybackSource`].
@@ -1172,6 +1199,7 @@ mod tests {
                 subtitle_tracks: vec![],
                 chapters: vec![],
                 provider_ids: std::collections::BTreeMap::new(),
+                trickplay: None,
             })
         }
 

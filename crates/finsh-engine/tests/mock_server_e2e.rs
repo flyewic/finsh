@@ -115,6 +115,7 @@ mod tests {
                 include_item_types: vec![MediaKind::Series],
                 genres: vec!["Anime".to_owned()],
                 is_played: Some(false),
+                is_favorite: None,
                 sort_by: LibrarySort::CommunityRating,
                 sort_order: SortOrder::Descending,
                 start_index: 0,
@@ -437,5 +438,80 @@ mod tests {
         }
 
         std::fs::remove_dir_all(&dir).expect("clean test dir");
+    }
+
+    #[test]
+    fn e2e_favorites_trickplay_and_linux_subtitle_remux() {
+        let (_mock, engine) = spawn_and_sign_in();
+
+        let detail = engine
+            .get_item_detail(&ItemId("mov-dune-part-two".to_owned()))
+            .expect("item detail");
+        let tp = detail.trickplay.expect("trickplay metadata");
+        assert_eq!(tp.width, 320);
+        assert_eq!(tp.tile_width, 5);
+        assert!(
+            engine
+                .subtitle_url(
+                    &ItemId("mov-dune-part-two".to_owned()),
+                    "ms-mov-dune-part-two",
+                    2,
+                    "vtt",
+                )
+                .expect("subtitle url")
+                .contains("api_key=")
+        );
+        assert!(
+            engine
+                .trickplay_tile_url(
+                    &ItemId("mov-dune-part-two".to_owned()),
+                    Some("ms-mov-dune-part-two"),
+                    320,
+                    0,
+                )
+                .expect("trickplay url")
+                .contains("api_key=")
+        );
+
+        // Favorites across all libraries (parent_id: None) + live toggle updates total_count
+        let favs = engine
+            .query_items(&LibraryQuery {
+                is_favorite: Some(true),
+                ..LibraryQuery::default()
+            })
+            .expect("favorites query");
+        assert_eq!(favs.total_count, 2);
+        assert_eq!(favs.items.len(), 2);
+
+        engine
+            .set_favorite(
+                &ItemId("mov-dune-part-two".to_owned()),
+                finsh_core::FavoriteMark::Favorite,
+            )
+            .expect("favorite dune");
+        let favs_after = engine
+            .query_items(&LibraryQuery {
+                is_favorite: Some(true),
+                ..LibraryQuery::default()
+            })
+            .expect("favorites query after toggle");
+        assert_eq!(favs_after.total_count, 3);
+
+        // Linux profile avoids DirectPlay when embedded subtitles exist (remuxes to HLS DirectStream)
+        let linux_plan = engine
+            .resolve_playback(&PlaybackRequest {
+                item_id: ItemId("mov-arrival".to_owned()),
+                device_profile: DeviceProfile::for_linux(finsh_core::LinuxGStreamerCaps {
+                    qtdemux: true,
+                    matroskademux: true,
+                    hevc: true,
+                    flac: true,
+                }),
+                start_position_ms: 0,
+                audio_stream_index: None,
+                subtitle_selection: SubtitleSelection::Off,
+            })
+            .expect("linux playback plan");
+        assert_eq!(linux_plan.play_method, PlayMethod::DirectStream);
     }
 }

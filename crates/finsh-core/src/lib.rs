@@ -306,6 +306,25 @@ pub struct PersonInfo {
     pub primary_image_tag: Option<String>,
 }
 
+/// Trickplay sprite-sheet metadata for timeline scrubbing previews (Jellyfin 10.9+).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrickplayInfo {
+    /// Media source ID this trickplay set belongs to.
+    pub media_source_id: String,
+    /// Single thumbnail width in pixels.
+    pub width: u32,
+    /// Single thumbnail height in pixels.
+    pub height: u32,
+    /// Number of thumbnail columns per sprite tile.
+    pub tile_width: u32,
+    /// Number of thumbnail rows per sprite tile.
+    pub tile_height: u32,
+    /// Total number of thumbnails across all tiles.
+    pub thumbnail_count: u32,
+    /// Milliseconds between consecutive thumbnails.
+    pub interval_ms: u32,
+}
+
 /// Full item details shown on the Item Detail screen.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ItemDetail {
@@ -335,6 +354,8 @@ pub struct ItemDetail {
     pub chapters: Vec<ChapterInfo>,
     /// External metadata provider IDs (`Imdb`, `Tmdb`, `Tvdb`, `AniList`, etc.).
     pub provider_ids: BTreeMap<String, String>,
+    /// Trickplay sprite-sheet metadata for timeline preview scrubbing, if available.
+    pub trickplay: Option<TrickplayInfo>,
 }
 
 /// Sort field for library queries.
@@ -365,23 +386,47 @@ pub enum SortOrder {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryQuery {
     /// Optional parent library/folder ID.
+    #[serde(default)]
     pub parent_id: Option<ItemId>,
     /// Optional search term.
+    #[serde(default)]
     pub search_term: Option<String>,
     /// Item types to include (empty = server default).
+    #[serde(default)]
     pub include_item_types: Vec<MediaKind>,
     /// Optional genre filters.
+    #[serde(default)]
     pub genres: Vec<String>,
     /// Optional watched-state filter (`Some(true)` = watched, `Some(false)` = unwatched).
+    #[serde(default)]
     pub is_played: Option<bool>,
+    /// Optional favorite filter (`Some(true)` = favorites only, `Some(false)` = non-favorites).
+    #[serde(default)]
+    pub is_favorite: Option<bool>,
     /// Sort field.
+    #[serde(default = "default_library_sort")]
     pub sort_by: LibrarySort,
     /// Sort direction.
+    #[serde(default = "default_sort_order")]
     pub sort_order: SortOrder,
     /// Zero-based pagination offset.
+    #[serde(default)]
     pub start_index: u32,
     /// Maximum items to return in this page.
+    #[serde(default = "default_library_limit")]
     pub limit: u32,
+}
+
+const fn default_library_sort() -> LibrarySort {
+    LibrarySort::Name
+}
+
+const fn default_sort_order() -> SortOrder {
+    SortOrder::Ascending
+}
+
+const fn default_library_limit() -> u32 {
+    40
 }
 
 impl Default for LibraryQuery {
@@ -392,6 +437,7 @@ impl Default for LibraryQuery {
             include_item_types: vec![MediaKind::Movie, MediaKind::Series, MediaKind::Album],
             genres: Vec::new(),
             is_played: None,
+            is_favorite: None,
             sort_by: LibrarySort::Name,
             sort_order: SortOrder::Ascending,
             start_index: 0,
@@ -511,6 +557,11 @@ pub struct DeviceProfile {
     pub subtitle_formats: Vec<String>,
     /// Maximum streaming bitrate in bits per second (`None` = unlimited).
     pub max_bitrate_bps: Option<u64>,
+    /// When `true`, avoids direct play if the source contains embedded subtitle tracks
+    /// so players that auto-render embedded subtitles (e.g. Linux GStreamer `playbin`)
+    /// receive a stream-copied HLS remux without text tracks.
+    #[serde(default)]
+    pub strip_embedded_subtitles: bool,
 }
 
 /// Probed GStreamer demuxer and decoder capabilities on Linux.
@@ -561,8 +612,15 @@ impl DeviceProfile {
             direct_play_containers: containers,
             video_codecs,
             audio_codecs,
-            subtitle_formats: vec!["vtt".to_owned(), "srt".to_owned()],
+            subtitle_formats: vec![
+                "vtt".to_owned(),
+                "srt".to_owned(),
+                "subrip".to_owned(),
+                "ass".to_owned(),
+                "ssa".to_owned(),
+            ],
             max_bitrate_bps: None,
+            strip_embedded_subtitles: true,
         }
     }
 
@@ -573,8 +631,15 @@ impl DeviceProfile {
             direct_play_containers: vec!["mp4".to_owned(), "m4v".to_owned()],
             video_codecs: vec!["h264".to_owned(), "hevc".to_owned()],
             audio_codecs: vec!["aac".to_owned(), "mp3".to_owned(), "flac".to_owned()],
-            subtitle_formats: vec!["vtt".to_owned(), "srt".to_owned()],
+            subtitle_formats: vec![
+                "vtt".to_owned(),
+                "srt".to_owned(),
+                "subrip".to_owned(),
+                "ass".to_owned(),
+                "ssa".to_owned(),
+            ],
             max_bitrate_bps: None,
+            strip_embedded_subtitles: false,
         }
     }
 
@@ -588,6 +653,7 @@ impl DeviceProfile {
                 audio_codecs: vec!["aac".to_owned(), "opus".to_owned(), "mp3".to_owned()],
                 subtitle_formats: vec!["vtt".to_owned()],
                 max_bitrate_bps: Some(40_000_000),
+                strip_embedded_subtitles: false,
             },
             "mpv" => Self {
                 name: "Finsh mpv".to_owned(),
@@ -624,6 +690,7 @@ impl DeviceProfile {
                     "dvdsub".to_owned(),
                 ],
                 max_bitrate_bps: None,
+                strip_embedded_subtitles: false,
             },
             "ios" | "macos" => Self {
                 name: format!("Finsh {platform}"),
@@ -638,6 +705,7 @@ impl DeviceProfile {
                 ],
                 subtitle_formats: vec!["vtt".to_owned(), "srt".to_owned()],
                 max_bitrate_bps: None,
+                strip_embedded_subtitles: false,
             },
             _ => Self::baseline(format!("Finsh {platform}")),
         }
