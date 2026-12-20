@@ -10,12 +10,21 @@ use finsh_api::{
     trickplay_tile_url,
 };
 use finsh_core::{
-    AccountProfile, ClientIdentity, HomeHub, ItemDetail, ItemId, LibraryLatest, LibraryQuery,
-    LibraryView, MediaItem, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest,
-    PlaybackState, PublicUser, QuickConnectState, ServerId, ServerInfo, ServerProfile,
-    SessionSummary, UserId, account_vault_key,
+    AccountProfile, ClientIdentity, ExternalRatings, FavoriteMark, HomeHub, ItemDetail, ItemId,
+    LibraryLatest, LibraryQuery, LibraryView, MediaItem, MediaKind, MediaSegment, PagedResult,
+    PlaybackPlan, PlaybackReport, PlaybackRequest, PlaybackState, PlayedMark, PublicUser,
+    QuickConnectState, SeerrItem, SeerrMediaType, SeerrRequest, ServerId, ServerInfo,
+    ServerProfile, SessionSummary, UserId, account_vault_key,
 };
 use finsh_player::{MediaPlayer, MockPlayer, PlaybackSource, PlayerError};
+use finsh_ratings::RatingsError;
+#[cfg(not(target_arch = "wasm32"))]
+use finsh_ratings::{HttpRatingsClient, RatingsConfig};
+use finsh_seerr::SeerrError;
+#[cfg(not(target_arch = "wasm32"))]
+pub use finsh_seerr::{DiscoverKind as SeerrDiscoverKind, PlexPin};
+#[cfg(not(target_arch = "wasm32"))]
+use finsh_seerr::{HttpSeerrClient, SeerrConfig};
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_store::SqliteStore;
 use finsh_store::{CacheStore, StoreError};
@@ -42,6 +51,15 @@ pub enum EngineError {
     /// Media player error.
     #[error(transparent)]
     Player(#[from] PlayerError),
+    /// Seerr integration error.
+    #[error(transparent)]
+    Seerr(#[from] SeerrError),
+    /// External ratings error.
+    #[error(transparent)]
+    Ratings(#[from] RatingsError),
+    /// Seerr is not configured yet.
+    #[error("seerr is not configured")]
+    SeerrNotConfigured,
 }
 
 /// Lock-free Jellyfin URL builders that only need a [`ServerProfile`].
@@ -102,6 +120,10 @@ pub struct Engine<A, S, V, P> {
     vault: V,
     player: P,
     session: Option<SessionSummary>,
+    #[cfg(not(target_arch = "wasm32"))]
+    seerr: Option<HttpSeerrClient>,
+    #[cfg(not(target_arch = "wasm32"))]
+    ratings: HttpRatingsClient,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -136,6 +158,10 @@ where
             vault,
             player,
             session: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            seerr: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ratings: HttpRatingsClient::new(RatingsConfig::default()),
         }
     }
 
@@ -507,6 +533,226 @@ where
         Ok(self.api.report_playback_stopped(&server, &token, report)?)
     }
 
+    /// Marks an item played or unplayed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn set_played(&self, item_id: &ItemId, mark: PlayedMark) -> Result<(), EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .set_played(&server, &token, &user_id, item_id, mark)?)
+    }
+
+    /// Marks an item favorite or unfavorite.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn set_favorite(&self, item_id: &ItemId, mark: FavoriteMark) -> Result<(), EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .set_favorite(&server, &token, &user_id, item_id, mark)?)
+    }
+
+    /// Lists similar items ("More Like This") for `item_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn get_similar_items(
+        &self,
+        item_id: &ItemId,
+        limit: usize,
+    ) -> Result<Vec<MediaItem>, EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .get_similar_items(&server, &token, &user_id, item_id, limit)?)
+    }
+
+    /// Lists movies and series featuring `person_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn get_person_items(
+        &self,
+        person_id: &ItemId,
+        limit: usize,
+    ) -> Result<Vec<MediaItem>, EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .get_person_items(&server, &token, &user_id, person_id, limit)?)
+    }
+
+    /// Fetches timed intro/outro/recap segments for `item_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn get_media_segments(&self, item_id: &ItemId) -> Result<Vec<MediaSegment>, EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.get_media_segments(&server, &token, item_id)?)
+    }
+
+    /// Configures a Seerr / Jellyseerr / Overseerr server connection using an API key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Seerr`] if the URL is invalid.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn configure_seerr(&mut self, base_url: &str, api_key: &str) -> Result<(), EngineError> {
+        let cfg = SeerrConfig::new(base_url, api_key)?;
+        self.seerr = Some(HttpSeerrClient::new(cfg));
+        Ok(())
+    }
+
+    /// Initiates a Plex OAuth PIN for "Sign in with Plex" on Seerr.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Seerr`] if `plex.tv` fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_initiate_plex_pin(client_id: &str) -> Result<PlexPin, EngineError> {
+        Ok(HttpSeerrClient::initiate_plex_pin(client_id)?)
+    }
+
+    /// Polls a Plex OAuth PIN until `auth_token` is granted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Seerr`] if `plex.tv` fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_poll_plex_pin(client_id: &str, pin_id: u64) -> Result<PlexPin, EngineError> {
+        Ok(HttpSeerrClient::poll_plex_pin(client_id, pin_id)?)
+    }
+
+    /// Signs into Seerr with a Plex OAuth token (`POST /api/v1/auth/plex`) and caches `connect.sid`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Seerr`] on auth or network failure.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_auth_plex(&mut self, base_url: &str, plex_token: &str) -> Result<(), EngineError> {
+        let client = HttpSeerrClient::authenticate_plex(base_url, plex_token)?;
+        self.seerr = Some(client);
+        Ok(())
+    }
+
+    /// Signs into Seerr with a local email and password (`POST /api/v1/auth/local`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Seerr`] on auth or network failure.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_auth_local(
+        &mut self,
+        base_url: &str,
+        email: &str,
+        password: &str,
+    ) -> Result<(), EngineError> {
+        let client = HttpSeerrClient::authenticate_local(base_url, email, password)?;
+        self.seerr = Some(client);
+        Ok(())
+    }
+
+    /// Signs into Seerr with Jellyfin credentials (`POST /api/v1/auth/jellyfin`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Seerr`] on auth or network failure.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_auth_jellyfin(
+        &mut self,
+        base_url: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<(), EngineError> {
+        let client = HttpSeerrClient::authenticate_jellyfin(base_url, username, password)?;
+        self.seerr = Some(client);
+        Ok(())
+    }
+
+    /// Fetches a Seerr discover feed (`movies`, `tv`, or `trending`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if Seerr is unconfigured or the request fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_discover(
+        &self,
+        kind: SeerrDiscoverKind,
+        page: u32,
+    ) -> Result<Vec<SeerrItem>, EngineError> {
+        let client = self.seerr.as_ref().ok_or(EngineError::SeerrNotConfigured)?;
+        Ok(client.discover(kind, page)?)
+    }
+
+    /// Searches Seerr across movies and TV shows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if Seerr is unconfigured or the request fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_search(&self, query: &str, page: u32) -> Result<Vec<SeerrItem>, EngineError> {
+        let client = self.seerr.as_ref().ok_or(EngineError::SeerrNotConfigured)?;
+        Ok(client.search(query, page)?)
+    }
+
+    /// Submits a Seerr media request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if Seerr is unconfigured or the request fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_request(
+        &self,
+        media_type: SeerrMediaType,
+        tmdb_id: u64,
+        seasons: &[u32],
+    ) -> Result<SeerrRequest, EngineError> {
+        let client = self.seerr.as_ref().ok_or(EngineError::SeerrNotConfigured)?;
+        Ok(client.request_media(media_type, tmdb_id, seasons)?)
+    }
+
+    /// Lists Seerr media requests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if Seerr is unconfigured or the request fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_list_requests(&self, take: u32) -> Result<Vec<SeerrRequest>, EngineError> {
+        let client = self.seerr.as_ref().ok_or(EngineError::SeerrNotConfigured)?;
+        Ok(client.list_requests(take)?)
+    }
+
+    /// Configures optional external ratings keys (TVDB v4 and MDBList).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn configure_ratings(
+        &mut self,
+        tvdb_api_key: Option<String>,
+        mdblist_api_key: Option<String>,
+    ) {
+        self.ratings = HttpRatingsClient::new(RatingsConfig {
+            tvdb_api_key,
+            mdblist_api_key,
+        });
+    }
+
+    /// Fetches merged external ratings (TVDB, IMDb, RT, Metacritic, AniList) from `provider_ids`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn fetch_external_ratings(
+        &self,
+        kind: MediaKind,
+        provider_ids: &std::collections::BTreeMap<String, String>,
+    ) -> ExternalRatings {
+        self.ratings.fetch(kind, provider_ids)
+    }
+
     /// Builds a primary poster image URL for the active server.
     pub fn primary_image_url(
         &self,
@@ -824,6 +1070,59 @@ mod tests {
         ) -> Result<(), ApiError> {
             Ok(())
         }
+
+        fn set_played(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _user_id: &UserId,
+            _item_id: &ItemId,
+            _mark: PlayedMark,
+        ) -> Result<(), ApiError> {
+            Ok(())
+        }
+
+        fn set_favorite(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _user_id: &UserId,
+            _item_id: &ItemId,
+            _mark: FavoriteMark,
+        ) -> Result<(), ApiError> {
+            Ok(())
+        }
+
+        fn get_similar_items(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _user_id: &UserId,
+            _item_id: &ItemId,
+            _limit: usize,
+        ) -> Result<Vec<MediaItem>, ApiError> {
+            Ok(vec![])
+        }
+
+        fn get_person_items(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _user_id: &UserId,
+            _person_id: &ItemId,
+            _limit: usize,
+        ) -> Result<Vec<MediaItem>, ApiError> {
+            Ok(vec![])
+        }
+
+        fn get_media_segments(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _item_id: &ItemId,
+        ) -> Result<Vec<MediaSegment>, ApiError> {
+            Ok(vec![])
+        }
     }
 
     fn sample_movie() -> MediaItem {
@@ -836,6 +1135,7 @@ mod tests {
             runtime_ms: Some(9_300_000),
             resume_ms: 1_200_000,
             played: false,
+            is_favorite: false,
             unplayed_count: None,
             season_number: None,
             episode_number: None,

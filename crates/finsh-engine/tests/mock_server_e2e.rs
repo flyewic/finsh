@@ -284,6 +284,47 @@ mod tests {
                 .switch_account(&alice_acc.server.id, &alice_acc.user_id)
                 .expect("switch to alice");
             assert_eq!(switched.username, "alice");
+
+            // Daily-driver actions: played, favorite, similar, person items, media segments
+            restored
+                .set_favorite(
+                    &ItemId("mov-dune-part-two".to_owned()),
+                    finsh_core::FavoriteMark::Favorite,
+                )
+                .expect("set favorite");
+            let dune = restored
+                .get_item_detail(&ItemId("mov-dune-part-two".to_owned()))
+                .expect("dune detail");
+            assert!(dune.item.is_favorite);
+
+            let similar = restored
+                .get_similar_items(&ItemId("mov-dune-part-two".to_owned()), 5)
+                .expect("similar items");
+            assert_ne!(similar.len(), 0);
+
+            let by_denis = restored
+                .get_person_items(&ItemId("p-villeneuve".to_owned()), 10)
+                .expect("person items");
+            assert_eq!(by_denis.len(), 3);
+
+            let segments = restored
+                .get_media_segments(&ItemId("ep-severance-s1e2".to_owned()))
+                .expect("media segments");
+            assert_eq!(segments.len(), 2);
+            assert_eq!(segments[0].kind, finsh_core::MediaSegmentKind::Intro);
+
+            // Seerr integration against mock server
+            restored
+                .configure_seerr(mock.base_url(), "mock-key")
+                .expect("configure seerr");
+            let discover = restored
+                .seerr_discover(finsh_engine::SeerrDiscoverKind::Trending, 1)
+                .expect("seerr discover");
+            assert_eq!(discover.len(), 2);
+            let req = restored
+                .seerr_request(finsh_core::SeerrMediaType::Movie, 912_649, &[])
+                .expect("seerr request");
+            assert_eq!(req.tmdb_id, 912_649);
         }
 
         std::fs::remove_dir_all(&dir).expect("clean test dir");

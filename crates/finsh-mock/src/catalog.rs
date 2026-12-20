@@ -74,6 +74,7 @@ pub(crate) struct MockChapter {
 pub(crate) struct MockUserData {
     pub(crate) playback_position_ticks: u64,
     pub(crate) played: bool,
+    pub(crate) is_favorite: bool,
     pub(crate) unplayed_item_count: Option<u32>,
 }
 
@@ -518,6 +519,7 @@ fn movie(
         user_data: MockUserData {
             playback_position_ticks: ms_to_ticks(resume_min * 60_000),
             played: false,
+            is_favorite: id == "mov-blade-runner-2049",
             unplayed_item_count: None,
         },
         image_tags,
@@ -622,6 +624,7 @@ fn series(
         user_data: MockUserData {
             playback_position_ticks: 0,
             played: false,
+            is_favorite: id == "ser-severance",
             unplayed_item_count: Some(unplayed_count),
         },
         image_tags,
@@ -667,6 +670,7 @@ fn season(
         user_data: MockUserData {
             playback_position_ticks: 0,
             played: false,
+            is_favorite: id == "ser-severance",
             unplayed_item_count: Some(unplayed_count),
         },
         image_tags,
@@ -725,6 +729,7 @@ fn episode(
         user_data: MockUserData {
             playback_position_ticks: ms_to_ticks(resume_min * 60_000),
             played: matches!(watch_state, WatchState::Played),
+            is_favorite: false,
             unplayed_item_count: None,
         },
         image_tags,
@@ -778,6 +783,7 @@ fn album(
         user_data: MockUserData {
             playback_position_ticks: 0,
             played: false,
+            is_favorite: false,
             unplayed_item_count: None,
         },
         image_tags,

@@ -3,16 +3,17 @@
 use std::time::Duration;
 
 use finsh_core::{
-    ClientIdentity, ItemDetail, ItemId, LibraryQuery, LibrarySort, LibraryView, MediaItem,
-    MediaKind, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, PublicUser,
-    QuickConnectState, ServerInfo, ServerProfile, SortOrder, UserId,
+    ClientIdentity, FavoriteMark, ItemDetail, ItemId, LibraryQuery, LibrarySort, LibraryView,
+    MediaItem, MediaKind, MediaSegment, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest,
+    PlayedMark, PublicUser, QuickConnectState, ServerInfo, ServerProfile, SortOrder, UserId,
 };
 use serde::de::DeserializeOwned;
 
 use crate::dto::{
     AuthenticateByNameRequest, AuthenticateQuickConnectRequest, AuthenticationResultDto,
-    BaseItemDto, ItemsEnvelopeDto, PlaybackInfoRequestDto, PlaybackInfoResponseDto,
-    PlaybackReportDto, PublicSystemInfoDto, PublicUserDto, QuickConnectDto,
+    BaseItemDto, ItemsEnvelopeDto, MediaSegmentsEnvelopeDto, PlaybackInfoRequestDto,
+    PlaybackInfoResponseDto, PlaybackReportDto, PublicSystemInfoDto, PublicUserDto,
+    QuickConnectDto,
 };
 use crate::{ApiError, AuthResult, JellyfinClient};
 
@@ -100,16 +101,40 @@ impl HttpJellyfinClient {
             .header("Content-Type", "application/json")
             .send(payload)
             .map_err(|err| ApiError::Network(err.to_string()))?;
-        let status = response.status().as_u16();
-        if status == 401 || status == 403 {
-            return Err(ApiError::Unauthorized);
-        }
-        if !(200..300).contains(&status) {
-            let body_text = response.body_mut().read_to_string().unwrap_or_default();
-            return Err(ApiError::Protocol(format!("HTTP {status}: {body_text}")));
-        }
-        Ok(())
+        check_empty_status(&mut response)
     }
+
+    fn post_empty_status(&self, url: &str, token: &str) -> Result<(), ApiError> {
+        let mut response = self
+            .agent
+            .post(url)
+            .header("Authorization", self.auth_header(Some(token)))
+            .send_empty()
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        check_empty_status(&mut response)
+    }
+
+    fn delete_empty_status(&self, url: &str, token: &str) -> Result<(), ApiError> {
+        let mut response = self
+            .agent
+            .delete(url)
+            .header("Authorization", self.auth_header(Some(token)))
+            .call()
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        check_empty_status(&mut response)
+    }
+}
+
+fn check_empty_status(response: &mut ureq::http::Response<ureq::Body>) -> Result<(), ApiError> {
+    let status = response.status().as_u16();
+    if status == 401 || status == 403 {
+        return Err(ApiError::Unauthorized);
+    }
+    if !(200..300).contains(&status) {
+        let body_text = response.body_mut().read_to_string().unwrap_or_default();
+        return Err(ApiError::Protocol(format!("HTTP {status}: {body_text}")));
+    }
+    Ok(())
 }
 
 fn decode_response<T: DeserializeOwned>(
@@ -439,5 +464,94 @@ impl JellyfinClient for HttpJellyfinClient {
         let url = format!("{}/Sessions/Playing/Stopped", server.base_url);
         let dto = PlaybackReportDto::from(report);
         self.post_no_content(&url, access_token, &dto)
+    }
+
+    fn set_played(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        item_id: &ItemId,
+        mark: PlayedMark,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/Users/{}/PlayedItems/{}",
+            server.base_url, user_id.0, item_id.0
+        );
+        match mark {
+            PlayedMark::Played => self.post_empty_status(&url, access_token),
+            PlayedMark::Unplayed => self.delete_empty_status(&url, access_token),
+        }
+    }
+
+    fn set_favorite(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        item_id: &ItemId,
+        mark: FavoriteMark,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/Users/{}/FavoriteItems/{}",
+            server.base_url, user_id.0, item_id.0
+        );
+        match mark {
+            FavoriteMark::Favorite => self.post_empty_status(&url, access_token),
+            FavoriteMark::Unfavorite => self.delete_empty_status(&url, access_token),
+        }
+    }
+
+    fn get_similar_items(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        item_id: &ItemId,
+        limit: usize,
+    ) -> Result<Vec<MediaItem>, ApiError> {
+        let url = format!(
+            "{}/Items/{}/Similar?UserId={}&Limit={limit}&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
+            server.base_url, item_id.0, user_id.0
+        );
+        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
+        Ok(envelope
+            .items
+            .into_iter()
+            .map(BaseItemDto::into_media_item)
+            .collect())
+    }
+
+    fn get_person_items(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        person_id: &ItemId,
+        limit: usize,
+    ) -> Result<Vec<MediaItem>, ApiError> {
+        let url = format!(
+            "{}/Users/{}/Items?PersonIds={}&Recursive=true&IncludeItemTypes=Movie,Series&Limit={limit}&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
+            server.base_url,
+            user_id.0,
+            urlencoding::encode(&person_id.0)
+        );
+        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
+        Ok(envelope
+            .items
+            .into_iter()
+            .map(BaseItemDto::into_media_item)
+            .collect())
+    }
+
+    fn get_media_segments(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        item_id: &ItemId,
+    ) -> Result<Vec<MediaSegment>, ApiError> {
+        let url = format!("{}/MediaSegments/{}", server.base_url, item_id.0);
+        let envelope: MediaSegmentsEnvelopeDto = self.get_json(&url, Some(access_token))?;
+        Ok(envelope.items.into_iter().map(MediaSegment::from).collect())
     }
 }

@@ -273,6 +273,8 @@ pub struct MediaItem {
     pub resume_ms: u64,
     /// Whether the user has marked this item played.
     pub played: bool,
+    /// Whether the user has favorited this item.
+    pub is_favorite: bool,
     /// Number of unwatched episodes/items (for Series/Seasons).
     pub unplayed_count: Option<u32>,
     /// Season index number for Seasons and Episodes.
@@ -661,6 +663,138 @@ pub struct ChapterInfo {
     pub name: String,
     /// Start offset in milliseconds.
     pub start_ms: u64,
+}
+
+/// Played toggle action for `POST`/`DELETE /Users/{id}/PlayedItems/{itemId}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayedMark {
+    /// Mark item as watched.
+    Played,
+    /// Mark item as unwatched.
+    Unplayed,
+}
+
+/// Favorite toggle action for `POST`/`DELETE /Users/{id}/FavoriteItems/{itemId}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FavoriteMark {
+    /// Add item to favorites.
+    Favorite,
+    /// Remove item from favorites.
+    Unfavorite,
+}
+
+/// Jellyfin 10.10+ media segment category for Skip Intro / Skip Credits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaSegmentKind {
+    /// Opening title sequence.
+    Intro,
+    /// End credits / outro.
+    Outro,
+    /// "Previously on..." recap.
+    Recap,
+    /// Next-episode preview.
+    Preview,
+    /// Commercial break.
+    Commercial,
+    /// Any other segment type.
+    Unknown,
+}
+
+/// Timed segment within a playable item (`GET /MediaSegments/{itemId}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaSegment {
+    /// Segment classification.
+    pub kind: MediaSegmentKind,
+    /// Segment start offset in milliseconds.
+    pub start_ms: u64,
+    /// Segment end offset in milliseconds.
+    pub end_ms: u64,
+}
+
+/// Media category used by Seerr (Jellyseerr / Overseerr / Seerr).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeerrMediaType {
+    /// Feature film.
+    Movie,
+    /// Television series.
+    Tv,
+}
+
+/// Availability / request lifecycle status reported by Seerr.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeerrStatus {
+    /// Not yet requested or in library.
+    Unknown,
+    /// Request awaiting admin approval.
+    Pending,
+    /// Approved and downloading/processing.
+    Processing,
+    /// Some seasons/episodes are available.
+    PartiallyAvailable,
+    /// Fully available on Jellyfin.
+    Available,
+}
+
+/// Discover or search item returned by Seerr.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeerrItem {
+    /// TMDB identifier.
+    pub tmdb_id: u64,
+    /// Movie or TV series.
+    pub media_type: SeerrMediaType,
+    /// Display title.
+    pub title: String,
+    /// Release year, if known.
+    pub year: Option<u16>,
+    /// Plot synopsis.
+    pub overview: Option<String>,
+    /// Full poster URL, if available.
+    pub poster_url: Option<String>,
+    /// TMDB vote average (0..=10).
+    pub rating: Option<f32>,
+    /// Availability / request status.
+    pub status: SeerrStatus,
+}
+
+/// Media request entry returned by Seerr (`GET /api/v1/request`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeerrRequest {
+    /// Seerr request ID.
+    pub id: u64,
+    /// TMDB ID of requested media.
+    pub tmdb_id: u64,
+    /// Movie or TV series.
+    pub media_type: SeerrMediaType,
+    /// Current request status.
+    pub status: SeerrStatus,
+    /// Display name of requester, if present.
+    pub requested_by: Option<String>,
+}
+
+/// External multi-source ratings (TVDB, IMDb, Rotten Tomatoes, Metacritic, TMDB, AniList).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExternalRatings {
+    /// TVDB score (0..=10 or normalized).
+    pub tvdb_score: Option<f32>,
+    /// IMDb score (0..=10).
+    pub imdb_score: Option<f32>,
+    /// IMDb vote count.
+    pub imdb_votes: Option<u64>,
+    /// Rotten Tomatoes Tomatometer (0..=100).
+    pub rotten_tomatoes_critics: Option<u8>,
+    /// Rotten Tomatoes Audience Score (0..=100).
+    pub rotten_tomatoes_audience: Option<u8>,
+    /// Metacritic Metascore (0..=100).
+    pub metacritic: Option<u8>,
+    /// TMDB user score (0..=10).
+    pub tmdb_score: Option<f32>,
+    /// AniList score (0..=100).
+    pub anilist_score: Option<u8>,
 }
 
 /// Subtitle track selection mode for `PlaybackInfo` negotiation.

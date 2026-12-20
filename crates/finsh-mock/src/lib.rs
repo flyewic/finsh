@@ -153,6 +153,7 @@ fn serve_loop(
 fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &MockConfig) {
     let method = req.method().clone();
     let is_head = method == Method::Head;
+    let is_post = method == Method::Post;
     let full_url = req.url().to_owned();
     let range_header = req
         .headers()
@@ -377,6 +378,150 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
         ) => {
             handle_playback_report(req, state, &body);
         }
+        (Method::Post | Method::Delete, ["Users", _user_id, "PlayedItems", item_id]) => {
+            if let Ok(mut guard) = state.lock()
+                && let Some(item) = guard.items.iter_mut().find(|i| i.id == *item_id)
+            {
+                item.user_data.played = is_post;
+                if is_post {
+                    item.user_data.playback_position_ticks = 0;
+                }
+            }
+            respond_empty(req, 200);
+        }
+        (Method::Post | Method::Delete, ["Users", _user_id, "FavoriteItems", item_id]) => {
+            if let Ok(mut guard) = state.lock()
+                && let Some(item) = guard.items.iter_mut().find(|i| i.id == *item_id)
+            {
+                item.user_data.is_favorite = is_post;
+            }
+            respond_empty(req, 200);
+        }
+        (Method::Get, ["Items", item_id, "Similar"]) => {
+            let limit = parse_usize(query.get("Limit"), 12);
+            let items: Vec<MockItem> = state
+                .lock()
+                .map(|g| {
+                    g.items
+                        .iter()
+                        .filter(|i| {
+                            i.id != *item_id && matches!(i.item_type.as_str(), "Movie" | "Series")
+                        })
+                        .take(limit)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            respond_json(
+                req,
+                200,
+                &json!({
+                    "Items": items,
+                    "TotalRecordCount": items.len(),
+                    "StartIndex": 0
+                }),
+            );
+        }
+        (Method::Get, ["MediaSegments", _item_id]) => {
+            respond_json(
+                req,
+                200,
+                &json!({
+                    "Items": [
+                        { "Type": "Intro", "StartTicks": 100_000_000_u64, "EndTicks": 280_000_000_u64 },
+                        { "Type": "Outro", "StartTicks": 1_050_000_000_u64, "EndTicks": 1_200_000_000_u64 }
+                    ]
+                }),
+            );
+        }
+        (Method::Post, ["api", "v1", "auth", "plex" | "local" | "jellyfin"]) => {
+            let mut resp = Response::from_string(r#"{"id":1,"displayName":"Alice"}"#)
+                .with_status_code(StatusCode(200));
+            if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]) {
+                resp = resp.with_header(h);
+            }
+            if let Ok(h) = Header::from_bytes(
+                &b"Set-Cookie"[..],
+                &b"connect.sid=mock-seerr-sid; Path=/; HttpOnly"[..],
+            ) {
+                resp = resp.with_header(h);
+            }
+            for h in cors_headers() {
+                resp = resp.with_header(h);
+            }
+            drop(req.respond(resp));
+        }
+        (
+            Method::Get,
+            ["api", "v1", "discover", "movies" | "tv" | "trending"] | ["api", "v1", "search"],
+        ) => {
+            let term = query.get("query").map(|s| s.to_lowercase());
+            let mut results = vec![
+                json!({
+                    "id": 912_649,
+                    "mediaType": "movie",
+                    "title": "Project Hail Mary",
+                    "releaseDate": "2026-03-20",
+                    "overview": "An astronaut wakes up alone on a spacecraft with no memory of how he got there.",
+                    "posterPath": "/project-hail-mary.jpg",
+                    "voteAverage": 8.4,
+                    "mediaInfo": { "status": 1 }
+                }),
+                json!({
+                    "id": 139_912,
+                    "mediaType": "tv",
+                    "name": "Neuromancer",
+                    "firstAirDate": "2026-09-01",
+                    "overview": "A washed-up console cowboy is hired for one last hack.",
+                    "posterPath": "/neuromancer.jpg",
+                    "voteAverage": 8.2,
+                    "mediaInfo": { "status": 2 }
+                }),
+            ];
+            if let Some(q) = term {
+                results.retain(|v| {
+                    v.get("title")
+                        .or_else(|| v.get("name"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.to_lowercase().contains(&q))
+                });
+            }
+            respond_json(req, 200, &json!({ "results": results }));
+        }
+        (Method::Post, ["api", "v1", "request"]) => {
+            let req_val: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let mt = req_val
+                .get("mediaType")
+                .and_then(Value::as_str)
+                .unwrap_or("movie");
+            let tmdb_id = req_val.get("mediaId").and_then(Value::as_u64).unwrap_or(0);
+            respond_json(
+                req,
+                201,
+                &json!({
+                    "id": 42,
+                    "status": 2,
+                    "type": mt,
+                    "media": { "tmdbId": tmdb_id },
+                    "requestedBy": { "displayName": "Alice" }
+                }),
+            );
+        }
+        (Method::Get, ["api", "v1", "request"]) => {
+            respond_json(
+                req,
+                200,
+                &json!({
+                    "results": [{
+                        "id": 42,
+                        "status": 2,
+                        "type": "movie",
+                        "media": { "tmdbId": 912_649 },
+                        "requestedBy": { "displayName": "Alice" }
+                    }]
+                }),
+            );
+        }
         (Method::Get, ["Items", item_id, "Images", "Primary"]) => {
             let kind = if item_id.starts_with("p-") || item_id.starts_with("alb-") {
                 ArtworkKind::Square
@@ -586,6 +731,7 @@ fn handle_query_items(
     query: &BTreeMap<String, String>,
 ) {
     let parent_id = query.get("ParentId").map(String::as_str);
+    let person_id = query.get("PersonIds").map(String::as_str);
     let search_term = query.get("SearchTerm").map(|s| s.to_lowercase());
     let include_types: Vec<String> = query
         .get("IncludeItemTypes")
@@ -650,7 +796,10 @@ fn handle_query_items(
                         });
                     let played_ok =
                         is_played_filter.is_none_or(|wanted| item.user_data.played == wanted);
-                    type_ok && parent_ok && search_ok && genre_ok && played_ok
+                    let person_ok = person_id.is_none_or(|pid| {
+                        item.people.iter().any(|person| person.id.as_str() == pid)
+                    });
+                    type_ok && parent_ok && search_ok && genre_ok && played_ok && person_ok
                 })
                 .cloned()
                 .collect()
