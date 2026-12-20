@@ -1,0 +1,277 @@
+//! Native synchronous HTTP implementation of [`JellyfinClient`] backed by `ureq`.
+
+use std::time::Duration;
+
+use finsh_core::{
+    ClientIdentity, ItemDetail, ItemId, LibraryQuery, LibrarySort, LibraryView, MediaItem,
+    PagedResult, QuickConnectState, ServerInfo, ServerProfile, SortOrder, UserId,
+};
+use serde::de::DeserializeOwned;
+
+use crate::dto::{
+    AuthenticateByNameRequest, AuthenticateQuickConnectRequest, AuthenticationResultDto,
+    BaseItemDto, ItemsEnvelopeDto, PublicSystemInfoDto, QuickConnectDto,
+};
+use crate::{ApiError, AuthResult, JellyfinClient};
+
+/// Native HTTP Jellyfin client using `ureq` + `rustls`.
+#[derive(Debug, Clone)]
+pub struct HttpJellyfinClient {
+    agent: ureq::Agent,
+    identity: ClientIdentity,
+}
+
+impl HttpJellyfinClient {
+    /// Creates an [`HttpJellyfinClient`] with sensible default timeouts.
+    pub fn new(identity: ClientIdentity) -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .http_status_as_error(false)
+            .build();
+        Self {
+            agent: ureq::Agent::new_with_config(config),
+            identity,
+        }
+    }
+
+    fn auth_header(&self, token: Option<&str>) -> String {
+        self.identity.authorization_header(token)
+    }
+
+    fn get_json<T: DeserializeOwned>(&self, url: &str, token: Option<&str>) -> Result<T, ApiError> {
+        let mut response = self
+            .agent
+            .get(url)
+            .header("Authorization", self.auth_header(token))
+            .header("Accept", "application/json")
+            .call()
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        decode_response(&mut response)
+    }
+
+    fn post_json<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        body: &B,
+    ) -> Result<T, ApiError> {
+        let payload =
+            serde_json::to_string(body).map_err(|err| ApiError::Protocol(err.to_string()))?;
+        let mut response = self
+            .agent
+            .post(url)
+            .header("Authorization", self.auth_header(token))
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .send(payload)
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        decode_response(&mut response)
+    }
+
+    fn post_empty<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        token: Option<&str>,
+    ) -> Result<T, ApiError> {
+        let mut response = self
+            .agent
+            .post(url)
+            .header("Authorization", self.auth_header(token))
+            .header("Accept", "application/json")
+            .send_empty()
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        decode_response(&mut response)
+    }
+}
+
+fn decode_response<T: DeserializeOwned>(
+    response: &mut ureq::http::Response<ureq::Body>,
+) -> Result<T, ApiError> {
+    let status = response.status().as_u16();
+    if status == 401 || status == 403 {
+        return Err(ApiError::Unauthorized);
+    }
+    let body = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|err| ApiError::Network(err.to_string()))?;
+    if !(200..300).contains(&status) {
+        return Err(ApiError::Protocol(format!("HTTP {status}: {body}")));
+    }
+    serde_json::from_str(&body).map_err(|err| ApiError::Protocol(err.to_string()))
+}
+
+impl JellyfinClient for HttpJellyfinClient {
+    fn get_public_info(&self, server: &ServerProfile) -> Result<ServerInfo, ApiError> {
+        let url = format!("{}/System/Info/Public", server.base_url);
+        let dto: PublicSystemInfoDto = self.get_json(&url, None)?;
+        Ok(dto.into())
+    }
+
+    fn authenticate_by_name(
+        &self,
+        server: &ServerProfile,
+        username: &str,
+        password: &str,
+    ) -> Result<AuthResult, ApiError> {
+        let url = format!("{}/Users/AuthenticateByName", server.base_url);
+        let req = AuthenticateByNameRequest {
+            username,
+            pw: password,
+        };
+        let dto: AuthenticationResultDto = self.post_json(&url, None, &req)?;
+        Ok(dto.into())
+    }
+
+    fn initiate_quick_connect(
+        &self,
+        server: &ServerProfile,
+    ) -> Result<QuickConnectState, ApiError> {
+        let url = format!("{}/QuickConnect/Initiate", server.base_url);
+        let dto: QuickConnectDto = self.post_empty(&url, None)?;
+        Ok(dto.into())
+    }
+
+    fn poll_quick_connect(
+        &self,
+        server: &ServerProfile,
+        secret: &str,
+    ) -> Result<QuickConnectState, ApiError> {
+        let encoded = urlencoding::encode(secret);
+        let url = format!("{}/QuickConnect/Connect?secret={encoded}", server.base_url);
+        let dto: QuickConnectDto = self.get_json(&url, None)?;
+        Ok(dto.into())
+    }
+
+    fn authenticate_quick_connect(
+        &self,
+        server: &ServerProfile,
+        secret: &str,
+    ) -> Result<AuthResult, ApiError> {
+        let url = format!("{}/Users/AuthenticateWithQuickConnect", server.base_url);
+        let req = AuthenticateQuickConnectRequest { secret };
+        let dto: AuthenticationResultDto = self.post_json(&url, None, &req)?;
+        Ok(dto.into())
+    }
+
+    fn get_library_views(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+    ) -> Result<Vec<LibraryView>, ApiError> {
+        let url = format!("{}/Users/{}/Views", server.base_url, user_id.0);
+        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
+        Ok(envelope
+            .items
+            .into_iter()
+            .map(BaseItemDto::into_library_view)
+            .collect())
+    }
+
+    fn get_resume_items(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        limit: usize,
+    ) -> Result<Vec<MediaItem>, ApiError> {
+        let url = format!(
+            "{}/Users/{}/Items/Resume?Limit={limit}&Recursive=true&Fields=PrimaryImageAspectRatio,BasicSyncInfo&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb&MediaTypes=Video",
+            server.base_url, user_id.0
+        );
+        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
+        Ok(envelope
+            .items
+            .into_iter()
+            .map(BaseItemDto::into_media_item)
+            .collect())
+    }
+
+    fn get_next_up(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        limit: usize,
+    ) -> Result<Vec<MediaItem>, ApiError> {
+        let url = format!(
+            "{}/Shows/NextUp?UserId={}&Limit={limit}&Fields=PrimaryImageAspectRatio&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
+            server.base_url, user_id.0
+        );
+        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
+        Ok(envelope
+            .items
+            .into_iter()
+            .map(BaseItemDto::into_media_item)
+            .collect())
+    }
+
+    fn get_latest_items(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        limit: usize,
+    ) -> Result<Vec<MediaItem>, ApiError> {
+        let url = format!(
+            "{}/Users/{}/Items/Latest?Limit={limit}&Fields=PrimaryImageAspectRatio&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
+            server.base_url, user_id.0
+        );
+        let items: Vec<BaseItemDto> = self.get_json(&url, Some(access_token))?;
+        Ok(items
+            .into_iter()
+            .map(BaseItemDto::into_media_item)
+            .collect())
+    }
+
+    fn query_items(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        query: &LibraryQuery,
+    ) -> Result<PagedResult<MediaItem>, ApiError> {
+        let sort_by = match query.sort_by {
+            LibrarySort::Name => "SortName",
+            LibrarySort::DateCreated => "DateCreated",
+            LibrarySort::PremiereDate => "PremiereDate",
+            LibrarySort::CommunityRating => "CommunityRating",
+        };
+        let sort_order = match query.sort_order {
+            SortOrder::Ascending => "Ascending",
+            SortOrder::Descending => "Descending",
+        };
+        let mut url = format!(
+            "{}/Users/{}/Items?Recursive=true&StartIndex={}&Limit={}&SortBy={sort_by}&SortOrder={sort_order}&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
+            server.base_url, user_id.0, query.start_index, query.limit
+        );
+        if let Some(parent_id) = &query.parent_id {
+            url.push_str("&ParentId=");
+            url.push_str(&urlencoding::encode(&parent_id.0));
+        }
+        if let Some(term) = &query.search_term
+            && !term.trim().is_empty()
+        {
+            url.push_str("&SearchTerm=");
+            url.push_str(&urlencoding::encode(term.trim()));
+        }
+        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
+        Ok(envelope.into_paged_media())
+    }
+
+    fn get_item_detail(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        item_id: &ItemId,
+    ) -> Result<ItemDetail, ApiError> {
+        let url = format!(
+            "{}/Users/{}/Items/{}",
+            server.base_url, user_id.0, item_id.0
+        );
+        let dto: BaseItemDto = self.get_json(&url, Some(access_token))?;
+        Ok(dto.into_item_detail())
+    }
+}

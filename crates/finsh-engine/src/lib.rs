@@ -1,9 +1,21 @@
 //! Headless authoritative application engine for Finsh.
 
-use finsh_api::{ApiError, JellyfinClient};
-use finsh_core::{LibraryView, MediaItem, PlaybackState, ServerProfile, SessionSummary};
-use finsh_player::{MediaPlayer, PlaybackSource, PlayerError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+
+#[cfg(not(target_arch = "wasm32"))]
+use finsh_api::HttpJellyfinClient;
+use finsh_api::{ApiError, JellyfinClient, backdrop_image_url, primary_image_url};
+use finsh_core::{
+    ClientIdentity, HomeHub, ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem, PagedResult,
+    PlaybackState, QuickConnectState, ServerInfo, ServerProfile, SessionSummary,
+};
+use finsh_player::{MediaPlayer, MockPlayer, PlaybackSource, PlayerError};
+#[cfg(not(target_arch = "wasm32"))]
+use finsh_store::SqliteStore;
 use finsh_store::{CacheStore, StoreError};
+#[cfg(not(target_arch = "wasm32"))]
+use finsh_vault::FileVault;
 use finsh_vault::{SecretVault, VaultError};
 use thiserror::Error;
 
@@ -27,6 +39,10 @@ pub enum EngineError {
     Player(#[from] PlayerError),
 }
 
+/// Default native engine concrete type using `ureq`, SQLite WAL, and `0600` file vault.
+#[cfg(not(target_arch = "wasm32"))]
+pub type NativeEngine = Engine<HttpJellyfinClient, SqliteStore, FileVault, MockPlayer>;
+
 /// Authoritative headless Finsh engine parameterized over backend traits.
 #[derive(Debug)]
 pub struct Engine<A, S, V, P> {
@@ -35,6 +51,21 @@ pub struct Engine<A, S, V, P> {
     vault: V,
     player: P,
     session: Option<SessionSummary>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl NativeEngine {
+    /// Constructs a persistent native [`Engine`] rooted at `data_dir`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if SQLite or vault initialization fails.
+    pub fn open_native(identity: ClientIdentity, data_dir: &Path) -> Result<Self, EngineError> {
+        let store = SqliteStore::open(data_dir.join("cache.db"))?;
+        let vault = FileVault::open(data_dir.join("vault.json"))?;
+        let api = HttpJellyfinClient::new(identity);
+        Ok(Self::new(api, store, vault, MockPlayer::new()))
+    }
 }
 
 impl<A, S, V, P> Engine<A, S, V, P>
@@ -60,6 +91,24 @@ where
         self.session.as_ref()
     }
 
+    /// Lists all locally saved server profiles.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if reading from local cache fails.
+    pub fn saved_servers(&self) -> Result<Vec<ServerProfile>, EngineError> {
+        Ok(self.store.list_servers()?)
+    }
+
+    /// Probes a Jellyfin server's public metadata before sign-in.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Api`] if the server is unreachable or invalid.
+    pub fn probe_server(&self, server: &ServerProfile) -> Result<ServerInfo, EngineError> {
+        Ok(self.api.get_public_info(server)?)
+    }
+
     /// Signs into `server` using username and password, storing the token in the vault.
     ///
     /// # Errors
@@ -83,22 +132,75 @@ where
         Ok(summary)
     }
 
+    /// Initiates a Quick Connect challenge on `server`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Api`] if Quick Connect is disabled or unreachable.
+    pub fn initiate_quick_connect(
+        &self,
+        server: &ServerProfile,
+    ) -> Result<QuickConnectState, EngineError> {
+        Ok(self.api.initiate_quick_connect(server)?)
+    }
+
+    /// Polls a Quick Connect challenge by `secret`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Api`] if polling fails.
+    pub fn poll_quick_connect(
+        &self,
+        server: &ServerProfile,
+        secret: &str,
+    ) -> Result<QuickConnectState, EngineError> {
+        Ok(self.api.poll_quick_connect(server, secret)?)
+    }
+
+    /// Completes Quick Connect sign-in once the user has approved the code.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if token exchange or persistence fails.
+    pub fn complete_quick_connect(
+        &mut self,
+        server: ServerProfile,
+        secret: &str,
+    ) -> Result<SessionSummary, EngineError> {
+        let auth = self.api.authenticate_quick_connect(&server, secret)?;
+        self.vault.put(&server.id.0, &auth.access_token)?;
+        self.store.upsert_server(server.clone())?;
+        let summary = SessionSummary {
+            server,
+            user_id: auth.user_id,
+            username: auth.username,
+        };
+        self.session = Some(summary.clone());
+        Ok(summary)
+    }
+
+    /// Signs out of the active session and clears its stored access token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Vault`] if token deletion fails.
+    pub fn sign_out(&mut self) -> Result<(), EngineError> {
+        if let Some(session) = self.session.take() {
+            self.vault.delete(&session.server.id.0)?;
+        }
+        self.player.stop();
+        Ok(())
+    }
+
     /// Refreshes and caches top-level library views for the active session.
     ///
     /// # Errors
     ///
     /// Returns [`EngineError`] if not signed in or if API/store calls fail.
     pub fn refresh_libraries(&mut self) -> Result<Vec<LibraryView>, EngineError> {
-        let session = self.session.as_ref().ok_or(EngineError::NotSignedIn)?;
-        let token = self
-            .vault
-            .get(&session.server.id.0)?
-            .ok_or(EngineError::NotSignedIn)?;
-        let views = self
-            .api
-            .get_library_views(&session.server, &token, &session.user_id)?;
-        self.store
-            .save_library_views(&session.server.id, views.clone())?;
+        let (server, user_id, token) = self.active_credentials()?;
+        let views = self.api.get_library_views(&server, &token, &user_id)?;
+        self.store.save_library_views(&server.id, views.clone())?;
         Ok(views)
     }
 
@@ -108,17 +210,83 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or if API/store calls fail.
     pub fn refresh_resume_items(&mut self, limit: usize) -> Result<Vec<MediaItem>, EngineError> {
-        let session = self.session.as_ref().ok_or(EngineError::NotSignedIn)?;
-        let token = self
-            .vault
-            .get(&session.server.id.0)?
-            .ok_or(EngineError::NotSignedIn)?;
+        let (server, user_id, token) = self.active_credentials()?;
         let items = self
             .api
-            .get_resume_items(&session.server, &token, &session.user_id, limit)?;
-        self.store
-            .save_resume_items(&session.server.id, items.clone())?;
+            .get_resume_items(&server, &token, &user_id, limit)?;
+        self.store.save_resume_items(&server.id, items.clone())?;
         Ok(items)
+    }
+
+    /// Aggregates the Home hub rows (libraries, Continue Watching, Next Up, Recently Added).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or if API/store calls fail.
+    pub fn load_home_hub(&mut self, row_limit: usize) -> Result<HomeHub, EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        let libraries = self.api.get_library_views(&server, &token, &user_id)?;
+        let continue_watching = self
+            .api
+            .get_resume_items(&server, &token, &user_id, row_limit)?;
+        let next_up = self.api.get_next_up(&server, &token, &user_id, row_limit)?;
+        let recently_added = self
+            .api
+            .get_latest_items(&server, &token, &user_id, row_limit)?;
+        self.store
+            .save_library_views(&server.id, libraries.clone())?;
+        self.store
+            .save_resume_items(&server.id, continue_watching.clone())?;
+        Ok(HomeHub {
+            libraries,
+            continue_watching,
+            next_up,
+            recently_added,
+        })
+    }
+
+    /// Queries paginated library items or searches across libraries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or if the API request fails.
+    pub fn query_items(&self, query: &LibraryQuery) -> Result<PagedResult<MediaItem>, EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(self.api.query_items(&server, &token, &user_id, query)?)
+    }
+
+    /// Fetches full details and stream tracks for a single media item.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or if the API request fails.
+    pub fn get_item_detail(&self, item_id: &ItemId) -> Result<ItemDetail, EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .get_item_detail(&server, &token, &user_id, item_id)?)
+    }
+
+    /// Builds a primary poster image URL for the active server.
+    pub fn primary_image_url(
+        &self,
+        item_id: &ItemId,
+        tag: Option<&str>,
+        max_width: Option<u32>,
+    ) -> Option<String> {
+        let server = &self.session.as_ref()?.server;
+        Some(primary_image_url(server, item_id, tag, max_width))
+    }
+
+    /// Builds a backdrop image URL for the active server.
+    pub fn backdrop_image_url(
+        &self,
+        item_id: &ItemId,
+        tag: Option<&str>,
+        max_width: Option<u32>,
+    ) -> Option<String> {
+        let server = &self.session.as_ref()?.server;
+        Some(backdrop_image_url(server, item_id, tag, max_width))
     }
 
     /// Starts playback of a resolved [`PlaybackSource`].
@@ -135,12 +303,23 @@ where
     pub fn playback_state(&self) -> PlaybackState {
         self.player.state()
     }
+
+    fn active_credentials(
+        &self,
+    ) -> Result<(ServerProfile, finsh_core::UserId, String), EngineError> {
+        let session = self.session.as_ref().ok_or(EngineError::NotSignedIn)?;
+        let token = self
+            .vault
+            .get(&session.server.id.0)?
+            .ok_or(EngineError::NotSignedIn)?;
+        Ok((session.server.clone(), session.user_id.clone(), token))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use finsh_api::AuthResult;
-    use finsh_core::{ItemId, LibraryKind, MediaKind, PlaybackStatus, UserId};
+    use finsh_core::{LibraryKind, MediaKind, PlaybackStatus, ServerId, UserId};
     use finsh_player::MockPlayer;
     use finsh_store::MemoryStore;
     use finsh_vault::MemoryVault;
@@ -150,6 +329,15 @@ mod tests {
     struct StubApi;
 
     impl JellyfinClient for StubApi {
+        fn get_public_info(&self, server: &ServerProfile) -> Result<ServerInfo, ApiError> {
+            Ok(ServerInfo {
+                id: server.id.clone(),
+                name: server.name.clone(),
+                version: "10.10.3".to_owned(),
+                quick_connect_enabled: true,
+            })
+        }
+
         fn authenticate_by_name(
             &self,
             _server: &ServerProfile,
@@ -160,6 +348,41 @@ mod tests {
                 user_id: UserId("u-1".to_owned()),
                 username: username.to_owned(),
                 access_token: "secret-token".to_owned(),
+            })
+        }
+
+        fn initiate_quick_connect(
+            &self,
+            _server: &ServerProfile,
+        ) -> Result<QuickConnectState, ApiError> {
+            Ok(QuickConnectState {
+                secret: "qc-sec".to_owned(),
+                code: "482913".to_owned(),
+                authenticated: false,
+            })
+        }
+
+        fn poll_quick_connect(
+            &self,
+            _server: &ServerProfile,
+            secret: &str,
+        ) -> Result<QuickConnectState, ApiError> {
+            Ok(QuickConnectState {
+                secret: secret.to_owned(),
+                code: "482913".to_owned(),
+                authenticated: true,
+            })
+        }
+
+        fn authenticate_quick_connect(
+            &self,
+            _server: &ServerProfile,
+            _secret: &str,
+        ) -> Result<AuthResult, ApiError> {
+            Ok(AuthResult {
+                user_id: UserId("u-qc".to_owned()),
+                username: "bob".to_owned(),
+                access_token: "qc-token".to_owned(),
             })
         }
 
@@ -183,22 +406,81 @@ mod tests {
             _user_id: &UserId,
             _limit: usize,
         ) -> Result<Vec<MediaItem>, ApiError> {
-            Ok(vec![MediaItem {
-                id: ItemId("item-1".to_owned()),
-                title: "Dune".to_owned(),
-                subtitle: Some("2021".to_owned()),
-                kind: MediaKind::Movie,
-                year: Some(2021),
-                runtime_ms: Some(9_300_000),
-                resume_ms: 1_200_000,
-                primary_image_tag: Some("tag1".to_owned()),
-                backdrop_image_tag: None,
-            }])
+            Ok(vec![sample_movie()])
+        }
+
+        fn get_next_up(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _user_id: &UserId,
+            _limit: usize,
+        ) -> Result<Vec<MediaItem>, ApiError> {
+            Ok(vec![])
+        }
+
+        fn get_latest_items(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _user_id: &UserId,
+            _limit: usize,
+        ) -> Result<Vec<MediaItem>, ApiError> {
+            Ok(vec![sample_movie()])
+        }
+
+        fn query_items(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _user_id: &UserId,
+            query: &LibraryQuery,
+        ) -> Result<PagedResult<MediaItem>, ApiError> {
+            Ok(PagedResult {
+                items: vec![sample_movie()],
+                total_count: 1,
+                start_index: query.start_index,
+            })
+        }
+
+        fn get_item_detail(
+            &self,
+            _server: &ServerProfile,
+            _access_token: &str,
+            _user_id: &UserId,
+            _item_id: &ItemId,
+        ) -> Result<ItemDetail, ApiError> {
+            Ok(ItemDetail {
+                item: sample_movie(),
+                overview: Some("Desert planet.".to_owned()),
+                tagline: None,
+                official_rating: Some("PG-13".to_owned()),
+                community_rating: Some(8.1),
+                genres: vec!["Sci-Fi".to_owned()],
+                audio_tracks: vec![],
+                subtitle_tracks: vec![],
+            })
+        }
+    }
+
+    fn sample_movie() -> MediaItem {
+        MediaItem {
+            id: ItemId("item-1".to_owned()),
+            title: "Dune".to_owned(),
+            subtitle: Some("2021".to_owned()),
+            kind: MediaKind::Movie,
+            year: Some(2021),
+            runtime_ms: Some(9_300_000),
+            resume_ms: 1_200_000,
+            played: false,
+            unplayed_count: None,
+            primary_image_tag: Some("tag1".to_owned()),
+            backdrop_image_tag: None,
         }
     }
 
     #[test]
-    fn sign_in_refreshes_libraries_and_starts_playback() {
+    fn sign_in_loads_home_hub_and_starts_playback() {
         let mut engine = Engine::new(
             StubApi,
             MemoryStore::new(),
@@ -207,17 +489,27 @@ mod tests {
         );
         let server = ServerProfile::new("srv-1", "Home", "https://jf.local").expect("valid");
 
+        let info = engine.probe_server(&server).expect("probe");
+        assert_eq!(info.id, ServerId("srv-1".to_owned()));
+        assert!(info.quick_connect_enabled);
+
         let session = engine
             .sign_in(server, "alice", "pw")
             .expect("sign in succeeds");
         assert_eq!(session.username, "alice");
 
-        let libs = engine.refresh_libraries().expect("libraries");
-        assert_eq!(libs.len(), 1);
-        assert_eq!(libs[0].name, "Movies");
+        let hub = engine.load_home_hub(12).expect("home hub");
+        assert_eq!(hub.libraries.len(), 1);
+        assert_eq!(hub.continue_watching.len(), 1);
+        assert_eq!(hub.recently_added.len(), 1);
 
-        let resume = engine.refresh_resume_items(10).expect("resume items");
-        assert_eq!(resume.len(), 1);
+        let page = engine.query_items(&LibraryQuery::default()).expect("query");
+        assert_eq!(page.total_count, 1);
+
+        let detail = engine
+            .get_item_detail(&ItemId("item-1".to_owned()))
+            .expect("detail");
+        assert_eq!(detail.overview.as_deref(), Some("Desert planet."));
 
         let playback = engine
             .play(PlaybackSource {
@@ -228,5 +520,32 @@ mod tests {
             })
             .expect("play succeeds");
         assert_eq!(playback.status, PlaybackStatus::Playing);
+    }
+
+    #[test]
+    fn quick_connect_flow_establishes_session_and_signs_out() {
+        let mut engine = Engine::new(
+            StubApi,
+            MemoryStore::new(),
+            MemoryVault::new(),
+            MockPlayer::new(),
+        );
+        let server = ServerProfile::new("srv-2", "Remote", "https://jf.remote").expect("valid");
+
+        let challenge = engine.initiate_quick_connect(&server).expect("initiate");
+        assert_eq!(challenge.code, "482913");
+
+        let polled = engine
+            .poll_quick_connect(&server, &challenge.secret)
+            .expect("poll");
+        assert!(polled.authenticated);
+
+        let session = engine
+            .complete_quick_connect(server, &challenge.secret)
+            .expect("complete");
+        assert_eq!(session.username, "bob");
+
+        engine.sign_out().expect("sign out");
+        assert!(engine.session().is_none());
     }
 }
