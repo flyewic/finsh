@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { computed, Text, View } from "nsh";
 import { clock } from "../format";
 import { scale } from "../layout";
 import type { PlaybackPlan } from "../types";
@@ -27,7 +27,7 @@ export function InfoPanel(props: {
   size: { width: number; height: number } | null;
   stalls: number;
 }) {
-  const info = () => streamInfo(props.plan);
+  const info = computed(() => streamInfo(props.plan));
   const audio = () => props.plan.audioTracks.find((track) => track.index === props.playback.audio());
   const subtitle = () => props.plan.subtitleTracks.find((track) => track.index === props.playback.subtitle());
   const state = () =>

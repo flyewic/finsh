@@ -1,3 +1,4 @@
+import { computed } from "nsh";
 import { isAdmin, seerrUser } from "../integrations";
 import { Hub, type Section } from "../store";
 import type { LibraryKind } from "../types";
@@ -32,19 +33,20 @@ export const adminLinks = () => (isAdmin() ? [adminSection] : []);
 /** The server's libraries. Live TV has no screen yet. */
 export function useLibraries() {
   const hub = Hub();
-  return () => (hub?.() ?? { libraries: [] }).libraries.filter((library) => library.kind !== "live_tv");
+  return computed(() => (hub?.() ?? { libraries: [] }).libraries.filter((library) => library.kind !== "live_tv"));
 }
 
 export function useLibraryLinks() {
   const libraries = useLibraries();
-  return () =>
+  return computed(() =>
     libraries().map(
       (library): SectionLink => ({
         section: { name: "library", id: library.id },
         label: library.name,
         icon: libraryIcon[library.kind],
       }),
-    );
+    ),
+  );
 }
 
 /** A phone's tabs: a server can have more libraries than a tab bar has room for. */

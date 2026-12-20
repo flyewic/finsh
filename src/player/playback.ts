@@ -73,10 +73,13 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   let cueRun = 0;
   let disposed = false;
   let started = false;
+  let dirty = false;
   /** The default tracks were picked. From then on the choice is the user's. */
   let chosen = false;
   let settling: { targetMs: number; until: number } | undefined;
   let file: Playable | undefined;
+  let playlistAbort: AbortController | undefined;
+  let cueAbort: AbortController | undefined;
   let loadTimer: ReturnType<typeof setTimeout> | undefined;
   let messageTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -92,6 +95,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     const current = plan();
     if (!current || (event !== "start" && !started)) return;
     started = event !== "stopped";
+    if (!current.playSessionId.startsWith("demo-")) dirty = true;
     const snapshot = {
       plan: current,
       positionMs: positionMs(),
@@ -105,6 +109,8 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
 
   function settleLoad() {
     clearTimeout(loadTimer);
+    playlistAbort?.abort();
+    playlistAbort = undefined;
     file?.release();
     file = undefined;
   }
@@ -121,13 +127,16 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
 
   async function loadCues(current: PlaybackPlan, index: number) {
     const id = ++cueRun;
+    cueAbort?.abort();
     const cached = cueCache.get(index);
     if (cached) {
       cues.set(cached);
       return;
     }
+    const controller = new AbortController();
+    cueAbort = controller;
     try {
-      const text = await library.subtitles(current, index);
+      const text = await library.subtitles(current, index, controller.signal);
       const parsed = parseVtt(text);
       cueCache.set(index, parsed);
       if (id === cueRun && !disposed) cues.set(parsed);
@@ -171,14 +180,17 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       error.set("");
       if (next.durationMs) durationMs.set(next.durationMs);
     });
+    const controller = new AbortController();
+    playlistAbort = controller;
     loadTimer = setTimeout(() => fail("The video took too long to start."), LOAD_TIMEOUT_MS);
     try {
-      const playable = await playableUrl(next.streamUrl);
+      const playable = await playableUrl(next.streamUrl, controller.signal);
       if (id !== run || disposed) return playable.release();
       file = playable;
       url.set(playable.url);
     } catch {
-      if (id === run && !disposed) fail("Couldn't get the stream from the server.");
+      // Whatever stopped it has said why.
+      if (id === run && !disposed && !controller.signal.aborted) fail("Couldn't get the stream from the server.");
     }
   }
 
@@ -280,12 +292,14 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
 
   cleanup(() => {
     disposed = true;
+    cueAbort?.abort();
+    cueAbort = undefined;
     settleLoad();
     clearInterval(timer);
     clearTimeout(messageTimer);
     report("stopped");
     // Home and Detail show the new progress once the server has it.
-    void reports.then(invalidateData);
+    if (dirty) void reports.then(invalidateData);
   });
 
   void open();
@@ -343,6 +357,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       const wasBurnedIn = burnedIn() !== null;
       const image = isImage(track(current.subtitleTracks, index));
       cueRun++;
+      cueAbort?.abort();
       if (index === null || image) cues.set([]);
       if (index !== null && !image) void loadCues(current, index);
       if (image || wasBurnedIn) {
@@ -355,14 +370,16 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
 
     onLoad(durationSeconds: number) {
       settleLoad();
+      // A file shorter than the server said starts over rather than at its end.
+      const nextDurationMs =
+        durationSeconds > 0 && Number.isFinite(durationSeconds) ? durationSeconds * 1000 : durationMs();
+      const targetMs = positionMs() < nextDurationMs ? positionMs() : 0;
       batch(() => {
-        if (durationSeconds > 0 && Number.isFinite(durationSeconds)) durationMs.set(durationSeconds * 1000);
+        if (durationSeconds > 0 && Number.isFinite(durationSeconds)) durationMs.set(nextDurationMs);
+        positionMs.set(targetMs);
         status.set("ready");
         buffering.set(false);
       });
-      // A file shorter than the server said starts over rather than at its end.
-      const targetMs = positionMs() < durationMs() ? positionMs() : 0;
-      positionMs.set(targetMs);
       settling = undefined;
       if (targetMs) {
         settling = { targetMs, until: Date.now() + SEEK_SETTLE_MS };

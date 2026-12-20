@@ -46,6 +46,10 @@ impl SqliteStore {
     fn init(conn: Connection) -> Result<Self, StoreError> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -16384;
+             PRAGMA busy_timeout = 5000;
              PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS servers (
                  id TEXT PRIMARY KEY,
@@ -67,7 +71,7 @@ impl SqliteStore {
         Ok(Self { conn })
     }
 
-    fn save_bucket<T: serde::Serialize>(
+    fn save_bucket<T: serde::Serialize + ?Sized>(
         &mut self,
         server_id: &ServerId,
         bucket: &str,
@@ -75,15 +79,38 @@ impl SqliteStore {
     ) -> Result<(), StoreError> {
         let json =
             serde_json::to_string(value).map_err(|err| StoreError::Backend(err.to_string()))?;
-        self.conn
-            .execute(
+        let mut stmt = self
+            .conn
+            .prepare_cached(
                 "INSERT INTO kv_cache (server_id, bucket, payload_json)
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(server_id, bucket) DO UPDATE SET payload_json = excluded.payload_json",
-                params![&server_id.0, bucket, json],
             )
             .map_err(|err| StoreError::Backend(err.to_string()))?;
+        stmt.execute(params![&server_id.0, bucket, json])
+            .map_err(|err| StoreError::Backend(err.to_string()))?;
         Ok(())
+    }
+
+    fn load_bucket_opt<T: serde::de::DeserializeOwned>(
+        &self,
+        server_id: &ServerId,
+        bucket: &str,
+    ) -> Result<Option<T>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT payload_json FROM kv_cache WHERE server_id = ?1 AND bucket = ?2",
+            )
+            .map_err(|err| StoreError::Backend(err.to_string()))?;
+        let row: Option<String> = stmt
+            .query_row(params![&server_id.0, bucket], |r| r.get(0))
+            .optional()
+            .map_err(|err| StoreError::Backend(err.to_string()))?;
+        row.map(|json| {
+            serde_json::from_str(&json).map_err(|err| StoreError::Backend(err.to_string()))
+        })
+        .transpose()
     }
 
     fn load_bucket<T: serde::de::DeserializeOwned + Default>(
@@ -91,33 +118,21 @@ impl SqliteStore {
         server_id: &ServerId,
         bucket: &str,
     ) -> Result<T, StoreError> {
-        let row: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT payload_json FROM kv_cache WHERE server_id = ?1 AND bucket = ?2",
-                params![&server_id.0, bucket],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|err| StoreError::Backend(err.to_string()))?;
-        match row {
-            Some(json) => {
-                serde_json::from_str(&json).map_err(|err| StoreError::Backend(err.to_string()))
-            }
-            None => Ok(T::default()),
-        }
+        Ok(self.load_bucket_opt(server_id, bucket)?.unwrap_or_default())
     }
 }
 
 impl CacheStore for SqliteStore {
     fn upsert_server(&mut self, server: ServerProfile) -> Result<(), StoreError> {
-        self.conn
-            .execute(
+        let mut stmt = self
+            .conn
+            .prepare_cached(
                 "INSERT INTO servers (id, name, base_url)
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, base_url = excluded.base_url",
-                params![server.id.0, server.name, server.base_url],
             )
+            .map_err(|err| StoreError::Backend(err.to_string()))?;
+        stmt.execute(params![server.id.0, server.name, server.base_url])
             .map_err(|err| StoreError::Backend(err.to_string()))?;
         Ok(())
     }
@@ -125,7 +140,7 @@ impl CacheStore for SqliteStore {
     fn list_servers(&self) -> Result<Vec<ServerProfile>, StoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, base_url FROM servers ORDER BY name ASC")
+            .prepare_cached("SELECT id, name, base_url FROM servers ORDER BY name ASC")
             .map_err(|err| StoreError::Backend(err.to_string()))?;
         let rows = stmt
             .query_map([], |row| {
@@ -146,9 +161,9 @@ impl CacheStore for SqliteStore {
     fn save_library_views(
         &mut self,
         server_id: &ServerId,
-        views: Vec<LibraryView>,
+        views: &[LibraryView],
     ) -> Result<(), StoreError> {
-        self.save_bucket(server_id, "library_views", &views)
+        self.save_bucket(server_id, "library_views", views)
     }
 
     fn load_library_views(&self, server_id: &ServerId) -> Result<Vec<LibraryView>, StoreError> {
@@ -158,9 +173,9 @@ impl CacheStore for SqliteStore {
     fn save_resume_items(
         &mut self,
         server_id: &ServerId,
-        items: Vec<MediaItem>,
+        items: &[MediaItem],
     ) -> Result<(), StoreError> {
-        self.save_bucket(server_id, "resume_items", &items)
+        self.save_bucket(server_id, "resume_items", items)
     }
 
     fn load_resume_items(&self, server_id: &ServerId) -> Result<Vec<MediaItem>, StoreError> {
@@ -172,47 +187,33 @@ impl CacheStore for SqliteStore {
         if let Some(summary) = session {
             self.save_bucket(&meta_server, "active_session", summary)
         } else {
-            self.conn
-                .execute(
-                    "DELETE FROM kv_cache WHERE server_id = ?1 AND bucket = ?2",
-                    params![&meta_server.0, "active_session"],
-                )
+            let mut stmt = self
+                .conn
+                .prepare_cached("DELETE FROM kv_cache WHERE server_id = ?1 AND bucket = ?2")
+                .map_err(|err| StoreError::Backend(err.to_string()))?;
+            stmt.execute(params![&meta_server.0, "active_session"])
                 .map_err(|err| StoreError::Backend(err.to_string()))?;
             Ok(())
         }
     }
 
     fn load_active_session(&self) -> Result<Option<SessionSummary>, StoreError> {
-        let row: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT payload_json FROM kv_cache WHERE server_id = ?1 AND bucket = ?2",
-                params!["__meta__", "active_session"],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|err| StoreError::Backend(err.to_string()))?;
-        match row {
-            Some(json) => {
-                let summary: SessionSummary = serde_json::from_str(&json)
-                    .map_err(|err| StoreError::Backend(err.to_string()))?;
-                Ok(Some(summary))
-            }
-            None => Ok(None),
-        }
+        self.load_bucket_opt(&ServerId("__meta__".to_owned()), "active_session")
     }
 
     fn upsert_account(&mut self, account: AccountProfile) -> Result<(), StoreError> {
         let key = account.vault_key();
         let json =
             serde_json::to_string(&account).map_err(|err| StoreError::Backend(err.to_string()))?;
-        self.conn
-            .execute(
+        let mut stmt = self
+            .conn
+            .prepare_cached(
                 "INSERT INTO accounts (account_key, payload_json)
                  VALUES (?1, ?2)
                  ON CONFLICT(account_key) DO UPDATE SET payload_json = excluded.payload_json",
-                params![key, json],
             )
+            .map_err(|err| StoreError::Backend(err.to_string()))?;
+        stmt.execute(params![key, json])
             .map_err(|err| StoreError::Backend(err.to_string()))?;
         Ok(())
     }
@@ -220,7 +221,7 @@ impl CacheStore for SqliteStore {
     fn list_accounts(&self) -> Result<Vec<AccountProfile>, StoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT payload_json FROM accounts ORDER BY account_key ASC")
+            .prepare_cached("SELECT payload_json FROM accounts ORDER BY account_key ASC")
             .map_err(|err| StoreError::Backend(err.to_string()))?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))
@@ -237,8 +238,11 @@ impl CacheStore for SqliteStore {
 
     fn remove_account(&mut self, server_id: &ServerId, user_id: &UserId) -> Result<(), StoreError> {
         let key = finsh_core::account_vault_key(server_id, user_id);
-        self.conn
-            .execute("DELETE FROM accounts WHERE account_key = ?1", params![key])
+        let mut stmt = self
+            .conn
+            .prepare_cached("DELETE FROM accounts WHERE account_key = ?1")
+            .map_err(|err| StoreError::Backend(err.to_string()))?;
+        stmt.execute(params![key])
             .map_err(|err| StoreError::Backend(err.to_string()))?;
         Ok(())
     }
@@ -265,7 +269,7 @@ mod tests {
             kind: LibraryKind::Movies,
         }];
         store
-            .save_library_views(&server.id, views.clone())
+            .save_library_views(&server.id, &views)
             .expect("save views");
         assert_eq!(
             store.load_library_views(&server.id).expect("load views"),

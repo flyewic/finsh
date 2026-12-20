@@ -155,15 +155,27 @@ function describe(detail: string): string {
   return "Something went wrong. Try again.";
 }
 
+/** Asked each time: GTK sets the locale as it starts, which may be after this file is read. */
+const misreadsFractions = () => {
+  if (platform.os !== "linux") return false;
+  try {
+    return JSON.parse("1.5") !== 1.5;
+  } catch {
+    return true;
+  }
+};
+
 /**
  * `JSON.parse` for numbers with a fraction. Under GTK the runtime's parser expects the
  * locale's decimal mark, so `8.5` reads as 8 where that's a comma. `85e-1` reads right anywhere.
  */
 const parseJson = (json: string): unknown =>
   JSON.parse(
-    json.replace(/"(?:[^"\\]|\\.)*"|(-?\d+)\.(\d+)(?:[eE]([+-]?\d+))?/g, (token, whole, fraction, exponent) =>
-      token.startsWith('"') ? token : `${Number(whole + fraction)}e${Number(exponent ?? 0) - fraction.length}`,
-    ),
+    misreadsFractions()
+      ? json.replace(/"(?:[^"\\]|\\.)*"|(-?\d+)\.(\d+)(?:[eE]([+-]?\d+))?/g, (token, whole, fraction, exponent) =>
+          token.startsWith('"') ? token : `${Number(whole + fraction)}e${Number(exponent ?? 0) - fraction.length}`,
+        )
+      : json,
   );
 
 /** Unwraps `{ ok: "true", data } | { ok: "false", error }`. */
@@ -434,8 +446,8 @@ export function liveSource(session: FinshSession): Source {
     },
     previewSheet: (id, { mediaSourceId, width }, sheet) =>
       session.trickplayTileForSourceUrl(id, mediaSourceId, width, sheet),
-    async subtitles(plan, index) {
-      const response = await fetch(session.subtitleUrl(plan.itemId, plan.mediaSourceId, index, "vtt"));
+    async subtitles(plan, index, signal) {
+      const response = await fetch(session.subtitleUrl(plan.itemId, plan.mediaSourceId, index, "vtt"), { signal });
       if (!response.ok) throw new Error(`Subtitles answered ${response.status}`);
       return response.text();
     },

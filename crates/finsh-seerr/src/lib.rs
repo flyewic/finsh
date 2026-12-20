@@ -1,7 +1,14 @@
 //! Seerr / Jellyseerr / Overseerr `/api/v1/*` client for Finsh.
 
 #[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
+
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_ERROR_BODY_BYTES: u64 = 16 * 1024;
 
 use finsh_core::{SeerrItem, SeerrMediaType, SeerrRequest, SeerrSeason, SeerrStatus};
 use serde::{Deserialize, Serialize};
@@ -183,14 +190,15 @@ impl HttpSeerrClient {
             SeerrMediaType::Movie => "movie",
             SeerrMediaType::Tv => "tv",
         };
-        let body = if matches!(media_type, SeerrMediaType::Tv) {
-            if seasons.is_empty() {
-                serde_json::json!({ "mediaType": media_type_str, "mediaId": tmdb_id, "seasons": "all" })
-            } else {
-                serde_json::json!({ "mediaType": media_type_str, "mediaId": tmdb_id, "seasons": seasons })
-            }
-        } else {
-            serde_json::json!({ "mediaType": media_type_str, "mediaId": tmdb_id })
+        let seasons_field = match media_type {
+            SeerrMediaType::Tv if seasons.is_empty() => Some(SeasonsField::All("all")),
+            SeerrMediaType::Tv => Some(SeasonsField::Specific(seasons)),
+            SeerrMediaType::Movie => None,
+        };
+        let body = RequestMediaBody {
+            media_type: media_type_str,
+            media_id: tmdb_id,
+            seasons: seasons_field,
         };
         let dto: RequestItemDto = self.post_json(&url, &body)?;
         Ok(dto.into_request())
@@ -213,16 +221,24 @@ impl HttpSeerrClient {
             .into_iter()
             .map(RequestItemDto::into_request)
             .collect();
+        let mut summaries: HashMap<(u8, u64), Option<MediaSummary>> = HashMap::new();
         for req in out.iter_mut().take(20) {
-            if (req.title.is_none() || req.poster_url.is_none())
-                && req.tmdb_id > 0
-                && let Ok(meta) = self.fetch_media_summary(req.media_type, req.tmdb_id)
-            {
-                if req.title.is_none() {
-                    req.title = meta.title;
-                }
-                if req.poster_url.is_none() {
-                    req.poster_url = meta.poster_url;
+            if (req.title.is_none() || req.poster_url.is_none()) && req.tmdb_id > 0 {
+                let kind_key = match req.media_type {
+                    SeerrMediaType::Movie => 0_u8,
+                    SeerrMediaType::Tv => 1_u8,
+                };
+                let key = (kind_key, req.tmdb_id);
+                let cached = summaries
+                    .entry(key)
+                    .or_insert_with(|| self.fetch_media_summary(req.media_type, req.tmdb_id).ok());
+                if let Some(meta) = cached {
+                    if req.title.is_none() {
+                        req.title.clone_from(&meta.title);
+                    }
+                    if req.poster_url.is_none() {
+                        req.poster_url.clone_from(&meta.poster_url);
+                    }
                 }
             }
         }
@@ -322,7 +338,9 @@ impl HttpSeerrClient {
     pub fn authenticate_plex(base_url: &str, plex_token: &str) -> Result<Self, SeerrError> {
         let trimmed = validate_base_url(base_url)?;
         let url = format!("{trimmed}/api/v1/auth/plex");
-        let body = serde_json::json!({ "authToken": plex_token });
+        let body = PlexAuthBody {
+            auth_token: plex_token,
+        };
         let (cookie, display_name) = post_for_session_auth(&url, &body)?;
         let mut cfg = SeerrConfig::with_auth(trimmed, SeerrAuth::SessionCookie(cookie))?;
         cfg.display_name = display_name;
@@ -341,7 +359,7 @@ impl HttpSeerrClient {
     ) -> Result<Self, SeerrError> {
         let trimmed = validate_base_url(base_url)?;
         let url = format!("{trimmed}/api/v1/auth/local");
-        let body = serde_json::json!({ "email": email, "password": password });
+        let body = LocalAuthBody { email, password };
         let (cookie, display_name) = post_for_session_auth(&url, &body)?;
         let mut cfg = SeerrConfig::with_auth(trimmed, SeerrAuth::SessionCookie(cookie))?;
         cfg.display_name = display_name;
@@ -360,7 +378,7 @@ impl HttpSeerrClient {
     ) -> Result<Self, SeerrError> {
         let trimmed = validate_base_url(base_url)?;
         let url = format!("{trimmed}/api/v1/auth/jellyfin");
-        let body = serde_json::json!({ "username": username, "password": password });
+        let body = JellyfinAuthBody { username, password };
         let (cookie, display_name) = post_for_session_auth(&url, &body)?;
         let mut cfg = SeerrConfig::with_auth(trimmed, SeerrAuth::SessionCookie(cookie))?;
         cfg.display_name = display_name;
@@ -405,12 +423,54 @@ impl HttpSeerrClient {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn default_agent() -> ureq::Agent {
-    let cfg = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
-        .http_status_as_error(false)
-        .build();
-    ureq::Agent::new_with_config(cfg)
+fn default_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let cfg = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .http_status_as_error(false)
+            .build();
+        ureq::Agent::new_with_config(cfg)
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestMediaBody<'a> {
+    media_type: &'a str,
+    media_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seasons: Option<SeasonsField<'a>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SeasonsField<'a> {
+    All(&'a str),
+    Specific(&'a [u32]),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlexAuthBody<'a> {
+    auth_token: &'a str,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Serialize)]
+struct LocalAuthBody<'a> {
+    email: &'a str,
+    password: &'a str,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Serialize)]
+struct JellyfinAuthBody<'a> {
+    username: &'a str,
+    password: &'a str,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -450,11 +510,21 @@ fn post_for_session_auth<B: Serialize>(
         return Err(SeerrError::Unauthorized);
     }
     if status == 403 {
-        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        let text = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_ERROR_BODY_BYTES)
+            .read_to_string()
+            .unwrap_or_default();
         return Err(SeerrError::Forbidden(extract_seerr_message(&text)));
     }
     if !(200..300).contains(&status) {
-        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        let text = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_ERROR_BODY_BYTES)
+            .read_to_string()
+            .unwrap_or_default();
         return Err(SeerrError::Protocol(format!("HTTP {status}: {text}")));
     }
     let cookie = resp
@@ -506,17 +576,26 @@ fn decode_seerr<T: serde::de::DeserializeOwned>(
     if status == 401 {
         return Err(SeerrError::Unauthorized);
     }
-    let body = resp
-        .body_mut()
-        .read_to_string()
-        .map_err(|err| SeerrError::Network(err.to_string()))?;
     if status == 403 {
+        let body = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_ERROR_BODY_BYTES)
+            .read_to_string()
+            .unwrap_or_default();
         return Err(SeerrError::Forbidden(extract_seerr_message(&body)));
     }
     if !(200..300).contains(&status) {
+        let body = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_ERROR_BODY_BYTES)
+            .read_to_string()
+            .unwrap_or_default();
         return Err(SeerrError::Protocol(format!("HTTP {status}: {body}")));
     }
-    serde_json::from_str(&body).map_err(|err| SeerrError::Protocol(err.to_string()))
+    serde_json::from_reader(resp.body_mut().as_reader())
+        .map_err(|err| SeerrError::Protocol(err.to_string()))
 }
 
 fn extract_seerr_message(body: &str) -> String {

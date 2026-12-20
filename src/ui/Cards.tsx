@@ -1,4 +1,4 @@
-import { type JSX, platform, Text, View } from "nsh";
+import { computed, type JSX, platform, Text, View } from "nsh";
 import { play } from "../store";
 import { cardSubtitle, cardTitle, percent, runtime } from "../format";
 import { isTv } from "../layout";
@@ -14,8 +14,9 @@ const progress = (item: MediaItem) => percent(item.resumeMs, item.runtimeMs);
 
 /** Artwork with two lines under it. The whole card is one button. */
 function Card(props: { item: MediaItem; shape: CardShape; onPress: () => void; children?: JSX.Element }) {
-  const label = () =>
-    [cardTitle(props.item), cardSubtitle(props.item), props.item.played && "watched"].filter(Boolean).join(", ");
+  const title = computed(() => cardTitle(props.item));
+  const subtitle = computed(() => cardSubtitle(props.item));
+  const label = () => [title(), subtitle(), props.item.played && "watched"].filter(Boolean).join(", ");
   return (
     <Press
       accessibilityLabel={label()}
@@ -32,8 +33,8 @@ function Card(props: { item: MediaItem; shape: CardShape; onPress: () => void; c
         </Artwork>
       </View>
       <View class="gap-0.5">
-        <Text class="truncate text-sm font-medium text-foreground-strong">{cardTitle(props.item)}</Text>
-        <Text class="truncate text-xs text-muted-foreground">{cardSubtitle(props.item)}</Text>
+        <Text class="truncate text-sm font-medium text-foreground-strong">{title()}</Text>
+        <Text class="truncate text-xs text-muted-foreground">{subtitle()}</Text>
       </View>
     </Press>
   );
@@ -69,12 +70,14 @@ export function PosterCard(props: { item: MediaItem; onPress: () => void }) {
 }
 
 function Poster(props: { item: MediaItem; onPress: () => void }) {
+  const watched = computed(() => progress(props.item));
+  const title = computed(() => cardTitle(props.item));
   return (
     <Card item={props.item} shape={props.item.kind === "album" ? "square" : "poster"} onPress={props.onPress}>
       <If when={!props.item.posterUrl}>
-        <View class={`absolute inset-x-0 bottom-0 p-2 md:p-3 ${progress(props.item) > 0 ? "pb-5 md:pb-5" : ""}`}>
+        <View class={`absolute inset-x-0 bottom-0 p-2 md:p-3 ${watched() > 0 ? "pb-5 md:pb-5" : ""}`}>
           <Text class="line-clamp-3 text-sm font-bold leading-tight md:text-base md:leading-tight text-white/90">
-            {cardTitle(props.item)}
+            {title()}
           </Text>
         </View>
       </If>
@@ -83,8 +86,8 @@ function Poster(props: { item: MediaItem; onPress: () => void }) {
           <Icon name="check" class="size-3 tint-primary-foreground" />
         </View>
       </If>
-      <If when={progress(props.item) > 0}>
-        <ProgressBar value={progress(props.item)} label="Watched" class="absolute inset-x-2 bottom-2" />
+      <If when={watched() > 0}>
+        <ProgressBar value={watched()} label="Watched" class="absolute inset-x-2 bottom-2" />
       </If>
     </Card>
   );
@@ -92,6 +95,7 @@ function Poster(props: { item: MediaItem; onPress: () => void }) {
 
 /** 16:9, for something to resume or start next. The card opens its details, the button on it plays. */
 export function WatchCard(props: { item: MediaItem; onPress: () => void }) {
+  const watched = computed(() => progress(props.item));
   return (
     <View>
       <Card item={props.item} shape="wide" onPress={props.onPress}>
@@ -102,7 +106,7 @@ export function WatchCard(props: { item: MediaItem; onPress: () => void }) {
               : runtime(props.item.runtimeMs)}
           </Text>
           <If when={props.item.resumeMs > 0}>
-            <ProgressBar value={progress(props.item)} label="Watched" />
+            <ProgressBar value={watched()} label="Watched" />
           </If>
         </View>
       </Card>

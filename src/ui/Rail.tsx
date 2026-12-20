@@ -1,4 +1,4 @@
-import { type JSX, platform, Scroll, type ScrollRef, signal, Text, View } from "nsh";
+import { computed, type JSX, platform, Scroll, type ScrollRef, signal, Text, View } from "nsh";
 import { isTv, scale } from "../layout";
 import { cardGap, type CardShape, pageInset, railCardWidth } from "../theme";
 import { focusRing, IconButton } from "./Button";
@@ -13,11 +13,16 @@ function RailTitle(props: { title: string }) {
   );
 }
 
+const INITIAL_RENDER_LIMIT = 24;
+const RENDER_STEP = 24;
+
 /** A titled row of cards that scrolls sideways. A mouse also gets paging buttons. */
 export function Rail<T extends { id: string }>(props: {
   title: string;
   items: T[];
   shape: CardShape | "library";
+  /** Initial number of mounted cards; more mount as the rail scrolls right. */
+  limit?: number;
   /** Opens everything the row samples. The title becomes a link. */
   onOpen?: () => void;
   children: (item: () => T) => JSX.Element;
@@ -26,11 +31,23 @@ export function Rail<T extends { id: string }>(props: {
   const offset = signal(0);
   const viewport = signal(0);
   const content = signal(0);
+  const renderLimit = signal(props.limit ?? INITIAL_RENDER_LIMIT);
+  const visibleItems = computed(() => props.items.slice(0, renderLimit()));
   /** Room for the focus ring, and on a TV for the card that grows, which the row would cut off. */
   const bleed = () => (isTv() ? 14 * scale() : 4);
   const end = () => Math.max(0, content() - viewport());
-  const page = (direction: 1 | -1) =>
-    scroll?.scrollTo({ x: Math.min(end(), Math.max(0, offset() + direction * viewport() * 0.8)), animated: true });
+  const maybeGrow = (x: number) => {
+    const view = viewport();
+    const total = content();
+    if (view > 0 && total > 0 && renderLimit() < props.items.length && x + view >= total - view) {
+      renderLimit.update((n) => Math.min(props.items.length, n + RENDER_STEP));
+    }
+  };
+  const page = (direction: 1 | -1) => {
+    const target = Math.min(end(), Math.max(0, offset() + direction * viewport() * 0.8));
+    if (direction > 0) maybeGrow(target);
+    scroll?.scrollTo({ x: target, animated: true });
+  };
 
   return (
     <View role="group" accessibilityLabel={props.title} class="gap-3">
@@ -69,14 +86,17 @@ export function Rail<T extends { id: string }>(props: {
         scrollbar={false}
         style={{ marginVertical: 4 - bleed() }}
         onLayout={({ bounds }) => viewport.set(bounds.size.width)}
-        onScroll={(e) => offset.set(e.offset.x)}
+        onScroll={(e) => {
+          offset.set(e.offset.x);
+          maybeGrow(e.offset.x);
+        }}
       >
         <View
           class="flex-row"
           style={{ paddingHorizontal: pageInset(), paddingVertical: bleed(), gap: cardGap() }}
           onLayout={({ bounds }) => content.set(bounds.size.width)}
         >
-          <Each of={props.items} key={(item) => item.id}>
+          <Each of={visibleItems()} key={(item) => item.id}>
             {(item) => <View style={{ width: railCardWidth(props.shape) }}>{props.children(item)}</View>}
           </Each>
         </View>

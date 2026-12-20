@@ -3,7 +3,6 @@ import { createNavStack } from "nsh/base";
 import { FinshSession } from "finsh-native";
 import { passwordSignIn, quickConnect } from "./data/auth";
 import { BridgeError, call, errorText, liveSource, toAccount, toPublicUser, type WireAccount, type WirePublicUser } from "./data/bridge";
-import { demoSource } from "./data/demo";
 import type { Source } from "./data/source";
 import type { HomeHub, MediaItem, SavedAccount, SeerrTitle } from "./types";
 
@@ -139,12 +138,13 @@ const recent = signal<string[]>([]);
 
 /** Every saved sign-in, across servers, the last used first. */
 export const accounts = computed(() => {
-  const order = recent();
-  const rank = (saved: SavedAccount) => (order.includes(saved.id) ? order.indexOf(saved.id) : order.length);
+  const order = new Map(recent().map((id, index) => [id, index]));
+  const fallback = order.size;
+  const rank = (saved: SavedAccount) => order.get(saved.id) ?? fallback;
   return [...savedAccounts()].sort((a, b) => rank(a) - rank(b));
 });
 /** The accounts to swap to, the one before this first. */
-export const otherAccounts = () => accounts().filter((saved) => !isActive(saved));
+export const otherAccounts = computed(() => accounts().filter((saved) => !isActive(saved)));
 
 async function loadRecent() {
   try {
@@ -230,7 +230,10 @@ export const publicUsers = async (url: string) =>
 /** The signed-in account, to come back to when adding another is cancelled. */
 const current = () => (mode() === "signedIn" ? savedAccounts().find(isActive) : undefined);
 
-export const startDemo = () => enter({ mode: "demo", source: demoSource() });
+export async function startDemo() {
+  const { demoSource } = await import("./data/demo");
+  enter({ mode: "demo", source: demoSource() });
+}
 export const leaveDemo = () => enter({ mode: "signedOut" });
 
 export async function signInWithPassword(url: string, user: string, password: string, abort: AbortSignal) {

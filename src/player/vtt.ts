@@ -31,8 +31,20 @@ export function parseVtt(file: string): Cue[] {
 }
 
 /** What to show at `positionMs`: cues that overlap stack up. */
-export const cueAt = (cues: Cue[], positionMs: number): string =>
-  cues
-    .filter((cue) => cue.startMs <= positionMs && positionMs < cue.endMs)
-    .map((cue) => cue.text)
-    .join("\n");
+export function cueAt(cues: Cue[], positionMs: number): string {
+  let low = 0;
+  let high = cues.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (cues[mid]!.startMs <= positionMs) low = mid + 1;
+    else high = mid;
+  }
+  let result = "";
+  for (let i = 0; i < low; i++) {
+    const cue = cues[i]!;
+    if (positionMs < cue.endMs) {
+      result = result ? `${result}\n${cue.text}` : cue.text;
+    }
+  }
+  return result;
+}

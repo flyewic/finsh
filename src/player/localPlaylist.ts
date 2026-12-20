@@ -29,10 +29,10 @@ export interface Playable {
 let count = 0;
 
 /** A URL this platform's player can open for `streamUrl`. */
-export async function playableUrl(streamUrl: string): Promise<Playable> {
+export async function playableUrl(streamUrl: string, signal?: AbortSignal): Promise<Playable> {
   const { cacheDir } = process;
   if (platform.os !== "linux" || !cacheDir || !/\.m3u8(\?|$)/.test(streamUrl)) return { url: streamUrl, release: () => {} };
-  const response = await fetch(streamUrl);
+  const response = await fetch(streamUrl, { signal });
   if (!response.ok) throw new Error(`The playlist answered ${response.status}`);
   // The URLs carry the access token: only this user may read them, and not for long.
   const folder = `${cacheDir}/streams`;

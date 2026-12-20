@@ -1,4 +1,4 @@
-import { cleanup, resource, signal, View } from "nsh";
+import { cleanup, computed, resource, signal, View } from "nsh";
 import type { Feed } from "../data/seerr";
 import { unique } from "../data/seerr";
 import { seerr } from "../integrations";
@@ -46,7 +46,7 @@ function Results(props: { text: string }) {
   const page = signal(1);
   const state = signal<"idle" | "loading" | "end" | "failed">("idle");
   const first = resource(() => seerr.search(text));
-  const all = () => unique([...(first() ?? []), ...more()]);
+  const all = computed(() => unique([...(first() ?? []), ...more()]));
 
   async function loadMore() {
     state.set("loading");

@@ -311,7 +311,7 @@ impl BaseItemDto {
         }
     }
 
-    pub(crate) fn into_media_item(self) -> MediaItem {
+    pub(crate) fn into_media_item(mut self) -> MediaItem {
         let kind = match self.item_type.as_str() {
             "Movie" => MediaKind::Movie,
             "Series" => MediaKind::Series,
@@ -333,7 +333,7 @@ impl BaseItemDto {
             ),
             None => (0, false, false, None),
         };
-        let primary_image_tag = self.image_tags.get("Primary").cloned();
+        let primary_image_tag = self.image_tags.remove("Primary");
         let backdrop_image_tag = self.backdrop_image_tags.into_iter().next();
 
         let (season_number, episode_number) = match kind {
@@ -366,19 +366,18 @@ impl BaseItemDto {
         }
     }
 
-    pub(crate) fn into_item_detail(self) -> ItemDetail {
+    pub(crate) fn into_item_detail(mut self) -> ItemDetail {
         let mut audio_tracks = Vec::new();
         let mut subtitle_tracks = Vec::new();
-        for stream in &self.media_streams {
+        for stream in std::mem::take(&mut self.media_streams) {
             let track = TrackInfo {
                 index: stream.index,
                 title: stream
                     .display_title
-                    .clone()
                     .or_else(|| stream.language.clone())
                     .unwrap_or_else(|| format!("Track {}", stream.index)),
-                language: stream.language.clone(),
-                codec: stream.codec.clone().unwrap_or_else(|| "unknown".to_owned()),
+                language: stream.language,
+                codec: stream.codec.unwrap_or_else(|| "unknown".to_owned()),
                 is_default: stream.is_default,
             };
             match stream.stream_type.as_str() {
@@ -388,8 +387,8 @@ impl BaseItemDto {
             }
         }
         let overview = self.overview.clone();
-        let tagline = self.taglines.first().cloned();
-        let official_rating = self.official_rating.clone();
+        let tagline = std::mem::take(&mut self.taglines).into_iter().next();
+        let official_rating = std::mem::take(&mut self.official_rating);
         let community_rating = self.community_rating;
         let critic_rating = self.critic_rating.and_then(|score| {
             if score.is_finite() && (0.0..=100.0).contains(&score) {
@@ -404,38 +403,38 @@ impl BaseItemDto {
                 None
             }
         });
-        let genres = self.genres.clone();
-        let studios = self.studios.iter().map(|s| s.name.clone()).collect();
-        let people = self
-            .people
-            .iter()
+        let genres = std::mem::take(&mut self.genres);
+        let studios = std::mem::take(&mut self.studios)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        let people = std::mem::take(&mut self.people)
+            .into_iter()
             .map(|p| PersonInfo {
-                id: ItemId(p.id.clone()),
-                name: p.name.clone(),
-                role: p.role.clone(),
+                id: ItemId(p.id),
+                name: p.name,
+                role: p.role,
                 kind: if p.person_type.is_empty() {
                     "Actor".to_owned()
                 } else {
-                    p.person_type.clone()
+                    p.person_type
                 },
-                primary_image_tag: p.primary_image_tag.clone(),
+                primary_image_tag: p.primary_image_tag,
             })
             .collect();
-        let chapters = self
-            .chapters
-            .iter()
+        let chapters = std::mem::take(&mut self.chapters)
+            .into_iter()
             .enumerate()
             .map(|(idx, ch)| ChapterInfo {
                 name: ch
                     .name
-                    .clone()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| format!("Chapter {}", idx + 1)),
                 start_ms: ticks_to_ms(ch.start_position_ticks),
             })
             .collect();
-        let provider_ids = self.provider_ids.clone();
-        let trickplay = pick_trickplay(&self.trickplay);
+        let provider_ids = std::mem::take(&mut self.provider_ids);
+        let trickplay = pick_trickplay(std::mem::take(&mut self.trickplay));
         let item = self.into_media_item();
 
         ItemDetail {
@@ -458,17 +457,17 @@ impl BaseItemDto {
 }
 
 fn pick_trickplay(
-    map: &BTreeMap<String, BTreeMap<String, TrickplayEntryDto>>,
+    map: BTreeMap<String, BTreeMap<String, TrickplayEntryDto>>,
 ) -> Option<TrickplayInfo> {
-    let (media_source_id, resolutions) = map.iter().find(|(_, res)| !res.is_empty())?;
+    let (media_source_id, resolutions) = map.into_iter().find(|(_, res)| !res.is_empty())?;
     let entry = resolutions
-        .values()
+        .into_values()
         .filter(|e| {
             e.width > 0 && e.height > 0 && e.tile_width > 0 && e.tile_height > 0 && e.interval > 0
         })
         .min_by_key(|e| e.width.abs_diff(320))?;
     Some(TrickplayInfo {
-        media_source_id: media_source_id.clone(),
+        media_source_id,
         width: entry.width,
         height: entry.height,
         tile_width: entry.tile_width,
@@ -551,6 +550,12 @@ pub(crate) enum DirectPlayMode {
     RemuxOnly,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiveStreamMode {
+    Probe,
+    AutoOpen,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct SubtitleProfileDto {
@@ -560,24 +565,26 @@ pub(crate) struct SubtitleProfileDto {
 
 impl DeviceProfileDto {
     pub(crate) fn from_profile(profile: &DeviceProfile, mode: DirectPlayMode) -> Self {
+        let video_codecs = profile.video_codecs.join(",");
+        let audio_codecs = profile.audio_codecs.join(",");
         let direct_play_profiles = match mode {
             DirectPlayMode::Allow => vec![DirectPlayProfileDto {
                 container: profile.direct_play_containers.join(","),
                 media_type: "Video",
-                video_codec: profile.video_codecs.join(","),
-                audio_codec: profile.audio_codecs.join(","),
+                video_codec: video_codecs.clone(),
+                audio_codec: audio_codecs.clone(),
             }],
             DirectPlayMode::RemuxOnly => Vec::new(),
         };
-        let video_codec = if profile.video_codecs.is_empty() {
+        let video_codec = if video_codecs.is_empty() {
             "h264".to_owned()
         } else {
-            profile.video_codecs.join(",")
+            video_codecs
         };
-        let audio_codec = if profile.audio_codecs.is_empty() {
+        let audio_codec = if audio_codecs.is_empty() {
             "aac,mp3".to_owned()
         } else {
-            profile.audio_codecs.join(",")
+            audio_codecs
         };
         Self {
             name: profile.name.clone(),
@@ -624,6 +631,7 @@ impl<'a> PlaybackInfoRequestDto<'a> {
         user_id: &'a UserId,
         request: &PlaybackRequest,
         mode: DirectPlayMode,
+        live_stream: LiveStreamMode,
     ) -> Self {
         let subtitle_stream_index = match request.subtitle_selection {
             SubtitleSelection::Default => None,
@@ -636,7 +644,7 @@ impl<'a> PlaybackInfoRequestDto<'a> {
             max_streaming_bitrate: request.device_profile.max_bitrate_bps,
             audio_stream_index: request.audio_stream_index,
             subtitle_stream_index,
-            auto_open_live_stream: true,
+            auto_open_live_stream: live_stream == LiveStreamMode::AutoOpen,
             device_profile: DeviceProfileDto::from_profile(&request.device_profile, mode),
         }
     }
