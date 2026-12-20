@@ -3,7 +3,7 @@ import { Command, type CommandItem, Dialog } from "nsh/base";
 import { errorText } from "../data/bridge";
 import { createPager } from "../data/pager";
 import { cardSubtitle, cardTitle, episodeCode, host } from "../format";
-import { seerrUser } from "../integrations";
+import { admin, isAdmin, seerrUser } from "../integrations";
 import { chooseLayout, layoutChoice, layoutChoices } from "../layout";
 import {
   Hub,
@@ -26,7 +26,7 @@ import type { MediaItem, MediaKind } from "../types";
 import { Artwork } from "../ui/Artwork";
 import { Icon, type IconName } from "../ui/Icon";
 import { Spinner } from "../ui/Status";
-import { discoverLinks, libraryIcon, useLibraries } from "./sections";
+import { adminLinks, discoverLinks, libraryIcon, useLibraries } from "./sections";
 
 const TYPING_PAUSE_MS = 120;
 const RESULTS = 8;
@@ -133,6 +133,28 @@ function Panel(props: { close: () => void }) {
         run: () => openSection(section),
       }),
     ),
+    ...adminLinks().map(
+      ({ section, label, icon }): Entry => ({
+        id: "admin",
+        group: "Go to",
+        label,
+        keywords: ["dashboard", "server", "tasks", "plugins", "sessions"],
+        icon,
+        run: () => openSection(section),
+      }),
+    ),
+    ...(isAdmin()
+      ? [
+          {
+            id: "admin-scan",
+            group: "Actions",
+            label: "Scan All Libraries",
+            keywords: ["admin", "refresh", "jellyfin", "scan"],
+            icon: "refresh" as IconName,
+            run: () => admin.refreshLibraries(),
+          },
+        ]
+      : []),
     {
       id: "settings",
       group: "Go to",

@@ -1,4 +1,4 @@
-import { seerrUser } from "../integrations";
+import { isAdmin, seerrUser } from "../integrations";
 import { Hub, type Section } from "../store";
 import type { LibraryKind } from "../types";
 import type { IconName } from "../ui/Icon";
@@ -22,8 +22,11 @@ export const search: SectionLink = { section: { name: "search" }, label: "Search
 export const settings: SectionLink = { section: { name: "settings" }, label: "Settings", icon: "settings" };
 
 const discover: SectionLink = { section: { name: "discover" }, label: "Discover", icon: "compass" };
+const adminSection: SectionLink = { section: { name: "admin" }, label: "Admin", icon: "layout" };
 /** Discover, for accounts with Seerr. */
 export const discoverLinks = () => (seerrUser() ? [discover] : []);
+/** Admin dashboard, for Jellyfin server administrators. */
+export const adminLinks = () => (isAdmin() ? [adminSection] : []);
 
 /** The server's libraries. Live TV has no screen yet. */
 export function useLibraries() {

@@ -18,6 +18,7 @@ export type Route =
   | { name: "title"; title: SeerrTitle }
   | { name: "connectSeerr" }
   | { name: "ratingSites" }
+  | { name: "admin" }
   | { name: "settings" }
   | { name: "item"; id: string };
 /** Pages that open on top of a section. */

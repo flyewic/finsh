@@ -5,7 +5,7 @@ import { Avatar } from "../ui/Avatar";
 import { focusRing } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { openPalette } from "./Palette";
-import { discoverLinks, home, linkKey, type SectionLink, settings, useLibraryLinks } from "./sections";
+import { adminLinks, discoverLinks, home, linkKey, type SectionLink, settings, useLibraryLinks } from "./sections";
 import { WindowBar } from "./WindowBar";
 import { Press } from "../ui/Press";
 
@@ -67,6 +67,12 @@ export function Sidebar() {
         <Each of={libraries()} key={linkKey}>
           {(link) => <NavRow link={link()} />}
         </Each>
+        <If when={adminLinks().length > 0}>
+          <Text class="px-3 pb-1 pt-4 text-xs font-semibold text-muted-foreground">Server</Text>
+          <Each of={adminLinks()} key={linkKey}>
+            {(link) => <NavRow link={link()} />}
+          </Each>
+        </If>
       </Scroll>
       <View class="border-t border-sidebar-border p-2">
         <Each of={otherAccounts().slice(0, QUICK_ACCOUNTS)} key={(saved) => saved.id}>

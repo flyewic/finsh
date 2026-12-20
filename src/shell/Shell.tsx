@@ -1,5 +1,6 @@
 import { keymap, platform, resource, untracked, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
+import { Admin } from "../screens/Admin";
 import { Detail } from "../screens/Detail";
 import { Discover } from "../screens/Discover";
 import { Home } from "../screens/Home";
@@ -46,6 +47,8 @@ function Screen(props: { route: Route }) {
       return <ConnectSeerr />;
     case "ratingSites":
       return <RatingSites />;
+    case "admin":
+      return <Admin />;
     case "settings":
       return <Settings />;
     case "item":

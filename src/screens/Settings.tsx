@@ -2,9 +2,9 @@ import { type JSX, signal, Text, View } from "nsh";
 import { FinshMeta } from "finsh-native";
 import { errorText } from "../data/bridge";
 import { host } from "../format";
-import { disconnectSeerr, savedRatingKeys, seerrUser } from "../integrations";
+import { adminCapabilities, disconnectSeerr, isAdmin, savedRatingKeys, seerrUser } from "../integrations";
 import { chooseLayout, isCompact, layoutChoice, layoutChoices, scale } from "../layout";
-import { leaveDemo, mode, nav, openAccounts, otherAccounts, removeAccount, serverUrl, signOut, username } from "../store";
+import { leaveDemo, mode, nav, openAccounts, openSection, otherAccounts, removeAccount, serverUrl, signOut, username } from "../store";
 import { pageInset } from "../theme";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
@@ -120,6 +120,19 @@ export function Settings() {
                 onPress={() => nav.push({ name: "ratingSites" })}
               />
             </Service>
+            <If when={isAdmin()}>
+              <View class="h-px bg-border-strong" />
+              <Service
+                label="Server Administration"
+                value={
+                  adminCapabilities()?.serverVersion
+                    ? `Jellyfin ${adminCapabilities()!.serverVersion} · Tasks, sessions and plugins`
+                    : "Tasks, sessions, libraries and plugins"
+                }
+              >
+                <Button label="Open" onPress={() => openSection({ name: "admin" })} />
+              </Service>
+            </If>
           </Group>
         </If>
         <Group title="Appearance">
