@@ -528,6 +528,11 @@ mod tests {
             .expect("bitrate-capped playback plan");
         assert_eq!(capped_plan.play_method, PlayMethod::Transcode);
         assert!(capped_plan.stream_url.contains("VideoBitrate=6000000"));
+    }
+
+    #[test]
+    fn e2e_admin_dashboard_logs_users_and_devices() {
+        let (_mock, engine) = spawn_and_sign_in();
 
         // Admin dashboard auto-discovery & actions
         let dash = engine.load_admin_dashboard(10).expect("admin dashboard");
@@ -550,5 +555,21 @@ mod tests {
         engine
             .admin_send_message("sess-living-room", "Server", "Maintenance soon")
             .expect("send message");
+        let logs = engine.admin_logs().expect("admin logs");
+        assert_eq!(logs.len(), 1);
+        let log_body = engine
+            .admin_log_content(&logs[0].name)
+            .expect("admin log content");
+        assert!(log_body.contains("Finsh Mock Server started"));
+        let users = engine.admin_users().expect("admin users");
+        assert_eq!(users.len(), 2);
+        let devices = engine.admin_devices().expect("admin devices");
+        assert_eq!(devices.len(), 2);
+        engine
+            .admin_delete_device("dev-pixel")
+            .expect("delete device");
+        engine
+            .admin_refresh_item(&ItemId("mov-dune-part-two".to_owned()))
+            .expect("refresh item metadata");
     }
 }

@@ -6,10 +6,11 @@ mod dto;
 mod http;
 
 use finsh_core::{
-    AdminActivityEntry, AdminCapabilities, AdminPlugin, AdminScheduledTask, AdminSession,
-    AdminVirtualFolder, FavoriteMark, ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem,
-    MediaSegment, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, PlayedMark,
-    PublicUser, QuickConnectState, ServerInfo, ServerProfile, UserId,
+    AdminActivityEntry, AdminCapabilities, AdminDevice, AdminLogFile, AdminPlugin,
+    AdminScheduledTask, AdminSession, AdminUser, AdminVirtualFolder, FavoriteMark, ItemDetail,
+    ItemId, LibraryQuery, LibraryView, MediaItem, MediaSegment, PagedResult, PlaybackPlan,
+    PlaybackReport, PlaybackRequest, PlayedMark, PublicUser, QuickConnectState, ServerInfo,
+    ServerProfile, UserId,
 };
 use thiserror::Error;
 
@@ -478,6 +479,87 @@ pub trait JellyfinClient {
         _session_id: &str,
         _header: &str,
         _text: &str,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    /// Lists server log files (`GET /System/Logs`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_server_logs(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+    ) -> Result<Vec<AdminLogFile>, ApiError> {
+        Ok(Vec::new())
+    }
+
+    /// Reads the tail of a server log file (`GET /System/Logs/Log?name=...`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_server_log_content(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _name: &str,
+    ) -> Result<String, ApiError> {
+        Ok(String::new())
+    }
+
+    /// Lists all Jellyfin server users (`GET /Users`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_admin_users(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+    ) -> Result<Vec<AdminUser>, ApiError> {
+        Ok(Vec::new())
+    }
+
+    /// Lists registered client devices (`GET /Devices`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn get_admin_devices(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+    ) -> Result<Vec<AdminDevice>, ApiError> {
+        Ok(Vec::new())
+    }
+
+    /// Deletes/revokes a registered device (`DELETE /Devices?id=...`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn delete_admin_device(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _device_id: &str,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    /// Triggers metadata and artwork refresh for a single item (`POST /Items/{id}/Refresh`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn refresh_item_metadata(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _item_id: &ItemId,
     ) -> Result<(), ApiError> {
         Ok(())
     }

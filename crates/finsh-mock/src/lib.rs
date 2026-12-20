@@ -698,28 +698,7 @@ fn handle_admin_or_not_found(
             );
         }
         (Method::Get, ["web", "ConfigurationPages"]) => {
-            respond_json(
-                req,
-                200,
-                &json!([
-                    {
-                        "Name": "introskipper",
-                        "DisplayName": "Intro Skipper",
-                        "MenuSection": "server",
-                        "MenuIcon": "fast_forward",
-                        "PluginId": "c83d86bb-a1e0-4c35-a113-e2101cf4ee6b",
-                        "EnableInMainMenu": true
-                    },
-                    {
-                        "Name": "tmdb",
-                        "DisplayName": "TMDb Box Sets",
-                        "MenuSection": "plugins",
-                        "MenuIcon": "movie",
-                        "PluginId": "bc4aad2e-d3d0-4725-a5e2-fd07949e5b42",
-                        "EnableInMainMenu": false
-                    }
-                ]),
-            );
+            respond_json(req, 200, &mock_admin_config_pages_json());
         }
         (Method::Get, ["Sessions"]) => respond_json(req, 200, &mock_admin_sessions_json()),
         (Method::Get, ["System", "ActivityLog", "Entries"]) => {
@@ -727,12 +706,14 @@ fn handle_admin_or_not_found(
         }
         (Method::Get, ["ScheduledTasks"]) => respond_json(req, 200, &mock_admin_tasks_json()),
         (Method::Post | Method::Delete, ["ScheduledTasks", "Running", _])
+        | (Method::Delete, ["Devices"])
         | (
             Method::Post,
             ["Library", "Refresh"]
             | ["System", "Restart"]
             | ["Sessions", _, "Playing", "Stop"]
-            | ["Sessions", _, "Message"],
+            | ["Sessions", _, "Message"]
+            | ["Items", _, "Refresh"],
         ) => {
             respond_empty(req, 204);
         }
@@ -757,8 +738,90 @@ fn handle_admin_or_not_found(
             respond_json(req, 200, &json!(folders));
         }
         (Method::Get, ["Plugins"]) => respond_json(req, 200, &mock_admin_plugins_json()),
+        (Method::Get, ["System", "Logs"]) => respond_json(
+            req,
+            200,
+            &json!([{
+                "Name": "log_20261220.log",
+                "Size": 4096,
+                "DateModified": "2026-12-20T16:30:00Z"
+            }]),
+        ),
+        (Method::Get, ["System", "Logs", "Log"]) => {
+            respond_text(
+                req,
+                200,
+                "text/plain; charset=utf-8",
+                "[16:00:01] [INF] Finsh Mock Server started\n[16:12:44] [INF] Library scan completed in 2.4s\n",
+            );
+        }
+        (Method::Get, ["Users"]) => respond_json(req, 200, &mock_admin_users_json()),
+        (Method::Get, ["Devices"]) => respond_json(req, 200, &mock_admin_devices_json()),
         _ => respond_empty(req, 404),
     }
+}
+
+fn mock_admin_config_pages_json() -> Value {
+    json!([
+        {
+            "Name": "introskipper",
+            "DisplayName": "Intro Skipper",
+            "MenuSection": "server",
+            "MenuIcon": "fast_forward",
+            "PluginId": "c83d86bb-a1e0-4c35-a113-e2101cf4ee6b",
+            "EnableInMainMenu": true
+        },
+        {
+            "Name": "tmdb",
+            "DisplayName": "TMDb Box Sets",
+            "MenuSection": "plugins",
+            "MenuIcon": "movie",
+            "PluginId": "bc4aad2e-d3d0-4725-a5e2-fd07949e5b42",
+            "EnableInMainMenu": false
+        }
+    ])
+}
+
+fn mock_admin_users_json() -> Value {
+    json!([
+        {
+            "Id": "user-alice",
+            "Name": "Alice",
+            "PrimaryImageTag": "avatar-alice",
+            "LastActivityDate": "2026-12-20T16:10:00Z",
+            "Policy": { "IsAdministrator": true, "IsDisabled": false }
+        },
+        {
+            "Id": "user-bob",
+            "Name": "Bob",
+            "PrimaryImageTag": "avatar-bob",
+            "LastActivityDate": "2026-12-20T15:18:00Z",
+            "Policy": { "IsAdministrator": false, "IsDisabled": false }
+        }
+    ])
+}
+
+fn mock_admin_devices_json() -> Value {
+    json!({
+        "Items": [
+            {
+                "Id": "dev-living-room",
+                "Name": "Living Room TV",
+                "AppName": "Finsh",
+                "AppVersion": "0.1.0",
+                "LastUserName": "Alice",
+                "DateLastActivity": "2026-12-20T16:10:00Z"
+            },
+            {
+                "Id": "dev-pixel",
+                "Name": "Pixel 9",
+                "AppName": "Finsh",
+                "AppVersion": "0.1.0",
+                "LastUserName": "Bob",
+                "DateLastActivity": "2026-12-20T15:18:00Z"
+            }
+        ]
+    })
 }
 
 fn mock_admin_sessions_json() -> Value {

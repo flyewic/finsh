@@ -1027,6 +1027,51 @@ pub struct AdminPlugin {
     pub description: Option<String>,
 }
 
+/// Server log file metadata (`GET /System/Logs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminLogFile {
+    /// Log filename (e.g. `log_20261220.log`).
+    pub name: String,
+    /// File size in bytes.
+    pub size_bytes: u64,
+    /// ISO-8601 modification timestamp.
+    pub date_modified: String,
+}
+
+/// Server user entry shown in Admin Users (`GET /Users`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUser {
+    /// Jellyfin user ID.
+    pub id: String,
+    /// Display username.
+    pub name: String,
+    /// Whether the user has administrator privileges.
+    pub is_admin: bool,
+    /// Whether the account is currently disabled.
+    pub is_disabled: bool,
+    /// ISO-8601 last activity timestamp, if any.
+    pub last_activity_date: Option<String>,
+    /// Primary avatar image tag, if available.
+    pub primary_image_tag: Option<String>,
+}
+
+/// Registered client device (`GET /Devices`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminDevice {
+    /// Device ID (used with `DELETE /Devices?id=...`).
+    pub id: String,
+    /// Device name.
+    pub name: String,
+    /// Client app name.
+    pub app_name: String,
+    /// Client app version.
+    pub app_version: String,
+    /// Last signed-in username on this device.
+    pub last_user_name: Option<String>,
+    /// ISO-8601 last activity timestamp.
+    pub date_last_activity: Option<String>,
+}
+
 /// Aggregated snapshot for the Finsh Admin Dashboard.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AdminDashboard {

@@ -4,16 +4,17 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use finsh_core::{
-    AdminActivityEntry, AdminCapabilities, AdminPlugin, AdminScheduledTask, AdminSession,
-    AdminVirtualFolder, ClientIdentity, FavoriteMark, ItemDetail, ItemId, LibraryQuery,
-    LibrarySort, LibraryView, MediaItem, MediaKind, MediaSegment, PagedResult, PlaybackPlan,
-    PlaybackReport, PlaybackRequest, PlayedMark, PublicUser, QuickConnectState, ServerInfo,
-    ServerProfile, SortOrder, UserId,
+    AdminActivityEntry, AdminCapabilities, AdminDevice, AdminLogFile, AdminPlugin,
+    AdminScheduledTask, AdminSession, AdminUser, AdminVirtualFolder, ClientIdentity, FavoriteMark,
+    ItemDetail, ItemId, LibraryQuery, LibrarySort, LibraryView, MediaItem, MediaKind, MediaSegment,
+    PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, PlayedMark, PublicUser,
+    QuickConnectState, ServerInfo, ServerProfile, SortOrder, UserId,
 };
 
 use crate::admin_dto::{
-    ActivityLogEnvelopeDto, ConfigPageDto, CurrentUserDto, PluginInfoDto, ScheduledTaskDto,
-    SessionInfoDto, SessionMessageRequest, SystemInfoDto, VirtualFolderDto,
+    ActivityLogEnvelopeDto, AdminUserDto, ConfigPageDto, CurrentUserDto, DevicesEnvelopeDto,
+    LogFileDto, PluginInfoDto, ScheduledTaskDto, SessionInfoDto, SessionMessageRequest,
+    SystemInfoDto, VirtualFolderDto,
 };
 use serde::de::DeserializeOwned;
 
@@ -811,5 +812,104 @@ impl JellyfinClient for HttpJellyfinClient {
             timeout_ms: 8000,
         };
         self.post_no_content(&url, access_token, &body)
+    }
+
+    fn get_server_logs(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+    ) -> Result<Vec<AdminLogFile>, ApiError> {
+        let url = format!("{}/System/Logs", server.base_url);
+        let logs: Vec<LogFileDto> = self.get_json(&url, Some(access_token))?;
+        Ok(logs.into_iter().map(AdminLogFile::from).collect())
+    }
+
+    fn get_server_log_content(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        name: &str,
+    ) -> Result<String, ApiError> {
+        const MAX_LOG_BYTES: usize = 256 * 1024;
+        let url = format!(
+            "{}/System/Logs/Log?name={}",
+            server.base_url,
+            urlencoding::encode(name)
+        );
+        let auth = self.auth_header(Some(access_token));
+        let mut resp = self
+            .agent
+            .get(&url)
+            .header("Authorization", auth.as_ref())
+            .call()
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        let status = resp.status().as_u16();
+        if status == 401 || status == 403 {
+            return Err(ApiError::Unauthorized);
+        }
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        if !(200..300).contains(&status) {
+            return Err(ApiError::Protocol(format!("HTTP {status}: {text}")));
+        }
+        if text.len() <= MAX_LOG_BYTES {
+            return Ok(text);
+        }
+        let mut start = text.len().saturating_sub(MAX_LOG_BYTES);
+        while start < text.len() && !text.is_char_boundary(start) {
+            start += 1;
+        }
+        let tail = text.get(start..).unwrap_or(text.as_str());
+        Ok(format!("... (showing last 256 KB)\n{tail}"))
+    }
+
+    fn get_admin_users(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+    ) -> Result<Vec<AdminUser>, ApiError> {
+        let url = format!("{}/Users", server.base_url);
+        let users: Vec<AdminUserDto> = self.get_json(&url, Some(access_token))?;
+        Ok(users.into_iter().map(AdminUser::from).collect())
+    }
+
+    fn get_admin_devices(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+    ) -> Result<Vec<AdminDevice>, ApiError> {
+        let url = format!("{}/Devices", server.base_url);
+        let env: DevicesEnvelopeDto = self.get_json(&url, Some(access_token))?;
+        Ok(env.items.into_iter().map(AdminDevice::from).collect())
+    }
+
+    fn delete_admin_device(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        device_id: &str,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/Devices?id={}",
+            server.base_url,
+            urlencoding::encode(device_id)
+        );
+        self.delete_empty_status(&url, access_token)
+    }
+
+    fn refresh_item_metadata(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        item_id: &ItemId,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/Items/{}/Refresh?MetadataRefreshMode=Default&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false",
+            server.base_url,
+            urlencoding::encode(&item_id.0)
+        );
+        self.post_empty_status(&url, access_token)
     }
 }

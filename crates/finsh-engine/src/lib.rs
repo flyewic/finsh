@@ -10,12 +10,12 @@ use finsh_api::{
 };
 pub use finsh_api::{AuthResult, JellyfinClient};
 use finsh_core::{
-    AccountProfile, AdminCapabilities, AdminDashboard, ClientIdentity, ExternalRatings,
-    FavoriteMark, HomeHub, ItemDetail, ItemId, LibraryLatest, LibraryQuery, LibraryView, MediaItem,
-    MediaKind, MediaSegment, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest,
-    PlaybackState, PlayedMark, PublicUser, QuickConnectState, RatingsStatus, SeerrAccountStatus,
-    SeerrItem, SeerrMediaType, SeerrRequest, SeerrSeason, ServerId, ServerInfo, ServerProfile,
-    SessionSummary, UserId, account_vault_key,
+    AccountProfile, AdminCapabilities, AdminDashboard, AdminDevice, AdminLogFile, AdminUser,
+    ClientIdentity, ExternalRatings, FavoriteMark, HomeHub, ItemDetail, ItemId, LibraryLatest,
+    LibraryQuery, LibraryView, MediaItem, MediaKind, MediaSegment, PagedResult, PlaybackPlan,
+    PlaybackReport, PlaybackRequest, PlaybackState, PlayedMark, PublicUser, QuickConnectState,
+    RatingsStatus, SeerrAccountStatus, SeerrItem, SeerrMediaType, SeerrRequest, SeerrSeason,
+    ServerId, ServerInfo, ServerProfile, SessionSummary, UserId, account_vault_key,
 };
 use finsh_player::{MediaPlayer, MockPlayer, PlaybackSource, PlayerError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -953,6 +953,66 @@ where
         Ok(self
             .api
             .send_session_message(&server, &token, session_id, header, text)?)
+    }
+
+    /// Lists Jellyfin server log files.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_logs(&self) -> Result<Vec<AdminLogFile>, EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.get_server_logs(&server, &token)?)
+    }
+
+    /// Reads the tail of a Jellyfin server log file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_log_content(&self, name: &str) -> Result<String, EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.get_server_log_content(&server, &token, name)?)
+    }
+
+    /// Lists all users on the Jellyfin server.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_users(&self) -> Result<Vec<AdminUser>, EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.get_admin_users(&server, &token)?)
+    }
+
+    /// Lists all registered client devices on the Jellyfin server.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_devices(&self) -> Result<Vec<AdminDevice>, EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.get_admin_devices(&server, &token)?)
+    }
+
+    /// Revokes/deletes a registered client device.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_delete_device(&self, device_id: &str) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.delete_admin_device(&server, &token, device_id)?)
+    }
+
+    /// Triggers metadata and artwork refresh for a single item.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_refresh_item(&self, item_id: &ItemId) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.refresh_item_metadata(&server, &token, item_id)?)
     }
 
     /// Configures a Seerr / Jellyseerr / Overseerr server connection using an API key.

@@ -72,6 +72,30 @@ export interface AdminPlugin {
   description?: string;
 }
 
+export interface AdminLogFile {
+  name: string;
+  sizeBytes: number;
+  dateModified: string;
+}
+
+export interface AdminUser {
+  id: string;
+  name: string;
+  isAdmin: boolean;
+  isDisabled: boolean;
+  lastActivityDate?: string;
+  primaryImageTag?: string;
+}
+
+export interface AdminDevice {
+  id: string;
+  name: string;
+  appName: string;
+  appVersion: string;
+  lastUserName?: string;
+  dateLastActivity?: string;
+}
+
 export interface AdminDashboard {
   capabilities: AdminCapabilities;
   sessions: AdminSession[];
@@ -150,6 +174,30 @@ interface WirePlugin {
   version: string;
   status: string;
   description?: string | null;
+}
+
+interface WireLogFile {
+  name: string;
+  size_bytes: number;
+  date_modified: string;
+}
+
+interface WireAdminUser {
+  id: string;
+  name: string;
+  is_admin: boolean;
+  is_disabled: boolean;
+  last_activity_date?: string | null;
+  primary_image_tag?: string | null;
+}
+
+interface WireAdminDevice {
+  id: string;
+  name: string;
+  app_name: string;
+  app_version: string;
+  last_user_name?: string | null;
+  date_last_activity?: string | null;
 }
 
 interface WireDashboard {
@@ -251,6 +299,37 @@ export function adminApi(session: FinshSession) {
     },
     sendMessage: async (sessionId: string, header: string, text: string): Promise<void> => {
       await call(session.adminSendMessageJson(sessionId, header, text));
+    },
+    logs: async (): Promise<AdminLogFile[]> =>
+      (await call<WireLogFile[]>(session.adminLogsJson())).map((l) => ({
+        name: l.name,
+        sizeBytes: l.size_bytes,
+        dateModified: l.date_modified,
+      })),
+    logContent: async (name: string): Promise<string> => call<string>(session.adminLogContentJson(name)),
+    users: async (): Promise<AdminUser[]> =>
+      (await call<WireAdminUser[]>(session.adminUsersJson())).map((u) => ({
+        id: u.id,
+        name: u.name,
+        isAdmin: u.is_admin,
+        isDisabled: u.is_disabled,
+        lastActivityDate: u.last_activity_date ?? undefined,
+        primaryImageTag: u.primary_image_tag ?? undefined,
+      })),
+    devices: async (): Promise<AdminDevice[]> =>
+      (await call<WireAdminDevice[]>(session.adminDevicesJson())).map((d) => ({
+        id: d.id,
+        name: d.name,
+        appName: d.app_name,
+        appVersion: d.app_version,
+        lastUserName: d.last_user_name ?? undefined,
+        dateLastActivity: d.date_last_activity ?? undefined,
+      })),
+    deleteDevice: async (deviceId: string): Promise<void> => {
+      await call(session.adminDeleteDeviceJson(deviceId));
+    },
+    refreshItem: async (itemId: string): Promise<void> => {
+      await call(session.adminRefreshItemJson(itemId));
     },
   };
 }

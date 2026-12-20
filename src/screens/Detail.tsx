@@ -3,7 +3,7 @@ import { Avatar } from "nsh/base";
 import { errorText } from "../data/bridge";
 import { clock, episodeCode, percent, plural, runtime } from "../format";
 import { dataVersion, nav, openGenre, openItem, openPerson, play, source } from "../store";
-import { ratingsFor, savedRatingKeys } from "../integrations";
+import { admin, isAdmin, ratingsFor, savedRatingKeys } from "../integrations";
 import { isCompact, isTv, scale } from "../layout";
 import { ASPECT, barInset, pageInset } from "../theme";
 import type { ItemDetail, MediaItem, Person, Track } from "../types";
@@ -446,6 +446,20 @@ function Loaded(props: { item: ItemDetail }) {
                 <WatchedButton item={props.item} onError={failed} class={markSize} />
               </If>
               <FavoriteButton item={props.item} onError={failed} class={markSize} />
+              <If when={isAdmin()}>
+                <IconButton
+                  icon="refresh"
+                  label="Refresh metadata"
+                  onPress={() => {
+                    notice.set("");
+                    void admin
+                      .refreshItem(props.item.id)
+                      .then(() => notice.set("Metadata refresh queued."))
+                      .catch(failed);
+                  }}
+                  class={`rounded-md border border-border-strong bg-card hover:bg-accent ${markSize}`}
+                />
+              </If>
             </View>
             <If when={notice()}>{(text) => <Notice text={text()} />}</If>
             <Scores item={props.item} />
