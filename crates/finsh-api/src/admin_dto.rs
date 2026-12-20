@@ -33,8 +33,6 @@ pub(crate) struct SystemInfoDto {
     pub(crate) operating_system: Option<String>,
     #[serde(default)]
     pub(crate) can_self_restart: bool,
-    #[serde(default)]
-    pub(crate) supports_library_monitor: bool,
 }
 
 #[derive(Debug, Deserialize)]

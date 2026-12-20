@@ -273,7 +273,13 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       buffering.set(false);
     });
     if (before.quality !== bitrateBps) saveQuality(before.quality);
-    if (before.subtitle !== null && before.subtitle !== burn && !cues().length) void loadCues(current, before.subtitle);
+    if (before.subtitle === null || isImage(track(current.subtitleTracks, before.subtitle))) {
+      cueRun++;
+      cueAbort?.abort();
+      cues.set([]);
+    } else if (before.subtitle !== burn && !cues().length) {
+      void loadCues(current, before.subtitle);
+    }
     say(refusal);
   }
 
@@ -373,7 +379,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       // A file shorter than the server said starts over rather than at its end.
       const nextDurationMs =
         durationSeconds > 0 && Number.isFinite(durationSeconds) ? durationSeconds * 1000 : durationMs();
-      const targetMs = positionMs() < nextDurationMs ? positionMs() : 0;
+      const targetMs = nextDurationMs > 0 && positionMs() >= nextDurationMs ? 0 : positionMs();
       batch(() => {
         if (durationSeconds > 0 && Number.isFinite(durationSeconds)) durationMs.set(nextDurationMs);
         positionMs.set(targetMs);

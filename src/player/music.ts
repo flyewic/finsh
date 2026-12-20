@@ -9,6 +9,7 @@ const positionMsSignal = signal(0);
 const durationMsSignal = signal(0);
 const streamUrlSignal = signal("");
 const errorSignal = signal("");
+const playKeySignal = signal(0);
 
 export const musicQueue = () => queueSignal();
 export const musicIndex = () => indexSignal();
@@ -18,6 +19,7 @@ export const musicPositionMs = () => positionMsSignal();
 export const musicDurationMs = () => durationMsSignal();
 export const musicStreamUrl = () => streamUrlSignal();
 export const musicError = () => errorSignal();
+export const musicPlayKey = () => playKeySignal();
 export const hasPrevTrack = computed(() => indexSignal() > 0);
 export const hasNextTrack = computed(() => indexSignal() + 1 < queueSignal().length);
 
@@ -35,6 +37,7 @@ function loadAt(idx: number) {
     durationMsSignal.set(track.runtimeMs);
     errorSignal.set("");
     streamUrlSignal.set(url);
+    playKeySignal.update((k) => k + 1);
   });
 }
 
@@ -42,12 +45,18 @@ function loadAt(idx: number) {
 export function playTracks(tracks: MediaItem[], startIndex = 0) {
   if (!tracks.length) return;
   const clamped = Math.max(0, Math.min(tracks.length - 1, startIndex));
-  queueSignal.set(tracks);
-  loadAt(clamped);
+  batch(() => {
+    queueSignal.set(tracks);
+    loadAt(clamped);
+  });
 }
 
 export function toggleMusicPaused() {
   if (!currentTrack()) return;
+  if (errorSignal()) {
+    loadAt(indexSignal());
+    return;
+  }
   pausedSignal.set(!pausedSignal());
 }
 

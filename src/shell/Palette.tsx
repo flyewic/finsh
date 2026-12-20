@@ -278,7 +278,7 @@ function Panel(props: { close: () => void }) {
     if (!chosen) return;
     try {
       // What can fail runs with the palette open, so it can say so.
-      const slow = id === "leave";
+      const slow = id === "leave" || id === "admin-scan";
       if (slow) await chosen.run();
       props.close();
       if (!slow) chosen.run();

@@ -133,13 +133,21 @@ impl HttpRatingsClient {
         imdb_id: &str,
         api_key: &str,
     ) -> Result<MdbListResponseDto, RatingsError> {
-        let url = format!("https://api.mdblist.com/imdb/{imdb_id}?apikey={api_key}");
+        let url = format!(
+            "https://api.mdblist.com/imdb/{}?apikey={}",
+            urlencoding::encode(imdb_id),
+            urlencoding::encode(api_key)
+        );
         let mut resp = self
             .agent
             .get(&url)
             .header("Accept", "application/json")
             .call()
-            .map_err(|err| RatingsError::Network(err.to_string()))?;
+            .map_err(|err| {
+                let raw = err.to_string();
+                let sanitized = raw.split('?').next().unwrap_or("request failed");
+                RatingsError::Network(sanitized.to_owned())
+            })?;
         if !(200..300).contains(&resp.status().as_u16()) {
             return Err(RatingsError::Protocol(format!(
                 "MDBList HTTP {}",
@@ -196,12 +204,25 @@ impl HttpRatingsClient {
         tvdb_id: &str,
         api_key: &str,
     ) -> Result<f32, RatingsError> {
-        let resource = if matches!(kind, MediaKind::Movie) {
-            "movies"
-        } else {
-            "series"
+        let resource = match kind {
+            MediaKind::Movie => "movies",
+            MediaKind::Series => "series",
+            MediaKind::Episode => "episodes",
+            MediaKind::Season
+            | MediaKind::Album
+            | MediaKind::Audio
+            | MediaKind::BoxSet
+            | MediaKind::Playlist
+            | MediaKind::Other => {
+                return Err(RatingsError::Protocol(
+                    "unsupported kind for TVDB".to_owned(),
+                ));
+            }
         };
-        let url = format!("https://api4.thetvdb.com/v4/{resource}/{tvdb_id}");
+        let url = format!(
+            "https://api4.thetvdb.com/v4/{resource}/{}",
+            urlencoding::encode(tvdb_id)
+        );
         for lookup in [TokenLookup::Cached, TokenLookup::Refresh] {
             let token = self.tvdb_token(api_key, lookup)?;
             let mut resp = self

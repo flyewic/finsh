@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
-import { libraryIcon, useLibraries } from "../shell/sections";
-import { Hub, openFavorites, openLibrary } from "../store";
+import { collections, libraryIcon, useLibraries } from "../shell/sections";
+import { Hub, openFavorites, openLibrary, openSection } from "../store";
 import { pageInset } from "../theme";
 import { focusRing } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
@@ -37,6 +37,7 @@ export function Libraries() {
       >
         <View class="gap-2 pb-8" style={{ paddingHorizontal: pageInset() }}>
           <Row icon="heart" label="Favorites" onPress={openFavorites} />
+          <Row icon={collections.icon} label="Collections" onPress={() => openSection({ name: "collections" })} />
           <If when={libraries().length === 0}>
             <Empty title="No libraries" hint="This account can't see any libraries on the server." />
           </If>

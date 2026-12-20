@@ -675,7 +675,7 @@ impl JellyfinClient for HttpJellyfinClient {
                 .or(info.operating_system)
                 .filter(|s| !s.trim().is_empty()),
             can_restart: info.can_self_restart,
-            can_shutdown: info.can_self_restart || info.supports_library_monitor,
+            can_shutdown: info.can_self_restart,
             plugin_pages,
         })
     }
@@ -849,22 +849,37 @@ impl JellyfinClient for HttpJellyfinClient {
         if status == 401 || status == 403 {
             return Err(ApiError::Unauthorized);
         }
-        let text = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|err| ApiError::Network(err.to_string()))?;
+        let mut ring = Vec::new();
+        let mut buf = [0_u8; 8192];
+        let mut total_bytes: usize = 0;
+        let mut reader = resp.body_mut().as_reader();
+        loop {
+            let n = std::io::Read::read(&mut reader, &mut buf)
+                .map_err(|err| ApiError::Network(err.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(n);
+            if let Some(chunk) = buf.get(..n) {
+                ring.extend_from_slice(chunk);
+            }
+            if ring.len() > MAX_LOG_BYTES.saturating_mul(2) {
+                let drop_n = ring.len().saturating_sub(MAX_LOG_BYTES);
+                ring.drain(..drop_n);
+            }
+        }
+        if ring.len() > MAX_LOG_BYTES {
+            let drop_n = ring.len().saturating_sub(MAX_LOG_BYTES);
+            ring.drain(..drop_n);
+        }
+        let text = String::from_utf8_lossy(&ring).into_owned();
         if !(200..300).contains(&status) {
             return Err(ApiError::Protocol(format!("HTTP {status}: {text}")));
         }
-        if text.len() <= MAX_LOG_BYTES {
+        if total_bytes <= MAX_LOG_BYTES {
             return Ok(text);
         }
-        let mut start = text.len().saturating_sub(MAX_LOG_BYTES);
-        while start < text.len() && !text.is_char_boundary(start) {
-            start += 1;
-        }
-        let tail = text.get(start..).unwrap_or(text.as_str());
-        Ok(format!("... (showing last 256 KB)\n{tail}"))
+        Ok(format!("... (showing last 256 KB)\n{text}"))
     }
 
     fn get_admin_users(
@@ -951,7 +966,9 @@ impl JellyfinClient for HttpJellyfinClient {
             .get("Policy")
             .and_then(serde_json::Value::as_object)
             .cloned()
-            .unwrap_or_default();
+            .ok_or_else(|| {
+                ApiError::Protocol("missing Policy object in user response".to_owned())
+            })?;
         policy_obj.insert(
             "IsAdministrator".to_owned(),
             serde_json::Value::Bool(policy.is_admin),
@@ -977,23 +994,40 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<(), ApiError> {
         #[derive(serde::Serialize)]
         #[serde(rename_all = "PascalCase")]
-        struct ResetPasswordReq<'a> {
+        struct ClearPasswordReq {
+            reset_password: bool,
+        }
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct SetPasswordReq<'a> {
+            current_pw: &'a str,
             new_pw: &'a str,
             reset_password: bool,
         }
         let url = format!(
-            "{}/Users/{}/Password",
+            "{}/Users/Password?userId={}",
             server.base_url,
             urlencoding::encode(&user_id.0)
         );
         self.post_no_content(
             &url,
             access_token,
-            &ResetPasswordReq {
-                new_pw: new_password,
-                reset_password: new_password.is_empty(),
+            &ClearPasswordReq {
+                reset_password: true,
             },
-        )
+        )?;
+        if !new_password.is_empty() {
+            self.post_no_content(
+                &url,
+                access_token,
+                &SetPasswordReq {
+                    current_pw: "",
+                    new_pw: new_password,
+                    reset_password: false,
+                },
+            )?;
+        }
+        Ok(())
     }
 
     fn shutdown_server(&self, server: &ServerProfile, access_token: &str) -> Result<(), ApiError> {

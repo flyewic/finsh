@@ -123,7 +123,7 @@ export function demoSource(): Source {
         })),
       };
     },
-    async items({ parentId, search = "", genre, watched = "all", favorites: onlyFavorites, sort, start, limit }): Promise<ItemPage> {
+    async items({ parentId, kinds = [], search = "", genre, watched = "all", favorites: onlyFavorites, sort, start, limit }): Promise<ItemPage> {
       const parent = allItems.find((item) => item.id === parentId);
       if (parent?.tracks) {
         const tracks = parent.tracks.map(
@@ -142,7 +142,7 @@ export function demoSource(): Source {
       }
       const words = search.toLowerCase().split(/\s+/).filter(Boolean);
       const found = (parentId ? (libraries.find((library) => library.id === parentId)?.items ?? []) : allItems)
-        .filter((item) => (!genre || item.genres.includes(genre)) && (!onlyFavorites || favorites.has(item.id)))
+        .filter((item) => (!kinds.length || kinds.includes(item.kind)) && (!genre || item.genres.includes(genre)) && (!onlyFavorites || favorites.has(item.id)))
         .filter((item) => !words.length || words.every((word) => (haystacks.get(item.id) ?? "").includes(word)))
         .sort(compare[sort]);
       if (watched === "all") {

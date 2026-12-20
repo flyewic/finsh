@@ -29,7 +29,7 @@ export function Collections() {
 
   async function create() {
     const trimmed = newName().trim();
-    if (!trimmed) return;
+    if (!trimmed || busy()) return;
     busy.set(true);
     notice.set("");
     try {

@@ -138,9 +138,9 @@ impl GpuPipelineState {
         self.pipeline_format = Some(format);
     }
 
-    fn ensure_texture(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    fn ensure_texture(&mut self, device: &wgpu::Device, width: u32, height: u32) -> bool {
         if self.texture.is_some() && self.tex_size == (width, height) {
-            return;
+            return false;
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("finsh-mpv-frame"),
@@ -174,6 +174,7 @@ impl GpuPipelineState {
         self.texture = Some(texture);
         self.bind_group = Some(bind_group);
         self.tex_size = (width, height);
+        true
     }
 }
 
@@ -185,6 +186,7 @@ pub(crate) struct MpvGpuRenderer {
     gpu: Option<GpuPipelineState>,
     rgba: Vec<u8>,
     src: String,
+    src_dirty: bool,
     start_sec: Option<f64>,
     paused: bool,
     last_seek_seq: i64,
@@ -205,6 +207,7 @@ impl MpvGpuRenderer {
             gpu: None,
             rgba: Vec::new(),
             src: String::new(),
+            src_dirty: false,
             start_sec: None,
             paused: false,
             last_seek_seq: 0,
@@ -269,13 +272,7 @@ impl GpuRenderer for MpvGpuRenderer {
                 let next = value.and_then(JsonValue::as_str).unwrap_or("").to_owned();
                 if next != self.src {
                     self.src = next;
-                    if let Some(engine) = self.engine.as_mut() {
-                        if self.src.is_empty() {
-                            engine.stop_playback();
-                        } else if let Err(err) = engine.load_url(&self.src, self.start_sec) {
-                            self.init_error = Some(err.to_string());
-                        }
-                    }
+                    self.src_dirty = true;
                 }
             }
             "paused" => {
@@ -327,6 +324,16 @@ impl GpuRenderer for MpvGpuRenderer {
     }
 
     fn render(&mut self, frame: &mut GpuFrame<'_>) {
+        if self.src_dirty {
+            self.src_dirty = false;
+            if let Some(engine) = self.engine.as_mut() {
+                if self.src.is_empty() {
+                    engine.stop_playback();
+                } else if let Err(err) = engine.load_url(&self.src, self.start_sec) {
+                    self.init_error = Some(err.to_string());
+                }
+            }
+        }
         self.emit_events(frame);
 
         let width = frame.width();
@@ -339,7 +346,7 @@ impl GpuRenderer for MpvGpuRenderer {
             return;
         };
         gpu.ensure_pipeline(frame.device(), frame.format());
-        gpu.ensure_texture(frame.device(), width, height);
+        let recreated = gpu.ensure_texture(frame.device(), width, height);
 
         let needed = usize::try_from(width)
             .unwrap_or(0)
@@ -350,7 +357,7 @@ impl GpuRenderer for MpvGpuRenderer {
         }
 
         if let Some(engine) = self.engine.as_ref()
-            && engine.render_rgba(width, height, &mut self.rgba)
+            && engine.render_rgba(width, height, &mut self.rgba, recreated)
             && let Some(texture) = gpu.texture.as_ref()
         {
             frame.queue().write_texture(

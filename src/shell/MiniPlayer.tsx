@@ -1,5 +1,6 @@
 import { Text, Video, View } from "nsh";
 import { clock, percent } from "../format";
+import { layout } from "../layout";
 import {
   currentTrack,
   hasNextTrack,
@@ -7,6 +8,7 @@ import {
   musicDurationMs,
   musicError,
   musicPaused,
+  musicPlayKey,
   musicPositionMs,
   musicStreamUrl,
   nextTrack,
@@ -29,18 +31,23 @@ export function MiniPlayer() {
         <View
           testID="mini-player"
           class="border-t border-border-strong bg-card px-4 py-2"
+          style={{ paddingBottom: layout() === "phone" ? undefined : "env(safe-area-inset-bottom)" }}
         >
           <If when={musicStreamUrl()}>
             {(src) => (
-              <Video
-                src={src()}
-                paused={musicPaused()}
-                class="pointer-events-none absolute size-0 opacity-0"
-                onLoad={({ duration }) => onMusicLoad(duration)}
-                onProgress={({ currentTime }) => onMusicProgress(currentTime)}
-                onError={({ message }) => onMusicError(message)}
-                onEnd={nextTrack}
-              />
+              <Each of={[musicPlayKey()]}>
+                {() => (
+                  <Video
+                    src={src()}
+                    paused={musicPaused()}
+                    class="pointer-events-none absolute size-0 opacity-0"
+                    onLoad={({ duration }) => onMusicLoad(duration)}
+                    onProgress={({ currentTime }) => onMusicProgress(currentTime)}
+                    onError={({ message }) => onMusicError(message)}
+                    onEnd={nextTrack}
+                  />
+                )}
+              </Each>
             )}
           </If>
           <View class="flex-row items-center gap-3">

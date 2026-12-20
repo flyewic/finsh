@@ -193,9 +193,11 @@ impl MpvEngine {
 
     /// Renders the latest video frame into an RGBA buffer (`width * height * 4` bytes).
     ///
-    /// Returns `true` when a fresh frame was written into `buf`.
-    pub fn render_rgba(&self, width: u32, height: u32, buf: &mut [u8]) -> bool {
-        self.raw.render_rgba(width, height, buf)
+    /// Pass `force_redraw = true` after resizing the target texture while paused.
+    /// Returns `true` when a frame was written into `buf`.
+    #[expect(clippy::fn_params_excessive_bools, reason = "force_redraw flag")]
+    pub fn render_rgba(&self, width: u32, height: u32, buf: &mut [u8], force_redraw: bool) -> bool {
+        self.raw.render_rgba(width, height, buf, force_redraw)
     }
 
     /// Drains all pending `libmpv` events without blocking.
