@@ -3,6 +3,7 @@ import { Avatar } from "nsh/base";
 import { errorText } from "../data/bridge";
 import { clock, episodeCode, percent, plural, runtime } from "../format";
 import { dataVersion, mode, nav, openGenre, openItem, openPerson, play, source } from "../store";
+import { currentTrack, playTracks } from "../player/music";
 import { admin, isAdmin, ratingsFor, savedRatingKeys } from "../integrations";
 import { isCompact, isTv, scale } from "../layout";
 import { ASPECT, barInset, pageInset } from "../theme";
@@ -209,27 +210,53 @@ function AlbumTracks(props: { id: string }) {
           </If>
         }
       >
-        <Text class="text-sm text-muted-foreground">
-          {tracks()?.length ? "Finsh can't play music yet." : "The server lists no tracks for this album."}
-        </Text>
-        <View>
-          <Each of={visibleTracks()} key={(track) => track.id}>
-            {(track, index) => (
-              <View class="min-h-11 flex-row items-center gap-3">
-                <Text class="w-6 text-right text-sm tabular-nums text-muted-foreground">{index() + 1}</Text>
-                <Text class="flex-1 truncate text-sm text-foreground-strong">{track().title}</Text>
-                <Text class="text-sm tabular-nums text-muted-foreground">{clock(track().runtimeMs)}</Text>
-              </View>
-            )}
-          </Each>
-          <If when={remainingTracks() > 0}>
+        <If
+          when={tracks()?.length}
+          else={<Text class="text-sm text-muted-foreground">The server lists no tracks for this album.</Text>}
+        >
+          <View class="gap-2">
             <Button
-              label={`Show ${Math.min(TRACK_STEP, remainingTracks())} more tracks`}
-              onPress={() => trackLimit.update((n) => n + TRACK_STEP)}
-              class="mt-2 self-start"
+              variant="primary"
+              icon="play"
+              label="Play Album"
+              onPress={() => playTracks(tracks()!, 0)}
+              class="self-start"
             />
-          </If>
-        </View>
+            <View>
+              <Each of={visibleTracks()} key={(track) => track.id}>
+                {(track, index) => {
+                  const active = () => currentTrack()?.id === track().id;
+                  return (
+                    <Press
+                      accessibilityLabel={`Play ${track().title}`}
+                      onPress={() => playTracks(tracks()!, index())}
+                      class={`min-h-11 flex-row items-center gap-3 rounded-lg px-2 hover:bg-muted/60 active:bg-muted ${focusRing}`}
+                    >
+                      <Text
+                        class={`w-6 text-right text-sm tabular-nums ${active() ? "font-semibold text-primary" : "text-muted-foreground"}`}
+                      >
+                        {index() + 1}
+                      </Text>
+                      <Text
+                        class={`flex-1 truncate text-sm ${active() ? "font-semibold text-primary" : "text-foreground-strong"}`}
+                      >
+                        {track().title}
+                      </Text>
+                      <Text class="text-sm tabular-nums text-muted-foreground">{clock(track().runtimeMs)}</Text>
+                    </Press>
+                  );
+                }}
+              </Each>
+            </View>
+            <If when={remainingTracks() > 0}>
+              <Button
+                label={`Show ${Math.min(TRACK_STEP, remainingTracks())} more tracks`}
+                onPress={() => trackLimit.update((n) => n + TRACK_STEP)}
+                class="mt-2 self-start"
+              />
+            </If>
+          </View>
+        </If>
       </If>
     </Section>
   );

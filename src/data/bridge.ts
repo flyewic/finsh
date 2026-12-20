@@ -457,5 +457,6 @@ export function liveSource(session: FinshSession): Source {
       if (!response.ok) throw new Error(`Subtitles answered ${response.status}`);
       return response.text();
     },
+    audioUrl: (itemId) => session.audioStreamUrl(itemId),
   };
 }

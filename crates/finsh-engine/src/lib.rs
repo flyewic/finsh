@@ -123,6 +123,15 @@ pub mod urls {
         )
     }
 
+    /// Builds a universal audio stream URL.
+    pub fn audio_stream_url(
+        server: &ServerProfile,
+        item_id: &ItemId,
+        api_key: Option<&str>,
+    ) -> String {
+        finsh_api::audio_stream_url(server, item_id, api_key)
+    }
+
     /// Builds a trickplay sprite tile URL.
     pub fn trickplay_tile_url(
         server: &ServerProfile,
