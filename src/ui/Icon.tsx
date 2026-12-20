@@ -1,4 +1,5 @@
 import { Image } from "nsh";
+import { isTv, scale } from "../layout";
 import arrowLeft from "../assets/icons/arrow-left.svg";
 import check from "../assets/icons/check.svg";
 import chevronDown from "../assets/icons/chevron-down.svg";
@@ -27,16 +28,25 @@ import skipForward from "../assets/icons/rotate-cw.svg";
 import volume from "../assets/icons/volume-2.svg";
 import volumeOff from "../assets/icons/volume-x.svg";
 import chapters from "../assets/icons/list-video.svg";
+import refresh from "../assets/icons/refresh-cw.svg";
+import layoutIcon from "../assets/icons/panels-top-left.svg";
 import close from "../assets/icons/x.svg";
 
 const icons = {
   arrowLeft, check, chevronDown, chevronLeft, chevronRight, circleAlert, close, eye, film,
-  home, info, logOut, music, play, search, settings, star, tv,
-  audioLines, captions, chapters, library, maximize, minimize, pause, skipBack, skipForward, volume, volumeOff,
+  home, info, layout: layoutIcon, logOut, music, play, search, settings, star, tv,
+  audioLines, captions, chapters, library, maximize, minimize, pause, refresh, skipBack, skipForward, volume, volumeOff,
 };
 export type IconName = keyof typeof icons;
 
 /** A Lucide icon, 16pt and muted unless `class` sizes or tints it. */
 export function Icon(props: { name: IconName; class?: string }) {
-  return <Image src={icons[props.name]} class={`size-4 tint-muted-foreground ${props.class ?? ""}`} />;
+  // Text grows on a TV, so icons do too, with room on both sides for the difference.
+  const grow = () => Math.min(1.6, scale());
+  return (
+    <Image src={icons[props.name]} 
+      class={`size-4 tint-muted-foreground ${props.class ?? ""}`}
+      style={isTv() ? { transform: [{ scale: grow() }], marginHorizontal: (grow() - 1) * 8 } : undefined}
+    />
+  );
 }

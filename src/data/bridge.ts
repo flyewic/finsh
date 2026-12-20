@@ -69,7 +69,7 @@ interface WireHub {
   libraries: LibraryView[];
   continue_watching: WireItem[];
   next_up: WireItem[];
-  recently_added: WireItem[];
+  latest_by_library: { library: LibraryView; items: WireItem[] }[];
 }
 
 interface WirePlan {
@@ -275,7 +275,7 @@ export function liveSource(session: FinshSession): Source {
         libraries: hub.libraries,
         continueWatching: hub.continue_watching.map(item),
         nextUp: hub.next_up.map(item),
-        recentlyAdded: hub.recently_added.map(item),
+        latest: hub.latest_by_library.map(({ library, items }) => ({ library, items: items.map(item) })),
       };
     },
     async items({ parentId = "", search = "", kinds = [], genre = "", watched = "all", sort, start, limit }) {

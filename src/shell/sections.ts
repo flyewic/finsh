@@ -16,9 +16,9 @@ export const libraryIcon: Record<LibraryKind, IconName> = {
   other: "library",
 };
 
-const home: SectionLink = { section: { name: "home" }, label: "Home", icon: "home" };
-const search: SectionLink = { section: { name: "search" }, label: "Search", icon: "search" };
-const settings: SectionLink = { section: { name: "settings" }, label: "Settings", icon: "settings" };
+export const home: SectionLink = { section: { name: "home" }, label: "Home", icon: "home" };
+export const search: SectionLink = { section: { name: "search" }, label: "Search", icon: "search" };
+export const settings: SectionLink = { section: { name: "settings" }, label: "Settings", icon: "settings" };
 
 /** The server's libraries. Live TV has no screen yet. */
 export function useLibraries() {
@@ -26,21 +26,16 @@ export function useLibraries() {
   return () => (hub?.() ?? { libraries: [] }).libraries.filter((library) => library.kind !== "live_tv");
 }
 
-/** The sidebar's rows: every library is one click away. */
-export function useSidebarLinks() {
+export function useLibraryLinks() {
   const libraries = useLibraries();
-  return (): SectionLink[] => [
-    home,
-    ...libraries().map(
+  return () =>
+    libraries().map(
       (library): SectionLink => ({
         section: { name: "library", id: library.id },
         label: library.name,
         icon: libraryIcon[library.kind],
       }),
-    ),
-    search,
-    settings,
-  ];
+    );
 }
 
 /** A phone's tabs: a server can have more libraries than a tab bar has room for. */

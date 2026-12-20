@@ -61,13 +61,27 @@ test("quick connect has its own tab and checks the address", async () => {
   expect(app.texts()).toContain("Enter a full address, starting with http:// or https://");
 });
 
+test("Home starts with the libraries and what to watch next", async () => {
+  const app = await openDemo(desktop);
+  for (const rail of ["My Media", "Continue Watching", "Next Up"]) {
+    const { y, height } = app.layout(`label:${rail}`)!;
+    expect(y + height).toBeLessThan(821);
+  }
+  for (const library of ["Movies", "Shows", "Music"]) {
+    expect(app.texts()).toContain(`Recently Added in ${library}`);
+  }
+  await app.press("label:My Media >> role:button[Shows]");
+  expect(app.shows("role:header[Shows]")).toBe(true);
+  await app.press("role:button[Back]");
+  await app.press("role:button[Resume Signal North]");
+  expect(app.shows("id:player")).toBe(true);
+  expect(app.texts()).toContain("S2 E2 · Noise Floor");
+});
+
 test("the sidebar reaches every section", async () => {
   const app = await openDemo(desktop);
   expect(app.shows("id:tab-bar")).toBe(false);
-  for (const rail of ["Continue Watching", "Next Up", "Recently Added Movies"]) {
-    expect(app.texts()).toContain(rail);
-  }
-  for (const section of ["Movies", "Shows", "Music", "Search", "Settings"]) {
+  for (const section of ["Movies", "Shows", "Music", "Settings"]) {
     await app.press(`id:sidebar >> role:button[${section}]`);
     expect(app.shows(`role:header[${section}]`)).toBe(true);
   }
@@ -86,11 +100,62 @@ test("a phone gets a tab bar above the home indicator", async () => {
   expect(app.shows("role:header[Settings]")).toBe(true);
 });
 
-test("resizing swaps the sidebar for the tab bar", async () => {
+test("the layout follows the window", async () => {
   const app = await openDemo(desktop);
-  await app.setViewport(600, 820);
+  await app.setViewport(900, 820);
   expect(app.shows("id:sidebar")).toBe(false);
+  expect(app.shows("id:nav-rail")).toBe(true);
+  await app.press("id:nav-rail >> role:button[Movies]");
+  expect(app.shows("role:header[Movies]")).toBe(true);
+  await app.setViewport(600, 820);
+  expect(app.shows("id:nav-rail")).toBe(false);
   expect(app.shows("id:tab-bar")).toBe(true);
+});
+
+test("Settings switches the layout and remembers it", async () => {
+  const app = await openDemo(desktop);
+  await app.press("id:sidebar >> role:button[Settings]");
+  await app.press("role:tab[Tablet]");
+  expect(app.shows("id:nav-rail")).toBe(true);
+  await app.press("role:tab[Automatic]");
+  expect(app.shows("id:sidebar")).toBe(true);
+  // A saved layout that can't fit gives way to the phone's.
+  const saved = await openDemo({ ...desktop, storage: { layout: "tv" } });
+  await saved.waitFor("id:top-nav");
+  await saved.setViewport(500, 820);
+  expect(saved.shows("id:tab-bar")).toBe(true);
+});
+
+test("a remote's arrows reach the rows, the details and the player", async () => {
+  const app = await openDemo({ ...desktop, storage: { layout: "tv" } });
+  await app.waitFor("id:top-nav");
+  const arrow = async (key: string) => {
+    await app.keyboard.press(key);
+    await app.wait(60);
+  };
+  await arrow("down"); // The first library
+  await arrow("down"); // Continue Watching
+  await app.keyboard.press("enter");
+  await app.waitFor("id:play");
+  await arrow("down"); // The page's main button
+  await app.keyboard.press("enter");
+  expect(app.shows("id:player")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.keyboard.press("escape");
+  expect(app.shows("label:My Media")).toBe(true);
+  await arrow("up");
+  await arrow("up");
+  await arrow("up");
+  await arrow("right");
+  await app.keyboard.press("enter");
+  expect(app.shows("role:header[Movies]")).toBe(true);
+  await arrow("down"); // The watched filter
+  await arrow("right");
+  await arrow("right");
+  await arrow("right"); // The sort menu, which mustn't keep Down
+  await arrow("down");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:detail");
 });
 
 test("a library counts and sorts its items", async () => {
@@ -122,7 +187,7 @@ test("a genre opens everything in it, across libraries", async () => {
 
 test("an episode links to its show", async () => {
   const app = await openDemo(desktop);
-  await app.press("role:button[View Details]");
+  await app.press("label:Continue Watching >> role:button[/^Signal North/]");
   expect(app.shows("role:header[Noise Floor]")).toBe(true);
   await app.press("label:Go to Signal North");
   expect(app.shows("role:header[Signal North]")).toBe(true);
@@ -176,7 +241,7 @@ test("escape closes the player, not the page under it", async () => {
 
 test("search waits for a pause in the typing", async () => {
   const app = await openDemo(desktop);
-  await app.keyboard.press("mod+k");
+  await app.keyboard.press("mod+f");
   await app.type("id:search-input", "cary grant");
   await app.waitFor("text:2 results");
   expect(app.shows("role:button[/^Charade/]")).toBe(true);
@@ -184,6 +249,30 @@ test("search waits for a pause in the typing", async () => {
   expect(app.texts()).toContain("Browse a library");
   await app.type("id:search-input", "zzz");
   await app.waitFor("text:No results");
+});
+
+test("the palette runs actions and finds items", async () => {
+  const app = await openDemo(desktop);
+  await app.press("id:sidebar >> role:button[Search]");
+  expect(app.shows("id:palette")).toBe(true);
+  expect(app.texts()).toContain("Resume Signal North");
+  await app.keyboard.press("escape");
+  expect(app.shows("id:palette")).toBe(false);
+
+  await app.keyboard.press("mod+p");
+  await app.type("label:Search commands and your library", "music");
+  await app.keyboard.press("enter");
+  expect(app.shows("id:palette")).toBe(false);
+  expect(app.shows("role:header[Music]")).toBe(true);
+
+  await app.keyboard.press("mod+p");
+  await app.type("label:Search commands and your library", "metrop");
+  await app.waitFor("text:Movie · 1927");
+  await app.keyboard.press("mod+o");
+  expect(app.shows("id:player >> role:header[Metropolis]")).toBe(true);
+  // The player has the keyboard to itself.
+  await app.keyboard.press("mod+p");
+  expect(app.shows("id:palette")).toBe(false);
 });
 
 test("leaving the demo returns to connect", async () => {

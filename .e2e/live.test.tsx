@@ -88,10 +88,20 @@ test("a show plays its next episode", async () => {
 
 test("search asks the server", async () => {
   const app = await signIn();
-  await app.keyboard.press("mod+k");
+  await app.keyboard.press("mod+f");
   await app.type("id:search-input", "arrival");
   await app.waitFor("text:1 result");
   expect(app.shows("role:button[/^Arrival/]")).toBe(true);
+});
+
+test("Home keeps each library's new items apart", async () => {
+  const app = await signIn();
+  for (const library of ["Movies", "TV Shows", "Anime", "Music"]) {
+    await app.waitFor(`label:Recently Added in ${library}`);
+  }
+  const anime = "label:Recently Added in Anime >> role:button";
+  expect(app.shows(`${anime}[/^Frieren/]`)).toBe(true);
+  expect(app.shows(`label:Recently Added in TV Shows >> role:button[/^Frieren/]`)).toBe(false);
 });
 
 test("filters reach the server", async () => {
