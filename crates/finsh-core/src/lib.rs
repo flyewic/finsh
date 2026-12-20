@@ -738,6 +738,8 @@ pub enum SeerrStatus {
     PartiallyAvailable,
     /// Fully available on Jellyfin.
     Available,
+    /// Request was declined or failed.
+    Declined,
 }
 
 /// Discover or search item returned by Seerr.
