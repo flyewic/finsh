@@ -8,7 +8,7 @@
 ## M1: Connect & Browse (Done)
 - Server connection screen (server URL validation, password auth, Quick Connect).
 - Home hub, library grids (Movies, Shows, Music), item detail pages (seasons, episodes, cast, scores, tracks), instant search.
-- Persistent `FileVault` + WAL `SqliteStore` + real HTTP `finsh-mock` server (`just mock`).
+- Persistent `FileVault` + WAL `SqliteStore` + real HTTP `finsh-mock` server (`malm run mock`).
 
 ## M2: Playback v1 & Mock Streaming (Done)
 - Device profile generation per platform and `PlaybackInfo` stream negotiation.
@@ -26,7 +26,7 @@
 - **External Ratings (`crates/finsh-ratings`):** TVDB v4 API + optional MDBList/OMDb aggregator (IMDb, Rotten Tomatoes, Metacritic, Letterboxd, AniList) keyed by Jellyfin `ProviderIds` and cached in SQLite.
 - **Direct Play (`libmpv` `nshm` surface):** MKV, HEVC/AV1, HDR/Dolby Vision, lossless audio, client-side ASS/SSA + PGS/VobSub subtitles.
 - **OS media integration:** MPRIS (Linux), SMTC (Windows), Now Playing (iOS/macOS), MediaSession (Android), Picture-in-Picture, wake lock.
-- **Web target (`just mock web`):** `wasm32` HTTP/storage backend and `hls.js` + `libass-wasm`/JASSUB web playback.
+- **Web target (`malm run mock web`):** `wasm32` HTTP/storage backend and `hls.js` + `libass-wasm`/JASSUB web playback.
 
 ## M4: Offline & Extras
 - Offline downloads (video + music) with watch-progress sync outbox.

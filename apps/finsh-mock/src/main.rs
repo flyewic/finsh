@@ -1,4 +1,4 @@
-//! Standalone CLI launcher for the local Jellyfin mock HTTP server (`just mock`).
+//! Standalone CLI launcher for the local Jellyfin mock HTTP server (`malm run mock`).
 #![expect(clippy::print_stdout, reason = "CLI output")]
 
 use anyhow::{Result, bail};

@@ -14,7 +14,6 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
-            just
             pkg-config
             ffmpeg
           ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
