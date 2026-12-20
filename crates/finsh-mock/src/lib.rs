@@ -662,7 +662,9 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                 content,
             );
         }
-        (other_method, _) => handle_admin_or_not_found(req, &other_method, &segments, state),
+        (other_method, _) => {
+            handle_admin_or_not_found(req, &other_method, &segments, state, &body, &query);
+        }
     }
 }
 
@@ -671,6 +673,8 @@ fn handle_admin_or_not_found(
     method: &Method,
     segments: &[&str],
     state: &Arc<Mutex<MockCatalog>>,
+    body: &str,
+    query: &BTreeMap<String, String>,
 ) {
     match (method, segments) {
         (Method::Get, ["Users", "Me"]) => {
@@ -757,6 +761,10 @@ fn handle_admin_or_not_found(
         }
         (Method::Get, ["Users"]) => respond_json(req, 200, &mock_admin_users_json()),
         (Method::Get, ["Devices"]) => respond_json(req, 200, &mock_admin_devices_json()),
+        (Method::Post, ["Playlists"]) => handle_create_playlist(req, state, body),
+        (Method::Post, ["Playlists", playlist_id, "Items"]) => {
+            handle_add_to_playlist(req, state, playlist_id, query);
+        }
         _ => respond_empty(req, 404),
     }
 }
@@ -822,6 +830,65 @@ fn mock_admin_devices_json() -> Value {
             }
         ]
     })
+}
+
+fn handle_create_playlist(req: Request, state: &Arc<Mutex<MockCatalog>>, body: &str) {
+    let val: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let name = val
+        .get("Name")
+        .and_then(Value::as_str)
+        .unwrap_or("New Playlist")
+        .trim()
+        .to_owned();
+    let ids: Vec<String> = val
+        .get("Ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let created_id = state.lock().map_or_else(
+        |_| "pl-1".to_owned(),
+        |mut g| {
+            let seq = g.next_playlist_seq;
+            g.next_playlist_seq = seq.saturating_add(1);
+            let id = format!("pl-custom-{seq}");
+            g.items.push(catalog::collection_item(
+                &id,
+                &name,
+                "Playlist",
+                "User playlist.",
+            ));
+            g.collection_members.insert(id.clone(), ids);
+            id
+        },
+    );
+    respond_json(req, 200, &json!({ "Id": created_id }));
+}
+
+fn handle_add_to_playlist(
+    req: Request,
+    state: &Arc<Mutex<MockCatalog>>,
+    playlist_id: &str,
+    query: &BTreeMap<String, String>,
+) {
+    if let Some(raw_ids) = query.get("ids")
+        && let Ok(mut g) = state.lock()
+    {
+        let entry = g
+            .collection_members
+            .entry(playlist_id.to_owned())
+            .or_default();
+        for id in raw_ids.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if !entry.iter().any(|existing| existing == id) {
+                entry.push(id.to_owned());
+            }
+        }
+    }
+    respond_empty(req, 204);
 }
 
 fn mock_admin_sessions_json() -> Value {
@@ -1106,8 +1173,12 @@ fn handle_query_items(
                             .iter()
                             .any(|t| t.eq_ignore_ascii_case(&item.item_type))
                     };
-                    let parent_ok =
-                        parent_id.is_none_or(|pid| item.parent_library_id.as_str() == pid);
+                    let parent_ok = parent_id.is_none_or(|pid| {
+                        item.parent_library_id.as_str() == pid
+                            || g.collection_members
+                                .get(pid)
+                                .is_some_and(|members| members.iter().any(|id| id == &item.id))
+                    });
                     let search_ok = search_term.as_ref().is_none_or(|term| {
                         item.name.to_lowercase().contains(term)
                             || item

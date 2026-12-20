@@ -178,6 +178,10 @@ export function demoSource(): Source {
       if (favorite) favorites.add(id);
       else favorites.delete(id);
     },
+    async createPlaylist() {
+      return "demo-playlist";
+    },
+    async addToPlaylist() {},
     async similar(id) {
       const item = find(id)?.item;
       return allItems

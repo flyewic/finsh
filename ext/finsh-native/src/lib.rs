@@ -2155,6 +2155,78 @@ impl FinshSession {
         }
     }
 
+    /// Creates a new Jellyfin playlist (`POST /Playlists`) and returns its item ID.
+    pub async fn create_playlist_json(
+        this: Instance<Self>,
+        name: String,
+        item_ids_csv: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                let ids: Vec<ItemId> = item_ids_csv
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| ItemId(s.to_owned()))
+                    .collect();
+                match api.create_playlist(&server, &token, &user_id, &name, &ids) {
+                    Ok(id) => encode_ok(id.0),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, name, item_ids_csv);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Adds items to an existing Jellyfin playlist (`POST /Playlists/{id}/Items`).
+    pub async fn add_to_playlist_json(
+        this: Instance<Self>,
+        playlist_id: String,
+        item_ids_csv: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                let ids: Vec<ItemId> = item_ids_csv
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| ItemId(s.to_owned()))
+                    .collect();
+                match api.add_to_playlist(&server, &token, &user_id, &ItemId(playlist_id), &ids) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, playlist_id, item_ids_csv);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
     /// Configures optional TVDB v4 and MDBList API keys for external ratings.
     pub async fn configure_ratings_json(
         this: Instance<Self>,
@@ -2385,6 +2457,8 @@ fn parse_media_kinds(raw: &str) -> Vec<MediaKind> {
             "episode" => Some(MediaKind::Episode),
             "album" | "musicalbum" => Some(MediaKind::Album),
             "audio" => Some(MediaKind::Audio),
+            "box_set" | "boxset" => Some(MediaKind::BoxSet),
+            "playlist" => Some(MediaKind::Playlist),
             _ => None,
         })
         .collect()

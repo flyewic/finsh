@@ -369,6 +369,8 @@ impl JellyfinClient for HttpJellyfinClient {
                     MediaKind::Episode => Some("Episode"),
                     MediaKind::Album => Some("MusicAlbum"),
                     MediaKind::Audio => Some("Audio"),
+                    MediaKind::BoxSet => Some("BoxSet"),
+                    MediaKind::Playlist => Some("Playlist"),
                     MediaKind::Other => None,
                 }) else {
                     continue;
@@ -909,6 +911,58 @@ impl JellyfinClient for HttpJellyfinClient {
             "{}/Items/{}/Refresh?MetadataRefreshMode=Default&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false",
             server.base_url,
             urlencoding::encode(&item_id.0)
+        );
+        self.post_empty_status(&url, access_token)
+    }
+
+    fn create_playlist(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        name: &str,
+        item_ids: &[ItemId],
+    ) -> Result<ItemId, ApiError> {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct CreatePlaylistReq<'a> {
+            name: &'a str,
+            ids: Vec<&'a str>,
+            user_id: &'a str,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct CreatePlaylistResp {
+            id: String,
+        }
+        let url = format!("{}/Playlists", server.base_url);
+        let body = CreatePlaylistReq {
+            name,
+            ids: item_ids.iter().map(|i| i.0.as_str()).collect(),
+            user_id: &user_id.0,
+        };
+        let resp: CreatePlaylistResp = self.post_json(&url, Some(access_token), &body)?;
+        Ok(ItemId(resp.id))
+    }
+
+    fn add_to_playlist(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        playlist_id: &ItemId,
+        item_ids: &[ItemId],
+    ) -> Result<(), ApiError> {
+        let ids_csv: String = item_ids
+            .iter()
+            .map(|i| urlencoding::encode(&i.0).into_owned())
+            .collect::<Vec<_>>()
+            .join(",");
+        let url = format!(
+            "{}/Playlists/{}/Items?ids={ids_csv}&userId={}",
+            server.base_url,
+            urlencoding::encode(&playlist_id.0),
+            urlencoding::encode(&user_id.0)
         );
         self.post_empty_status(&url, access_token)
     }

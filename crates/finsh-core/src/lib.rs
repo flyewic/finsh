@@ -261,6 +261,10 @@ pub enum MediaKind {
     Album,
     /// Audio track.
     Audio,
+    /// Movie or series collection (`BoxSet`).
+    BoxSet,
+    /// User playlist (`Playlist`).
+    Playlist,
     /// Any other Jellyfin item type.
     Other,
 }

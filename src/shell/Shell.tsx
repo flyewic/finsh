@@ -1,6 +1,7 @@
 import { keymap, platform, resource, untracked, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
 import { Admin } from "../screens/Admin";
+import { Collections } from "../screens/Collections";
 import { Detail } from "../screens/Detail";
 import { Discover } from "../screens/Discover";
 import { Home } from "../screens/Home";
@@ -35,6 +36,8 @@ function Screen(props: { route: Route }) {
       return <Library id={route.id} />;
     case "favorites":
       return <Favorites />;
+    case "collections":
+      return <Collections />;
     case "genre":
       return <Genre genre={route.genre} />;
     case "person":

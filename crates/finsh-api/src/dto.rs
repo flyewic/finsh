@@ -319,6 +319,8 @@ impl BaseItemDto {
             "Episode" => MediaKind::Episode,
             "MusicAlbum" => MediaKind::Album,
             "Audio" => MediaKind::Audio,
+            "BoxSet" => MediaKind::BoxSet,
+            "Playlist" => MediaKind::Playlist,
             _ => MediaKind::Other,
         };
         let subtitle = self
@@ -343,6 +345,8 @@ impl BaseItemDto {
             | MediaKind::Series
             | MediaKind::Album
             | MediaKind::Audio
+            | MediaKind::BoxSet
+            | MediaKind::Playlist
             | MediaKind::Other => (None, None),
         };
 

@@ -2,7 +2,7 @@ import { computed, type JSX, openUrl, platform, resource, safeArea, Scroll, sign
 import { Avatar } from "nsh/base";
 import { errorText } from "../data/bridge";
 import { clock, episodeCode, percent, plural, runtime } from "../format";
-import { dataVersion, nav, openGenre, openItem, openPerson, play, source } from "../store";
+import { dataVersion, mode, nav, openGenre, openItem, openPerson, play, source } from "../store";
 import { admin, isAdmin, ratingsFor, savedRatingKeys } from "../integrations";
 import { isCompact, isTv, scale } from "../layout";
 import { ASPECT, barInset, pageInset } from "../theme";
@@ -339,6 +339,77 @@ function Scores(props: { item: ItemDetail }) {
   );
 }
 
+function CollectionItems(props: { id: string; title: string }) {
+  const items = resource(dataVersion, () =>
+    source()
+      .items({
+        parentId: props.id,
+        kinds: ["movie", "series", "episode", "album", "audio"],
+        sort: "title",
+        start: 0,
+        limit: 100,
+      })
+      .then((page) => page.items),
+  );
+  return (
+    <If when={items()?.length}>
+      <Rail title={props.title} items={items()!} shape="poster">
+        {(item) => <PosterCard item={item()} onPress={() => openItem(item())} />}
+      </Rail>
+    </If>
+  );
+}
+
+function PlaylistPicker(props: { itemId: string; onDone: (msg: string) => void; onError: (err: unknown) => void }) {
+  const playlists = resource(dataVersion, () =>
+    source()
+      .items({ kinds: ["playlist"], sort: "title", start: 0, limit: 50 })
+      .then((page) => page.items),
+  );
+  const busy = signal(false);
+
+  async function add(playlistId: string, name: string) {
+    busy.set(true);
+    try {
+      await source().addToPlaylist(playlistId, [props.itemId]);
+      props.onDone(`Added to "${name}".`);
+    } catch (err) {
+      props.onError(err);
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  return (
+    <View class="gap-2 rounded-lg border border-border-strong bg-card p-3">
+      <Text class="text-xs font-semibold text-muted-foreground">Add to Playlist</Text>
+      <If when={playlists.loading() && !playlists()}>
+        <Text class="text-xs text-muted-foreground">Loading playlists...</Text>
+      </If>
+      <If when={playlists()}>
+        {(list) => (
+          <If
+            when={list().length > 0}
+            else={<Text class="text-xs text-muted-foreground">No playlists yet. Create one in Collections.</Text>}
+          >
+            <View class="flex-row flex-wrap gap-2">
+              <Each of={list()} key={(pl) => pl.id}>
+                {(pl) => (
+                  <Button
+                    label={pl().title}
+                    busy={busy()}
+                    onPress={() => void add(pl().id, pl().title)}
+                  />
+                )}
+              </Each>
+            </View>
+          </If>
+        )}
+      </If>
+    </View>
+  );
+}
+
 function Loaded(props: { item: ItemDetail }) {
   const { id, kind } = untracked(() => props.item); // A refresh never changes these.
   const series = kind === "series" ? createSeasons(id) : undefined;
@@ -351,6 +422,7 @@ function Loaded(props: { item: ItemDetail }) {
     return props.item.runtimeMs ? runtime(props.item.runtimeMs) : "";
   };
   const notice = signal("");
+  const playlistOpen = signal(false);
   const failed = (error: unknown) => notice.set(errorText(error));
   const markSize = "size-12 pointer-fine:size-11";
   const pictureHeight = () =>
@@ -442,10 +514,18 @@ function Loaded(props: { item: ItemDetail }) {
                   </>
                 )}
               </If>
-              <If when={kind !== "album"}>
+              <If when={kind !== "album" && kind !== "box_set" && kind !== "playlist"}>
                 <WatchedButton item={props.item} onError={failed} class={markSize} />
               </If>
               <FavoriteButton item={props.item} onError={failed} class={markSize} />
+              <If when={mode() === "signedIn" && kind !== "box_set" && kind !== "playlist"}>
+                <IconButton
+                  icon="plus"
+                  label="Add to playlist"
+                  onPress={() => playlistOpen.set(!playlistOpen())}
+                  class={`rounded-md border border-border-strong bg-card hover:bg-accent ${markSize}`}
+                />
+              </If>
               <If when={isAdmin()}>
                 <IconButton
                   icon="refresh"
@@ -461,6 +541,16 @@ function Loaded(props: { item: ItemDetail }) {
                 />
               </If>
             </View>
+            <If when={playlistOpen()}>
+              <PlaylistPicker
+                itemId={props.item.id}
+                onDone={(msg) => {
+                  playlistOpen.set(false);
+                  notice.set(msg);
+                }}
+                onError={failed}
+              />
+            </If>
             <If when={notice()}>{(text) => <Notice text={text()} />}</If>
             <Scores item={props.item} />
             <If when={props.item.tagline}>
@@ -474,6 +564,9 @@ function Loaded(props: { item: ItemDetail }) {
 
         {series && <Episodes model={series} onError={failed} />}
         {kind === "album" && <AlbumTracks id={id} />}
+        {(kind === "box_set" || kind === "playlist") && (
+          <CollectionItems id={id} title={kind === "box_set" ? "In This Collection" : "Playlist Items"} />
+        )}
         <If when={props.item.people.length > 0}>
           <Cast people={props.item.people} />
         </If>

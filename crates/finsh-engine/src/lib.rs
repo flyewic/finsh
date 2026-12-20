@@ -1015,6 +1015,34 @@ where
         Ok(self.api.refresh_item_metadata(&server, &token, item_id)?)
     }
 
+    /// Creates a new Jellyfin playlist containing `item_ids`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn create_playlist(&self, name: &str, item_ids: &[ItemId]) -> Result<ItemId, EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .create_playlist(&server, &token, &user_id, name, item_ids)?)
+    }
+
+    /// Adds `item_ids` to an existing Jellyfin playlist.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn add_to_playlist(
+        &self,
+        playlist_id: &ItemId,
+        item_ids: &[ItemId],
+    ) -> Result<(), EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .add_to_playlist(&server, &token, &user_id, playlist_id, item_ids)?)
+    }
+
     /// Configures a Seerr / Jellyseerr / Overseerr server connection using an API key.
     ///
     /// # Errors

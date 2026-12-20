@@ -20,6 +20,8 @@ export interface Source {
   episodes(seriesId: string, seasonId: string): Promise<MediaItem[]>;
   setPlayed(id: string, played: boolean): Promise<void>;
   setFavorite(id: string, favorite: boolean): Promise<void>;
+  createPlaylist(name: string, itemIds: string[]): Promise<string>;
+  addToPlaylist(playlistId: string, itemIds: string[]): Promise<void>;
   similar(id: string): Promise<MediaItem[]>;
   /** What a person worked on. */
   personItems(personId: string): Promise<MediaItem[]>;

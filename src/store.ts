@@ -11,6 +11,7 @@ export type Route =
   | { name: "libraries" }
   | { name: "library"; id: string }
   | { name: "favorites" }
+  | { name: "collections" }
   | { name: "genre"; genre: string }
   | { name: "person"; id: string; personName: string }
   | { name: "search"; text?: string }
