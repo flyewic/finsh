@@ -112,6 +112,7 @@ pub(crate) struct MockItem {
     pub(crate) backdrop_image_tags: Vec<String>,
     pub(crate) media_streams: Vec<MockStream>,
     pub(crate) chapters: Vec<MockChapter>,
+    pub(crate) provider_ids: BTreeMap<String, String>,
 }
 
 impl MockCatalog {
@@ -523,6 +524,31 @@ fn movie(
         backdrop_image_tags: vec![format!("bd-{id}")],
         media_streams: default_streams(StreamPreset::Standard),
         chapters: default_chapters(runtime_min),
+        provider_ids: default_provider_ids(id),
+    }
+}
+
+fn default_provider_ids(id: &str) -> BTreeMap<String, String> {
+    match id {
+        "mov-blade-runner-2049" => BTreeMap::from([
+            ("Imdb".to_owned(), "tt1856101".to_owned()),
+            ("Tmdb".to_owned(), "335984".to_owned()),
+        ]),
+        "mov-dune-part-two" => BTreeMap::from([
+            ("Imdb".to_owned(), "tt15239678".to_owned()),
+            ("Tmdb".to_owned(), "693134".to_owned()),
+        ]),
+        "ser-severance" => BTreeMap::from([
+            ("Imdb".to_owned(), "tt11280740".to_owned()),
+            ("Tmdb".to_owned(), "95396".to_owned()),
+            ("Tvdb".to_owned(), "371980".to_owned()),
+        ]),
+        "ser-frieren" => BTreeMap::from([
+            ("Imdb".to_owned(), "tt22248376".to_owned()),
+            ("Tmdb".to_owned(), "209867".to_owned()),
+            ("Tvdb".to_owned(), "424536".to_owned()),
+        ]),
+        _ => BTreeMap::new(),
     }
 }
 
@@ -602,6 +628,7 @@ fn series(
         backdrop_image_tags: vec![format!("bd-{id}")],
         media_streams: vec![],
         chapters: vec![],
+        provider_ids: default_provider_ids(id),
     }
 }
 
@@ -646,6 +673,7 @@ fn season(
         backdrop_image_tags: vec![],
         media_streams: vec![],
         chapters: vec![],
+        provider_ids: BTreeMap::new(),
     }
 }
 
@@ -703,6 +731,7 @@ fn episode(
         backdrop_image_tags: vec![format!("bd-{id}")],
         media_streams: default_streams(preset),
         chapters: default_chapters(runtime_min),
+        provider_ids: BTreeMap::new(),
     }
 }
 
@@ -755,5 +784,6 @@ fn album(
         backdrop_image_tags: vec![format!("bd-{id}")],
         media_streams: vec![],
         chapters: vec![],
+        provider_ids: default_provider_ids(id),
     }
 }

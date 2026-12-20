@@ -72,6 +72,7 @@ mod tests {
 
         let hub = engine.load_home_hub(12).expect("home hub");
         assert_eq!(hub.libraries.len(), 4);
+        assert_eq!(hub.latest_by_library.len(), 4);
         assert_ne!(hub.continue_watching.len(), 0);
         assert_ne!(hub.next_up.len(), 0);
         assert_ne!(hub.recently_added.len(), 0);
@@ -81,6 +82,10 @@ mod tests {
             .expect("item detail");
         assert_eq!(detail.item.title, "Blade Runner 2049");
         assert_eq!(detail.critic_rating, Some(88));
+        assert_eq!(
+            detail.provider_ids.get("Imdb").map(String::as_str),
+            Some("tt1856101")
+        );
         assert_ne!(detail.studios.len(), 0);
         assert!(detail.people.iter().any(|p| p.name == "Ryan Gosling"));
         assert_ne!(detail.audio_tracks.len(), 0);
@@ -254,8 +259,31 @@ mod tests {
                 finsh_engine::NativeEngine::open_native(identity, &dir).expect("reopen native");
             let session = restored.session().expect("session restored on launch");
             assert_eq!(session.username, "alice");
+            let restored_server = session.server.clone();
             let hub = restored.load_home_hub(6).expect("hub works after restore");
             assert_eq!(hub.libraries.len(), 4);
+
+            // Multi-profile: sign in a second account, list both, switch back to alice
+            let public_users = restored
+                .get_public_users(&restored_server)
+                .expect("public users");
+            assert_eq!(public_users.len(), 3);
+
+            let bob = restored
+                .sign_in(restored_server, "bob", "pass")
+                .expect("sign in bob");
+            assert_eq!(bob.username, "bob");
+            let accounts = restored.list_accounts().expect("list accounts");
+            assert_eq!(accounts.len(), 2);
+
+            let alice_acc = accounts
+                .iter()
+                .find(|a| a.username == "alice")
+                .expect("alice saved");
+            let switched = restored
+                .switch_account(&alice_acc.server.id, &alice_acc.user_id)
+                .expect("switch to alice");
+            assert_eq!(switched.username, "alice");
         }
 
         std::fs::remove_dir_all(&dir).expect("clean test dir");

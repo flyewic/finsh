@@ -185,6 +185,17 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                 }),
             );
         }
+        (Method::Get, ["Users", "Public"]) => {
+            respond_json(
+                req,
+                200,
+                &json!([
+                    { "Id": "user-alice", "Name": "Alice", "PrimaryImageTag": "tag-alice", "HasPassword": true },
+                    { "Id": "user-bob", "Name": "Bob", "PrimaryImageTag": "tag-bob", "HasPassword": true },
+                    { "Id": "user-kids", "Name": "Kids", "PrimaryImageTag": "tag-kids", "HasPassword": false }
+                ]),
+            );
+        }
         (Method::Post, ["Users", "AuthenticateByName"]) => {
             handle_auth_by_name(req, &body);
         }
@@ -277,6 +288,7 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
         }
         (Method::Get, ["Users", _user_id, "Items", "Latest"]) => {
             let limit = parse_usize(query.get("Limit"), 12);
+            let parent_id = query.get("ParentId").map(String::as_str);
             let mut items: Vec<MockItem> = state
                 .lock()
                 .map(|g| {
@@ -284,6 +296,7 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                         .iter()
                         .filter(|i| {
                             matches!(i.item_type.as_str(), "Movie" | "Series" | "MusicAlbum")
+                                && parent_id.is_none_or(|pid| i.parent_library_id.as_str() == pid)
                         })
                         .cloned()
                         .collect()

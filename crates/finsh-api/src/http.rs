@@ -4,15 +4,15 @@ use std::time::Duration;
 
 use finsh_core::{
     ClientIdentity, ItemDetail, ItemId, LibraryQuery, LibrarySort, LibraryView, MediaItem,
-    MediaKind, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, QuickConnectState,
-    ServerInfo, ServerProfile, SortOrder, UserId,
+    MediaKind, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, PublicUser,
+    QuickConnectState, ServerInfo, ServerProfile, SortOrder, UserId,
 };
 use serde::de::DeserializeOwned;
 
 use crate::dto::{
     AuthenticateByNameRequest, AuthenticateQuickConnectRequest, AuthenticationResultDto,
     BaseItemDto, ItemsEnvelopeDto, PlaybackInfoRequestDto, PlaybackInfoResponseDto,
-    PlaybackReportDto, PublicSystemInfoDto, QuickConnectDto,
+    PlaybackReportDto, PublicSystemInfoDto, PublicUserDto, QuickConnectDto,
 };
 use crate::{ApiError, AuthResult, JellyfinClient};
 
@@ -136,6 +136,12 @@ impl JellyfinClient for HttpJellyfinClient {
         Ok(dto.into())
     }
 
+    fn get_public_users(&self, server: &ServerProfile) -> Result<Vec<PublicUser>, ApiError> {
+        let url = format!("{}/Users/Public", server.base_url);
+        let dtos: Vec<PublicUserDto> = self.get_json(&url, None)?;
+        Ok(dtos.into_iter().map(PublicUser::from).collect())
+    }
+
     fn authenticate_by_name(
         &self,
         server: &ServerProfile,
@@ -240,12 +246,17 @@ impl JellyfinClient for HttpJellyfinClient {
         server: &ServerProfile,
         access_token: &str,
         user_id: &UserId,
+        parent_id: Option<&ItemId>,
         limit: usize,
     ) -> Result<Vec<MediaItem>, ApiError> {
-        let url = format!(
-            "{}/Users/{}/Items/Latest?Limit={limit}&Fields=PrimaryImageAspectRatio&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
+        let mut url = format!(
+            "{}/Users/{}/Items/Latest?Limit={limit}&Fields=PrimaryImageAspectRatio,Overview&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
             server.base_url, user_id.0
         );
+        if let Some(pid) = parent_id {
+            url.push_str("&ParentId=");
+            url.push_str(&urlencoding::encode(&pid.0));
+        }
         let items: Vec<BaseItemDto> = self.get_json(&url, Some(access_token))?;
         Ok(items
             .into_iter()

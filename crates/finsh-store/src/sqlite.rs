@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::Path;
 
-use finsh_core::{LibraryView, MediaItem, ServerId, ServerProfile, SessionSummary};
+use finsh_core::{
+    AccountProfile, LibraryView, MediaItem, ServerId, ServerProfile, SessionSummary, UserId,
+};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::{CacheStore, StoreError};
@@ -49,6 +51,10 @@ impl SqliteStore {
                  id TEXT PRIMARY KEY,
                  name TEXT NOT NULL,
                  base_url TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS accounts (
+                 account_key TEXT PRIMARY KEY,
+                 payload_json TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS kv_cache (
                  server_id TEXT NOT NULL,
@@ -194,6 +200,47 @@ impl CacheStore for SqliteStore {
             }
             None => Ok(None),
         }
+    }
+
+    fn upsert_account(&mut self, account: AccountProfile) -> Result<(), StoreError> {
+        let key = account.vault_key();
+        let json =
+            serde_json::to_string(&account).map_err(|err| StoreError::Backend(err.to_string()))?;
+        self.conn
+            .execute(
+                "INSERT INTO accounts (account_key, payload_json)
+                 VALUES (?1, ?2)
+                 ON CONFLICT(account_key) DO UPDATE SET payload_json = excluded.payload_json",
+                params![key, json],
+            )
+            .map_err(|err| StoreError::Backend(err.to_string()))?;
+        Ok(())
+    }
+
+    fn list_accounts(&self) -> Result<Vec<AccountProfile>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT payload_json FROM accounts ORDER BY account_key ASC")
+            .map_err(|err| StoreError::Backend(err.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|err| StoreError::Backend(err.to_string()))?;
+        let mut out = Vec::new();
+        for item in rows {
+            let json = item.map_err(|err| StoreError::Backend(err.to_string()))?;
+            let account: AccountProfile =
+                serde_json::from_str(&json).map_err(|err| StoreError::Backend(err.to_string()))?;
+            out.push(account);
+        }
+        Ok(out)
+    }
+
+    fn remove_account(&mut self, server_id: &ServerId, user_id: &UserId) -> Result<(), StoreError> {
+        let key = finsh_core::account_vault_key(server_id, user_id);
+        self.conn
+            .execute("DELETE FROM accounts WHERE account_key = ?1", params![key])
+            .map_err(|err| StoreError::Backend(err.to_string()))?;
+        Ok(())
     }
 }
 

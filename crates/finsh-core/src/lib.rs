@@ -1,5 +1,7 @@
 //! Pure synchronous domain types, protocol contracts, and config schema for Finsh.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -151,6 +153,60 @@ pub struct SessionSummary {
     pub username: String,
 }
 
+impl SessionSummary {
+    /// Returns the composite vault key (`server_id:user_id`) isolating tokens per account.
+    pub fn vault_key(&self) -> String {
+        account_vault_key(&self.server.id, &self.user_id)
+    }
+}
+
+/// Saved multi-server / multi-profile account entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountProfile {
+    /// Target Jellyfin server.
+    pub server: ServerProfile,
+    /// Jellyfin user ID on that server.
+    pub user_id: UserId,
+    /// Display username.
+    pub username: String,
+    /// Optional user avatar image tag.
+    pub avatar_tag: Option<String>,
+}
+
+impl AccountProfile {
+    /// Returns the composite vault key (`server_id:user_id`).
+    pub fn vault_key(&self) -> String {
+        account_vault_key(&self.server.id, &self.user_id)
+    }
+
+    /// Converts this profile into a [`SessionSummary`].
+    pub fn to_session_summary(&self) -> SessionSummary {
+        SessionSummary {
+            server: self.server.clone(),
+            user_id: self.user_id.clone(),
+            username: self.username.clone(),
+        }
+    }
+}
+
+/// Publicly visible user account returned by `GET /Users/Public` for profile-picker login.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicUser {
+    /// Jellyfin user ID.
+    pub id: UserId,
+    /// Display username.
+    pub name: String,
+    /// Optional avatar image tag.
+    pub primary_image_tag: Option<String>,
+    /// Whether the account requires a password.
+    pub has_password: bool,
+}
+
+/// Formats the per-account vault key isolating tokens across servers and users.
+pub fn account_vault_key(server_id: &ServerId, user_id: &UserId) -> String {
+    format!("{}:{}", server_id.0, user_id.0)
+}
+
 /// Top-level Jellyfin library collection type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -275,6 +331,8 @@ pub struct ItemDetail {
     pub subtitle_tracks: Vec<TrackInfo>,
     /// Chapter markers, if available.
     pub chapters: Vec<ChapterInfo>,
+    /// External metadata provider IDs (`Imdb`, `Tmdb`, `Tvdb`, `AniList`, etc.).
+    pub provider_ids: BTreeMap<String, String>,
 }
 
 /// Sort field for library queries.
@@ -351,6 +409,15 @@ pub struct PagedResult<T> {
     pub start_index: u32,
 }
 
+/// Per-library "Recently Added" row shown on the Home overview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryLatest {
+    /// Source library metadata.
+    pub library: LibraryView,
+    /// Recently added items in this library.
+    pub items: Vec<MediaItem>,
+}
+
 /// Home hub payload aggregating the primary rows shown on launch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HomeHub {
@@ -360,8 +427,10 @@ pub struct HomeHub {
     pub continue_watching: Vec<MediaItem>,
     /// Next unwatched episodes of active series.
     pub next_up: Vec<MediaItem>,
-    /// Recently added items.
+    /// Combined recently added items (backward-compatible summary).
     pub recently_added: Vec<MediaItem>,
+    /// Per-library recently added rows (`Recently Added in Movies`, etc.).
+    pub latest_by_library: Vec<LibraryLatest>,
 }
 
 /// Audio or subtitle stream metadata.
@@ -442,7 +511,59 @@ pub struct DeviceProfile {
     pub max_bitrate_bps: Option<u64>,
 }
 
+/// Probed GStreamer demuxer and decoder capabilities on Linux.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent GStreamer plugin presence flags"
+)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinuxGStreamerCaps {
+    /// `qtdemux` (MP4/M4V/MOV container demuxer, from `gst-plugins-good`).
+    pub qtdemux: bool,
+    /// `matroskademux` (MKV/WebM container demuxer, from `gst-plugins-good`).
+    pub matroskademux: bool,
+    /// `avdec_h265` (HEVC software/hardware decoder).
+    pub hevc: bool,
+    /// `flacdec` (FLAC audio decoder, from `gst-plugins-good`).
+    pub flac: bool,
+}
+
 impl DeviceProfile {
+    /// Builds a Linux GStreamer [`DeviceProfile`] matching only plugins actually installed.
+    ///
+    /// When `qtdemux` is missing (e.g. `gst-plugins-good` is not installed), this omits
+    /// MP4/MKV direct play so Jellyfin remuxes/transcodes to MPEG-TS HLS (`hlsdemux` + `tsdemux`).
+    pub fn for_linux(caps: LinuxGStreamerCaps) -> Self {
+        let mut containers = Vec::new();
+        if caps.qtdemux {
+            containers.push("mp4".to_owned());
+            containers.push("m4v".to_owned());
+        }
+        if caps.matroskademux {
+            containers.push("mkv".to_owned());
+            containers.push("webm".to_owned());
+        }
+        if containers.is_empty() {
+            containers.push("ts".to_owned());
+        }
+        let mut video_codecs = vec!["h264".to_owned()];
+        if caps.hevc {
+            video_codecs.push("hevc".to_owned());
+        }
+        let mut audio_codecs = vec!["aac".to_owned(), "mp3".to_owned(), "opus".to_owned()];
+        if caps.flac {
+            audio_codecs.push("flac".to_owned());
+        }
+        Self {
+            name: "Finsh Linux".to_owned(),
+            direct_play_containers: containers,
+            video_codecs,
+            audio_codecs,
+            subtitle_formats: vec!["vtt".to_owned(), "srt".to_owned()],
+            max_bitrate_bps: None,
+        }
+    }
+
     /// Baseline conservative HLS/MP4 profile for M2 `<Video>` playback.
     pub fn baseline(name: impl Into<String>) -> Self {
         Self {
