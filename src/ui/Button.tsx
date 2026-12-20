@@ -1,0 +1,79 @@
+import { Text } from "nsh";
+import { Button as BaseButton } from "nsh/base";
+import { Icon, type IconName } from "./Icon";
+
+/** The focus ring every control shares. */
+export const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
+const press = "transition duration-150 active:scale-[0.97] motion-reduce:active:scale-100";
+
+type Variant = "primary" | "secondary" | "ghost";
+type Size = "md" | "lg";
+
+const variants: Record<Variant, { box: string; ink: string; tint: string }> = {
+  primary: {
+    box: "bg-primary hover:bg-primary-hover active:bg-primary-active",
+    ink: "text-primary-foreground",
+    tint: "tint-primary-foreground",
+  },
+  secondary: {
+    box: "bg-secondary border border-border-strong hover:bg-border-strong active:bg-accent",
+    ink: "text-foreground-strong",
+    tint: "tint-foreground-strong",
+  },
+  ghost: {
+    box: "hover:bg-accent active:bg-secondary",
+    ink: "text-foreground",
+    tint: "tint-foreground",
+  },
+};
+
+// Touch targets stay at 44pt or more; a mouse gets the compact size.
+const sizes: Record<Size, string> = {
+  md: "h-11 pointer-fine:h-9 px-4",
+  lg: "h-12 pointer-fine:h-11 px-6",
+};
+
+export function Button(props: {
+  label: string;
+  onPress: () => void;
+  variant?: Variant;
+  size?: Size;
+  icon?: IconName;
+  busy?: boolean;
+  class?: string;
+  testID?: string;
+}) {
+  const look = () => variants[props.variant ?? "secondary"];
+  return (
+    <BaseButton
+      testID={props.testID}
+      busy={props.busy}
+      disabled={props.busy}
+      onPress={props.onPress}
+      class={`flex-row items-center justify-center gap-2 rounded-md disabled:opacity-50 ${press} ${focusRing} ${sizes[props.size ?? "md"]} ${look().box} ${props.class ?? ""}`}
+    >
+      <If when={props.icon}>{(name) => <Icon name={name()} class={look().tint} />}</If>
+      <Text class={`text-sm font-semibold ${look().ink}`}>{props.label}</Text>
+    </BaseButton>
+  );
+}
+
+export function IconButton(props: {
+  icon: IconName;
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  class?: string;
+}) {
+  return (
+    <BaseButton
+      accessibilityLabel={props.label}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      hitSlop={6}
+      class={`size-8 items-center justify-center rounded-md hover:bg-accent active:bg-secondary disabled:opacity-30 ${press} ${focusRing} ${props.class ?? ""}`}
+    >
+      <Icon name={props.icon} class="tint-foreground" />
+    </BaseButton>
+  );
+}

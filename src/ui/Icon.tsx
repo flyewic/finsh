@@ -1,0 +1,30 @@
+import { Image } from "nsh";
+import arrowLeft from "../assets/icons/arrow-left.svg";
+import check from "../assets/icons/check.svg";
+import chevronDown from "../assets/icons/chevron-down.svg";
+import chevronLeft from "../assets/icons/chevron-left.svg";
+import chevronRight from "../assets/icons/chevron-right.svg";
+import circleAlert from "../assets/icons/circle-alert.svg";
+import eye from "../assets/icons/eye.svg";
+import film from "../assets/icons/film.svg";
+import home from "../assets/icons/house.svg";
+import info from "../assets/icons/info.svg";
+import logOut from "../assets/icons/log-out.svg";
+import music from "../assets/icons/music.svg";
+import play from "../assets/icons/play.svg";
+import search from "../assets/icons/search.svg";
+import settings from "../assets/icons/settings.svg";
+import star from "../assets/icons/star.svg";
+import tv from "../assets/icons/tv.svg";
+import close from "../assets/icons/x.svg";
+
+const icons = {
+  arrowLeft, check, chevronDown, chevronLeft, chevronRight, circleAlert, close, eye, film,
+  home, info, logOut, music, play, search, settings, star, tv,
+};
+export type IconName = keyof typeof icons;
+
+/** A Lucide icon, 16pt and muted unless `class` sizes or tints it. */
+export function Icon(props: { name: IconName; class?: string }) {
+  return <Image src={icons[props.name]} class={`size-4 tint-muted-foreground ${props.class ?? ""}`} />;
+}
