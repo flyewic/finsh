@@ -4,6 +4,7 @@ import { Detail } from "../screens/Detail";
 import { Home } from "../screens/Home";
 import { Libraries } from "../screens/Libraries";
 import { Genre, Library } from "../screens/Library";
+import { Person } from "../screens/Person";
 import { Search } from "../screens/Search";
 import { Settings } from "../screens/Settings";
 import { dataVersion, Hub, invalidateData, nav, openSearch, openSection, rootNav, type Route, source, swapBack } from "../store";
@@ -29,6 +30,8 @@ function Screen(props: { route: Route }) {
       return <Library id={route.id} />;
     case "genre":
       return <Genre genre={route.genre} />;
+    case "person":
+      return <Person id={route.id} name={route.personName} />;
     case "search":
       return <Search text={route.text} />;
     case "settings":
@@ -45,7 +48,7 @@ const renderRoute = (route: Route) => (
   <NavPage
     headerVisible={false}
     class="flex-1 bg-background"
-    animation={route.name === "item" || route.name === "genre" ? "default" : "none"}
+    animation={route.name === "item" || route.name === "genre" || route.name === "person" ? "default" : "none"}
   >
     <FocusScope.Provider value={() => atShell() && nav.routes().at(-1) === route}>
       <Screen route={route} />

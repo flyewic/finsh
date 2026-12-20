@@ -93,6 +93,11 @@ A wide card opens the item's details. The round button on it resumes or plays ri
 - Signing out forgets that account. The others stay.
 - The sign-in form shows the people the server lists. Someone without a password is signed in right away.
 
+## Marks and people
+
+- Watched and favorite buttons sit next to Play, and every episode has its own watched button. A mark shows at once and goes back, with a message, when the server refuses it.
+- Cast cards open everything the person worked on. Movies and shows end in More Like This.
+
 ## Filters
 
 - Libraries narrow to All, Unwatched or Watched. Music has no watched filter.
@@ -112,6 +117,8 @@ Text subtitles are fetched as WebVTT and drawn over the video. Picture subtitles
 
 With two or more chapters, the seek bar marks where each starts, the current one's name sits above it, and a menu jumps between them.
 
+During an intro, recap, preview, ad or the credits a Skip button stays on screen, with or without the controls. `S` presses it, and so does Return on a remote while the controls are out of focus.
+
 On Linux, video needs the `gst-plugins-good` and `gst-libav` GStreamer packages.
 
 | Key | Action |
@@ -119,6 +126,7 @@ On Linux, video needs the `gst-plugins-good` and `gst-libav` GStreamer packages.
 | `space`, `k` | Play or pause |
 | `left`, `j` / `right`, `l` | Back or forward 10 seconds |
 | `m` | Mute |
+| `s` | Skip the intro, recap or credits |
 | `f` | Full screen |
 | `escape` | Closes the menu, then full screen, then the player |
 

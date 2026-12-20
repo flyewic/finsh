@@ -168,3 +168,20 @@ test("accounts switch without a password, and the last one stays a press away", 
   await app.press("role:button[Sign Out]");
   await app.waitFor("id:server-url");
 });
+
+test("marks reach the server, and people have pages", async () => {
+  const app = await signIn();
+  await app.press("id:sidebar >> role:button[Movies]");
+  await app.press("role:button[/^Dune/]");
+  await app.waitFor("role:button[/^Mark as/]");
+  if (app.shows("role:button[Remove from favorites]")) await app.press("role:button[Remove from favorites]");
+  await app.waitFor("role:button[Add to favorites]");
+  await app.wait(1000);
+  await app.press("role:button[Add to favorites]");
+  await app.wait(1500);
+  expect(app.shows("role:button[Remove from favorites]")).toBe(true);
+  await app.press("role:button[Remove from favorites]");
+  await app.waitFor("label:More Like This");
+  await app.press("label:Cast and Crew >> role:button[/^Zendaya/]");
+  await app.waitFor("id:person-grid");
+});

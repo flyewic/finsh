@@ -293,3 +293,26 @@ test("adding an account opens over the app and goes back", async () => {
   await app.press("role:button[Close]");
   expect(app.shows("label:My Media")).toBe(true);
 });
+
+test("watched and favorite marks show right away and stay", async () => {
+  const app = await openDemo(desktop);
+  await app.press("id:sidebar >> role:button[Movies]");
+  await app.press("id:library-grid >> role:button[/^Charade/]");
+  const watched = app.shows("role:button[Mark as watched]");
+  await app.press(`role:button[Mark as ${watched ? "watched" : "unwatched"}]`);
+  await app.press("role:button[Add to favorites]");
+  await app.waitFor(`role:button[Mark as ${watched ? "unwatched" : "watched"}]`);
+  expect(app.shows("role:button[Remove from favorites]")).toBe(true);
+  await app.wait(1200);
+  expect(app.shows("role:button[Remove from favorites]")).toBe(true);
+  expect(app.shows("label:More Like This")).toBe(true);
+});
+
+test("a person opens what else they made", async () => {
+  const app = await openDemo(desktop);
+  await app.press("id:sidebar >> role:button[Movies]");
+  await app.press("id:library-grid >> role:button[/^Charade/]");
+  await app.press("label:Cast and Crew >> role:button[/Cary Grant/]");
+  await app.waitFor("id:person-grid");
+  expect(app.shows("role:button[/^His Girl Friday/]")).toBe(true);
+});

@@ -23,6 +23,7 @@ export interface MediaItem {
   runtimeMs: number;
   resumeMs: number;
   played: boolean;
+  isFavorite: boolean;
   unplayedCount?: number;
   /** The series a season or an episode belongs to. */
   seriesId?: string;
@@ -70,6 +71,15 @@ export interface SavedAccount {
   name: string;
   serverUrl: string;
   avatarUrl?: string;
+}
+
+export type SegmentKind = "intro" | "outro" | "recap" | "preview" | "commercial" | "unknown";
+
+/** A stretch of a video people tend to skip. */
+export interface Segment {
+  kind: SegmentKind;
+  startMs: number;
+  endMs: number;
 }
 
 /** A named point in a video. */

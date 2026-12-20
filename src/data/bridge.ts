@@ -14,6 +14,7 @@ import type {
   PlaybackReport,
   PublicUser,
   SavedAccount,
+  SegmentKind,
   Sort,
   Track,
 } from "../types";
@@ -30,6 +31,7 @@ interface WireItem {
   runtime_ms: Maybe<number>;
   resume_ms: number;
   played: boolean;
+  is_favorite: boolean;
   unplayed_count: Maybe<number>;
   series_id: Maybe<string>;
   overview: Maybe<string>;
@@ -196,6 +198,7 @@ export function toItem(wire: WireItem, images: ImageUrls): MediaItem {
     runtimeMs: wire.runtime_ms ?? 0,
     resumeMs: wire.resume_ms,
     played: wire.played,
+    isFavorite: wire.is_favorite,
     unplayedCount: wire.unplayed_count ?? undefined,
     seriesId: wire.series_id ?? undefined,
     overview: wire.overview ?? undefined,
@@ -323,6 +326,8 @@ const SORTS: Record<Sort, [by: string, order: "asc" | "desc"]> = {
 };
 
 const HOME_ROW_LIMIT = 20;
+const SIMILAR_LIMIT = 20;
+const PERSON_LIMIT = 100;
 
 /** `resolvePlaybackJson`'s stand-ins for an index. */
 const SERVER_DEFAULT = -1;
@@ -366,6 +371,18 @@ export function liveSource(session: FinshSession): Source {
     detail: async (id) => toDetail(await call<WireDetail>(session.getItemDetailJson(id)), images),
     seasons: async (id) => (await call<WireItem[]>(session.getSeasonsJson(id))).map(item),
     episodes: async (id, seasonId) => (await call<WireItem[]>(session.getEpisodesJson(id, seasonId))).map(item),
+    async setPlayed(id, played) {
+      await call(session.setPlayedJson(id, played ? "played" : "unplayed"));
+    },
+    async setFavorite(id, favorite) {
+      await call(session.setFavoriteJson(id, favorite ? "favorite" : "unfavorite"));
+    },
+    similar: async (id) => (await call<WireItem[]>(session.getSimilarItemsJson(id, SIMILAR_LIMIT))).map(item),
+    personItems: async (id) => (await call<WireItem[]>(session.getPersonItemsJson(id, PERSON_LIMIT))).map(item),
+    segments: async (id) =>
+      (
+        await call<{ kind: SegmentKind; start_ms: number; end_ms: number }[]>(session.getMediaSegmentsJson(id))
+      ).map(({ kind, start_ms, end_ms }) => ({ kind, startMs: start_ms, endMs: end_ms })),
     plan: async (id, startMs, audioIndex = SERVER_DEFAULT, burnIn) =>
       toPlan(
         await call<WirePlan>(

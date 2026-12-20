@@ -1,7 +1,7 @@
 import { batch, cleanup, computed, signal } from "nsh";
 import { errorText } from "../data/bridge";
 import { invalidateData, type PlayRequest, source } from "../store";
-import type { Chapter, PlaybackEvent, PlaybackPlan, Track } from "../types";
+import type { Chapter, PlaybackEvent, PlaybackPlan, Segment, Track } from "../types";
 import { type Playable, playableUrl } from "./localPlaylist";
 import { type Cue, cueAt, parseVtt } from "./vtt";
 
@@ -9,6 +9,7 @@ const PROGRESS_EVERY_MS = 10_000;
 /** How long the player may still report the old position after a seek. */
 const SEEK_SETTLE_MS = 2000;
 const MESSAGE_MS = 5000;
+const SEGMENT_TAIL_MS = 1000;
 /** A server may need a while to start transcoding. */
 const LOAD_TIMEOUT_MS = 45_000;
 
@@ -39,6 +40,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   const subtitle = signal<number | null>(null);
   const cues = signal<Cue[]>([]);
   const chapters = signal<Chapter[]>([]);
+  const segments = signal<Segment[]>([]);
 
   let run = 0;
   let cueRun = 0;
@@ -147,6 +149,12 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     if (!disposed) chapters.set(list);
   }
 
+  /** So are the stretches to skip. Servers before 10.10 don't know them. */
+  async function loadSegments() {
+    const list = await library.segments(request.itemId).catch(() => []);
+    if (!disposed) segments.set(list.filter((segment) => segment.kind !== "unknown"));
+  }
+
   async function open() {
     const burn = burnedIn();
     batch(() => {
@@ -170,6 +178,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
         void loadCues(next, captions.index);
       }
       void loadChapters(next);
+      void loadSegments();
     }
     await show(next);
   }
@@ -243,6 +252,11 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     chapters: computed(() => {
       const inside = chapters().filter((chapter) => chapter.startMs < durationMs());
       return inside.length > 1 ? inside : [];
+    }),
+    /** The stretch to skip that's playing now. Its last moments aren't worth a button. */
+    segment: computed(() => {
+      const now = positionMs();
+      return segments().find((segment) => segment.startMs <= now && now < segment.endMs - SEGMENT_TAIL_MS);
     }),
     caption: computed(() => cueAt(cues(), positionMs())),
 

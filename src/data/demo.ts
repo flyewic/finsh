@@ -52,8 +52,16 @@ Connect a server to watch your own library.
 const notFound = () => new Error("Not in the sample library");
 
 export function demoSource(): Source {
+  // What the user marks lasts as long as the demo.
+  const marked = new Map<string, boolean>();
+  const favorites = new Set<string>();
+  const progress = (entry: { id: string; played: boolean; resumeMs: number }) => ({
+    played: marked.get(entry.id) ?? entry.played,
+    resumeMs: marked.has(entry.id) ? 0 : entry.resumeMs,
+  });
+
   const toItem = (item: DemoItem): MediaItem => {
-    const unplayed = item.seasons?.flatMap((season) => season.episodes).filter((episode) => !episode.played);
+    const unplayed = item.seasons?.flatMap((season) => season.episodes).filter((episode) => !progress(episode).played);
     return {
       id: item.id,
       kind: item.kind,
@@ -61,8 +69,8 @@ export function demoSource(): Source {
       subtitle: item.subtitle,
       year: item.year,
       runtimeMs: item.runtimeMs,
-      resumeMs: item.resumeMs,
-      played: item.played,
+      ...progress(item),
+      isFavorite: favorites.has(item.id),
       ...(unplayed && { unplayedCount: unplayed.length, played: unplayed.length === 0 }),
       overview: item.overview,
       art: item.art,
@@ -76,8 +84,8 @@ export function demoSource(): Source {
     subtitle: item.title,
     year: item.year,
     runtimeMs: episode.runtimeMs,
-    resumeMs: episode.resumeMs,
-    played: episode.played,
+    ...progress(episode),
+    isFavorite: favorites.has(episode.id),
     seriesId: item.id,
     seasonNumber: season.number,
     episodeNumber: episode.number,
@@ -124,6 +132,7 @@ export function demoSource(): Source {
             runtimeMs: track.runtimeMs,
             resumeMs: 0,
             played: false,
+            isFavorite: false,
             art: parent.art,
           }),
         );
@@ -155,6 +164,26 @@ export function demoSource(): Source {
         links: [],
       };
     },
+    async setPlayed(id, played) {
+      const item = shows.find((show) => show.id === id);
+      for (const target of item ? episodesOf(item).map((entry) => entry.view.id) : [id]) marked.set(target, played);
+    },
+    async setFavorite(id, favorite) {
+      if (favorite) favorites.add(id);
+      else favorites.delete(id);
+    },
+    async similar(id) {
+      const item = find(id)?.item;
+      return allItems
+        .filter((other) => other !== item && other.genres.some((genre) => item?.genres.includes(genre)))
+        .map(toItem);
+    },
+    async personItems(name) {
+      return allItems.filter((item) => item.people.some((person) => person.name === name)).map(toItem);
+    },
+    async segments() {
+      return [{ kind: "intro", startMs: 2000, endMs: 8000 }];
+    },
     async seasons(id) {
       const item = series(id);
       return (item.seasons ?? []).map(
@@ -163,10 +192,11 @@ export function demoSource(): Source {
           kind: "season",
           title: `Season ${season.number}`,
           seasonNumber: season.number,
-          unplayedCount: season.episodes.filter((episode) => !episode.played).length,
+          unplayedCount: season.episodes.filter((episode) => !progress(episode).played).length,
           runtimeMs: 0,
           resumeMs: 0,
-          played: season.episodes.every((episode) => episode.played),
+          played: season.episodes.every((episode) => progress(episode).played),
+          isFavorite: false,
           art: item.art,
         }),
       );

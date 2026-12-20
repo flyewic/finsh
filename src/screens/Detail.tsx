@@ -1,13 +1,17 @@
 import { type JSX, openUrl, platform, resource, safeArea, Scroll, signal, Text, untracked, View } from "nsh";
 import { Avatar } from "nsh/base";
+import { errorText } from "../data/bridge";
 import { clock, episodeCode, percent, plural, runtime } from "../format";
-import { dataVersion, nav, openGenre, openItem, play, source } from "../store";
+import { dataVersion, nav, openGenre, openItem, openPerson, play, source } from "../store";
 import { isCompact, isTv, scale } from "../layout";
 import { ASPECT, pageInset } from "../theme";
 import type { ItemDetail, MediaItem, Person, Track } from "../types";
 import { Artwork } from "../ui/Artwork";
 import { Button, focusRing, IconButton } from "../ui/Button";
+import { PosterCard } from "../ui/Cards";
 import { Icon } from "../ui/Icon";
+import { FavoriteButton, WatchedButton } from "../ui/Marks";
+import { Notice } from "../ui/Notice";
 import { Pill } from "../ui/Pill";
 import { ProgressBar } from "../ui/ProgressBar";
 import { Rail } from "../ui/Rail";
@@ -66,49 +70,57 @@ function createSeasons(seriesId: string) {
 }
 type Seasons = ReturnType<typeof createSeasons>;
 
-function EpisodeRow(props: { episode: MediaItem }) {
+function EpisodeRow(props: { episode: MediaItem; onError: (error: unknown) => void }) {
   return (
-    <Press
-      accessibilityLabel={`Play episode ${props.episode.episodeNumber}, ${props.episode.title}`}
-      onPress={() => play(props.episode)}
-      class={`-mx-2 flex-row items-center gap-4 rounded-lg p-2 hover:bg-accent active:bg-secondary ${focusRing}`}
-    >
-      <View style={{ width: isCompact() ? 128 : 176 * scale(), aspectRatio: ASPECT.wide }}>
-        <Artwork
-          art={props.episode.art}
-          url={props.episode.wideUrl}
-          class="flex-1 rounded-md border border-white/10"
-        >
-          <If when={props.episode.resumeMs > 0}>
-            <ProgressBar
-              value={percent(props.episode.resumeMs, props.episode.runtimeMs)}
-              label="Watched"
-              class="absolute inset-x-2 bottom-2"
-            />
-          </If>
-        </Artwork>
-      </View>
-      <View class="flex-1 gap-1">
-        <View class="flex-row items-center gap-2">
-          <Text class="shrink truncate text-sm font-semibold text-foreground-strong">
-            {`${props.episode.episodeNumber}. ${props.episode.title}`}
+    <View class="flex-row items-center gap-2">
+      <Press
+        accessibilityLabel={`Play episode ${props.episode.episodeNumber}, ${props.episode.title}`}
+        onPress={() => play(props.episode)}
+        class={`-ml-2 min-w-0 flex-1 flex-row items-center gap-4 rounded-lg p-2 hover:bg-accent active:bg-secondary ${focusRing}`}
+      >
+        <View style={{ width: isCompact() ? 128 : 176 * scale(), aspectRatio: ASPECT.wide }}>
+          <Artwork
+            art={props.episode.art}
+            url={props.episode.wideUrl}
+            class="flex-1 rounded-md border border-white/10"
+          >
+            <If when={props.episode.resumeMs > 0}>
+              <ProgressBar
+                value={percent(props.episode.resumeMs, props.episode.runtimeMs)}
+                label="Watched"
+                class="absolute inset-x-2 bottom-2"
+              />
+            </If>
+          </Artwork>
+        </View>
+        <View class="flex-1 gap-1">
+          <View class="flex-row items-center gap-2">
+            <Text class="shrink truncate text-sm font-semibold text-foreground-strong">
+              {`${props.episode.episodeNumber}. ${props.episode.title}`}
+            </Text>
+            <If when={props.episode.played}>
+              <Icon name="check" class="tint-primary" />
+            </If>
+          </View>
+          <Text class="text-xs text-muted-foreground">
+            {`${runtime(props.episode.runtimeMs)}${props.episode.played ? " · Watched" : ""}`}
           </Text>
-          <If when={props.episode.played}>
-            <Icon name="check" class="tint-primary" />
+          <If when={props.episode.overview}>
+            {(overview) => <Text class="line-clamp-2 text-sm text-foreground">{overview()}</Text>}
           </If>
         </View>
-        <Text class="text-xs text-muted-foreground">
-          {`${runtime(props.episode.runtimeMs)}${props.episode.played ? " · Watched" : ""}`}
-        </Text>
-        <If when={props.episode.overview}>
-          {(overview) => <Text class="line-clamp-2 text-sm text-foreground">{overview()}</Text>}
-        </If>
-      </View>
-    </Press>
+      </Press>
+      <WatchedButton
+        item={props.episode}
+        name={`episode ${props.episode.episodeNumber}`}
+        onError={props.onError}
+        class="size-11 shrink-0 pointer-fine:size-9"
+      />
+    </View>
   );
 }
 
-function Episodes(props: { model: Seasons }) {
+function Episodes(props: { model: Seasons; onError: (error: unknown) => void }) {
   const { model } = props;
   const options = () => (model.seasons() ?? []).map((season) => ({ value: season.id, label: season.title }));
   const failed = () => model.seasons.error() ?? model.episodes.error();
@@ -150,7 +162,7 @@ function Episodes(props: { model: Seasons }) {
       >
         <View class="gap-1">
           <Each of={model.current()} key={(episode) => episode.id}>
-            {(episode) => <EpisodeRow episode={episode()} />}
+            {(episode) => <EpisodeRow episode={episode()} onError={props.onError} />}
           </Each>
         </View>
       </If>
@@ -196,11 +208,16 @@ function AlbumTracks(props: { id: string }) {
 
 function Cast(props: { people: Person[] }) {
   // One person can hold several credits.
+  const personId = (key: string) => key.slice(key.indexOf(":") + 1);
   const credits = () => props.people.map((person, i) => ({ ...person, id: `${i}:${person.id}` }));
   return (
     <Rail title="Cast and Crew" items={credits()} shape="person">
       {(person) => (
-        <View class="items-center gap-2">
+        <Press
+          accessibilityLabel={`${person().name}, ${person().role}`}
+          onPress={() => openPerson({ id: personId(person().id), name: person().name })}
+          class={`items-center gap-2 rounded-lg hover:opacity-80 active:opacity-70 ${focusRing}`}
+        >
           <Avatar
             src={person().imageUrl}
             name={person().name}
@@ -214,9 +231,23 @@ function Cast(props: { people: Person[] }) {
             <Text class="line-clamp-2 text-center text-sm font-medium text-foreground-strong">{person().name}</Text>
             <Text class="line-clamp-2 text-center text-xs text-muted-foreground">{person().role}</Text>
           </View>
-        </View>
+        </Press>
       )}
     </Rail>
+  );
+}
+
+/** Loads after the page itself, and stays away when there's nothing to show. */
+function Similar(props: { id: string }) {
+  const { id } = props;
+  const library = source();
+  const similar = resource(() => library.similar(id));
+  return (
+    <If when={similar()?.length}>
+      <Rail title="More Like This" items={similar()!} shape="poster">
+        {(item) => <PosterCard item={item()} onPress={() => openItem(item())} />}
+      </Rail>
+    </If>
   );
 }
 
@@ -268,6 +299,9 @@ function Loaded(props: { item: ItemDetail }) {
     if (series) return series.seasons() ? plural(series.seasons()!.length, "season") : "";
     return props.item.runtimeMs ? runtime(props.item.runtimeMs) : "";
   };
+  const notice = signal("");
+  const failed = (error: unknown) => notice.set(errorText(error));
+  const markSize = "size-12 pointer-fine:size-11";
   const poster = () => (kind === "episode" ? undefined : props.item.posterUrl);
 
   return (
@@ -330,30 +364,37 @@ function Loaded(props: { item: ItemDetail }) {
       <View class="gap-8 pb-12 pt-2">
         <View style={{ paddingHorizontal: pageInset() }}>
           <View class="gap-4" style={{ maxWidth: 680 * scale() }}>
-            <If when={target()}>
-              {(item) => (
-                <View class="flex-row flex-wrap items-center gap-3">
-                  <Button
-                    variant="primary"
-                    size="lg"
-                    icon="play"
-                    label={playLabel(item())}
-                    onPress={() => play(item())}
-                    testID="play"
-                    primary
-                  />
-                  <If when={item().resumeMs > 0}>
-                    <Button size="lg" label="Start Over" onPress={() => play(item(), 0)} />
-                    <View class="w-[160px] gap-1.5 pl-1">
-                      <ProgressBar value={percent(item().resumeMs, item().runtimeMs)} label="Watched" />
-                      <Text class="text-xs text-muted-foreground">
-                        {`${runtime(item().runtimeMs - item().resumeMs)} left`}
-                      </Text>
-                    </View>
-                  </If>
-                </View>
-              )}
-            </If>
+            <View class="flex-row flex-wrap items-center gap-3">
+              <If when={target()}>
+                {(item) => (
+                  <>
+                    <Button
+                      variant="primary"
+                      size="lg"
+                      icon="play"
+                      label={playLabel(item())}
+                      onPress={() => play(item())}
+                      testID="play"
+                      primary
+                    />
+                    <If when={item().resumeMs > 0}>
+                      <Button size="lg" label="Start Over" onPress={() => play(item(), 0)} />
+                      <View class="w-[160px] gap-1.5 px-1">
+                        <ProgressBar value={percent(item().resumeMs, item().runtimeMs)} label="Watched" />
+                        <Text class="text-xs text-muted-foreground">
+                          {`${runtime(item().runtimeMs - item().resumeMs)} left`}
+                        </Text>
+                      </View>
+                    </If>
+                  </>
+                )}
+              </If>
+              <If when={kind !== "album"}>
+                <WatchedButton item={props.item} onError={failed} class={markSize} />
+              </If>
+              <FavoriteButton item={props.item} onError={failed} class={markSize} />
+            </View>
+            <If when={notice()}>{(text) => <Notice text={text()} />}</If>
             <If when={props.item.tagline}>
               {(tagline) => <Text class="text-base font-semibold text-foreground-strong">{tagline()}</Text>}
             </If>
@@ -363,11 +404,12 @@ function Loaded(props: { item: ItemDetail }) {
           </View>
         </View>
 
-        {series && <Episodes model={series} />}
+        {series && <Episodes model={series} onError={failed} />}
         {kind === "album" && <AlbumTracks id={id} />}
         <If when={props.item.people.length > 0}>
           <Cast people={props.item.people} />
         </If>
+        {(kind === "movie" || kind === "series") && <Similar id={id} />}
         <Info item={props.item} />
       </View>
     </Scroll>

@@ -12,10 +12,11 @@ export type Route =
   | { name: "libraries" }
   | { name: "library"; id: string }
   | { name: "genre"; genre: string }
+  | { name: "person"; id: string; personName: string }
   | { name: "search"; text?: string }
   | { name: "settings" }
   | { name: "item"; id: string };
-export type Section = Exclude<Route, { name: "item" | "genre" }>;
+export type Section = Exclude<Route, { name: "item" | "genre" | "person" }>;
 
 /** What the player needs before the server has answered anything. */
 export interface PlayRequest {
@@ -67,7 +68,7 @@ export const rootNav = createNavStack<RootRoute>([{ name: "shell" }]);
 export const nav = createNavStack<Route>([{ name: "home" }]);
 
 const isSection = (route: Route | undefined): route is Section =>
-  !!route && route.name !== "item" && route.name !== "genre";
+  !!route && route.name !== "item" && route.name !== "genre" && route.name !== "person";
 
 /** The section the navigation highlights. */
 export const currentSection = (): Section => {
@@ -90,6 +91,8 @@ export function openSection(section: Section) {
 export const openSearch = (text?: string) => nav.setRoutes([{ name: "search", text }]);
 export const openItem = (item: { id: string }) => nav.push({ name: "item", id: item.id });
 export const openGenre = (genre: string) => nav.push({ name: "genre", genre });
+export const openPerson = (person: { id: string; name: string }) =>
+  nav.push({ name: "person", id: person.id, personName: person.name });
 export const openLibrary = (id: string) => nav.push({ name: "library", id });
 
 /** Opens the player, where `item` was left off unless `startMs` says otherwise. */
