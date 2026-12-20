@@ -1,0 +1,78 @@
+# Project tasks. `malm tasks` lists them, `malm run <task>` runs one.
+# Arguments for the program itself go after `--`: `malm run dev -- --target web`.
+
+[tasks.dev]
+desc = "Run Finsh in the native development host (-- --target web|ios|android|macos|linux|windows|gpui)"
+run = 'nsh run "$@"'
+
+[tasks.mock]
+desc = "Start the mock Jellyfin server and launch Finsh (optional target: web, gpui, linux, macos, windows, ios, android, tui)"
+args = [{ name = "target", default = "", desc = "NSH target, the native host when left out" }]
+run = '''
+set -eu
+target={{target}}
+url=http://127.0.0.1:8096/System/Info/Public
+mock_pid=""
+cleanup() {
+  if [ -n "$mock_pid" ]; then
+    kill "$mock_pid" 2>/dev/null || true
+    wait "$mock_pid" 2>/dev/null || true
+    mock_pid=""
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# A server that's already running is used as it is, and left running.
+if ! curl -fsS "$url" >/dev/null 2>&1; then
+  cargo build -p finsh-mock-cli
+  ./target/debug/finsh-mock &
+  mock_pid=$!
+  for _ in $(seq 1 50); do
+    curl -fsS "$url" >/dev/null 2>&1 && break
+    sleep 0.1
+  done
+fi
+if [ -n "$target" ]; then
+  nsh run --target "$target" "$@"
+else
+  nsh run "$@"
+fi
+'''
+
+[tasks.mock-server]
+desc = "Start only the mock Jellyfin HTTP server (default: http://127.0.0.1:8096)"
+run = 'cargo run -p finsh-mock-cli -- "$@"'
+
+[tasks.check]
+desc = "Run the full verification gate (fmt, crate layering, clippy -D warnings, cargo test, nsh check, nsh test)"
+run = "cargo run -p xtask -- check"
+
+[tasks.deps]
+desc = "Verify unidirectional crate layering"
+run = "cargo run -p xtask -- deps"
+
+[tasks.nsh-check]
+desc = "Type check TSX and the Rust bridge via NSH"
+run = "nsh check"
+
+[tasks.nsh-test]
+desc = "Run headless NSH UI tests"
+run = 'nsh test "$@"'
+
+[tasks.fmt]
+desc = "Format all workspace crates"
+run = "cargo fmt --all"
+
+[tasks.test]
+desc = "Run all Rust workspace tests"
+run = "cargo test --workspace"
+
+[tasks.package]
+desc = "Package an installable app (web, linux, macos, windows, ios, android)"
+args = [{ name = "target", default = "web", desc = "Platform to package for" }]
+run = "nsh package --target {{target}}"
+
+[tasks.clean]
+desc = "Clean Cargo and NSH build artifacts"
+run = ["cargo clean", "rm -rf .nsh/out"]

@@ -1,5 +1,5 @@
 // The real bridge against the mock server. Not part of `nsh test`, which needs no server:
-//   just mock-server
+//   malm run mock-server
 //   XDG_DATA_HOME=$(mktemp -d) nsh test .e2e/live.test.tsx
 // Without XDG_DATA_HOME it would sign in with your own Finsh data folder.
 import { type App, expect, open, test } from "nsh/test";

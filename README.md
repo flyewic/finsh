@@ -6,13 +6,15 @@ Targets Linux (GTK 4), macOS (AppKit), Windows (Win32), iOS (UIKit), Android (Vi
 
 ## Development
 
+Tasks run with [malm](malm.toml). `malm tasks` lists all of them.
+
 ```sh
-just mock                 # start local mock Jellyfin server + launch native desktop app
-just mock web             # start local mock Jellyfin server + launch web target
-just mock-server          # start only the local mock Jellyfin server (http://127.0.0.1:8096)
-just run                  # native desktop host with hot reload
-just run --target web     # browser dev host
-just check                # fmt, crate layering, clippy -D warnings, cargo test, nsh check, nsh test
+malm run mock                    # start local mock Jellyfin server + launch native desktop app
+malm run mock web                # start local mock Jellyfin server + launch web target
+malm run mock-server             # start only the local mock Jellyfin server (http://127.0.0.1:8096)
+malm run dev                     # native desktop host with hot reload
+malm run dev -- --target web     # browser dev host
+malm run check                   # fmt, crate layering, clippy -D warnings, cargo test, nsh check, nsh test
 ```
 
 ## Architecture
