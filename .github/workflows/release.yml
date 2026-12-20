@@ -1,0 +1,225 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release version tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  NSH_VERSION: "0.10.1"
+
+jobs:
+  meta:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  android:
+    name: Android APK (Obtainium)
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust + Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install NSH CLI + Android runtime
+        run: |
+          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/nsh" component add android
+
+      - name: Package Android APKs
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NSH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          SIGN_ARGS=()
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${NSH_KEYSTORE_PASSWORD:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            SIGN_ARGS=(--keystore "$RUNNER_TEMP/release.keystore" --key-alias "$ANDROID_KEY_ALIAS")
+          fi
+          mkdir -p dist
+
+          # arm64-v8a APK (recommended for modern Android phones via Obtainium)
+          nsh package --target android --format apk --abi arm64-v8a \
+            --app-version "${{ needs.meta.outputs.version }}" \
+            --output .nsh/out/android-arm64 \
+            "${SIGN_ARGS[@]}"
+          ARM64_APK=$(find .nsh/out/android-arm64 -maxdepth 2 -name '*.apk' | head -n 1)
+          cp "$ARM64_APK" "dist/finsh-${{ needs.meta.outputs.version }}-android-arm64-v8a.apk"
+
+          # Universal (arm64-v8a + armeabi-v7a) APK
+          nsh package --target android --format apk --abi arm64-v8a,armeabi-v7a \
+            --app-version "${{ needs.meta.outputs.version }}" \
+            --output .nsh/out/android-universal \
+            "${SIGN_ARGS[@]}"
+          UNI_APK=$(find .nsh/out/android-universal -maxdepth 2 -name '*.apk' | head -n 1)
+          cp "$UNI_APK" "dist/finsh-${{ needs.meta.outputs.version }}-android-universal.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*
+
+  linux:
+    name: Linux (x86_64)
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libmpv-dev \
+            libssl-dev \
+            pkg-config
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install NSH CLI
+        run: |
+          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Package Linux release
+        run: |
+          mkdir -p dist
+          nsh package --target linux --format appimage \
+            --app-version "${{ needs.meta.outputs.version }}" \
+            --output .nsh/out/linux
+          for f in .nsh/out/linux/*.tar.gz; do
+            [ -f "$f" ] && cp "$f" "dist/finsh-${{ needs.meta.outputs.version }}-linux-x86_64.tar.gz"
+          done
+          for f in .nsh/out/linux/*.AppImage; do
+            [ -f "$f" ] && cp "$f" "dist/finsh-${{ needs.meta.outputs.version }}-linux-x86_64.AppImage"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+
+  macos:
+    name: macOS (arm64)
+    needs: meta
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install NSH CLI
+        run: |
+          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Package macOS release
+        run: |
+          mkdir -p dist
+          nsh package --target macos --arch arm64 --sign - \
+            --app-version "${{ needs.meta.outputs.version }}" \
+            --output .nsh/out/macos
+          APP=$(find .nsh/out/macos -maxdepth 2 -name '*.app' | head -n 1)
+          tar -czf "dist/finsh-${{ needs.meta.outputs.version }}-macos-arm64.tar.gz" -C "$(dirname "$APP")" "$(basename "$APP")"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*
+
+  windows:
+    name: Windows (x86_64)
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install NSH CLI
+        shell: pwsh
+        run: |
+          irm "https://github.com/longbridge/nsh/releases/download/v${env:NSH_VERSION}/install.ps1" | iex
+
+      - name: Package Windows release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          nsh package --target windows --app-version "${{ needs.meta.outputs.version }}" --output .nsh/out/windows
+          Compress-Archive -Path ".nsh/out/windows/*" -DestinationPath "dist/finsh-${{ needs.meta.outputs.version }}-windows-x86_64.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [meta, android, linux, macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: artifacts
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: Finsh ${{ needs.meta.outputs.tag }}
+          generate_release_notes: true
+          files: artifacts/*
