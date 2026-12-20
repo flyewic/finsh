@@ -514,6 +514,21 @@ mod tests {
             .expect("linux playback plan");
         assert_eq!(linux_plan.play_method, PlayMethod::DirectStream);
 
+        // Explicit bitrate cap triggers transcode with VideoBitrate query parameter
+        let mut capped_profile = DeviceProfile::baseline("Finsh Test");
+        capped_profile.max_bitrate_bps = Some(6_000_000);
+        let capped_plan = engine
+            .resolve_playback(&PlaybackRequest {
+                item_id: ItemId("mov-arrival".to_owned()),
+                device_profile: capped_profile,
+                start_position_ms: 0,
+                audio_stream_index: None,
+                subtitle_selection: SubtitleSelection::Off,
+            })
+            .expect("bitrate-capped playback plan");
+        assert_eq!(capped_plan.play_method, PlayMethod::Transcode);
+        assert!(capped_plan.stream_url.contains("VideoBitrate=6000000"));
+
         // Admin dashboard auto-discovery & actions
         let dash = engine.load_admin_dashboard(10).expect("admin dashboard");
         assert!(dash.capabilities.is_admin);
