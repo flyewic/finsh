@@ -13,7 +13,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   FINSH_NO_KEYRING: "1"
-  NSH_VERSION: "0.10.1"
+  NSH_VERSION: "v0.10.1"
 
 jobs:
   check:
@@ -43,7 +43,7 @@ jobs:
 
       - name: Install NSH CLI
         run: |
-          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/install.sh" | sh
+          curl -fsSL "https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}/install.sh" | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Run xtask check

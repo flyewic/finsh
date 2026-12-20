@@ -16,7 +16,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  NSH_VERSION: "0.10.1"
+  NSH_VERSION: "v0.10.1"
 
 jobs:
   meta:
@@ -54,7 +54,7 @@ jobs:
 
       - name: Install NSH CLI + Android runtime
         run: |
-          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/install.sh" | sh
+          curl -fsSL "https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}/install.sh" | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/nsh" component add android
 
@@ -118,7 +118,7 @@ jobs:
 
       - name: Install NSH CLI + appimagetool
         run: |
-          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/install.sh" | sh
+          curl -fsSL "https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}/install.sh" | sh
           curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
             -o "$HOME/.local/bin/appimagetool"
           chmod +x "$HOME/.local/bin/appimagetool"
@@ -157,7 +157,7 @@ jobs:
 
       - name: Install NSH CLI
         run: |
-          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/install.sh" | sh
+          curl -fsSL "https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}/install.sh" | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Package macOS release
@@ -190,7 +190,7 @@ jobs:
       - name: Install NSH CLI
         shell: pwsh
         run: |
-          irm "https://github.com/longbridge/nsh/releases/download/v${env:NSH_VERSION}/install.ps1" | iex
+          irm "https://github.com/longbridge/nsh/releases/download/${env:NSH_VERSION}/install.ps1" | iex
           "$HOME\.local\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Package Windows release
@@ -227,7 +227,7 @@ jobs:
 
       - name: Install NSH CLI + Web runtime
         run: |
-          curl -fsSL "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/install.sh" | sh
+          curl -fsSL "https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}/install.sh" | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/nsh" component add web
 
