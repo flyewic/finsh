@@ -9,6 +9,7 @@ import { Artwork } from "../ui/Artwork";
 import { focusLift, focusRing } from "../ui/Button";
 import { PosterCard, WatchCard } from "../ui/Cards";
 import { Icon } from "../ui/Icon";
+import { AccountButton } from "../shell/AccountButton";
 import { Empty, Page } from "../ui/Page";
 import { Rail } from "../ui/Rail";
 import { ErrorState, LoadingState, SkeletonRow } from "../ui/Status";
@@ -69,7 +70,7 @@ export function Home() {
   const newest = (id: string) => latest().find(({ library }) => library.id === id)?.items[0];
 
   return (
-    <Page title={isCompact() ? "Home" : undefined}>
+    <Page title={isCompact() ? "Home" : undefined} corner={<AccountButton size={32} class="size-11" />}>
       <If
         when={hub()}
         else={

@@ -1,12 +1,16 @@
 import { keymap, Scroll, Text, View } from "nsh";
-import { currentSection, mode, openSection, sameSection, username } from "../store";
+import { currentSection, mode, openAccounts, openSection, otherAccounts, sameSection, swapTo, username } from "../store";
 import { SIDEBAR_WIDTH } from "../theme";
+import { Avatar } from "../ui/Avatar";
 import { focusRing } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { openPalette } from "./Palette";
 import { home, linkKey, type SectionLink, settings, useLibraryLinks } from "./sections";
 import { WindowBar } from "./WindowBar";
 import { Press } from "../ui/Press";
+
+/** How many accounts are one press away. The rest are behind the account row. */
+const QUICK_ACCOUNTS = 2;
 
 const row = `group h-11 flex-row items-center gap-3 rounded-md px-3 transition-colors duration-100 hover:bg-sidebar-accent/60 active:bg-sidebar-accent selected:bg-sidebar-accent selected:hover:bg-sidebar-accent pointer-fine:h-9 ${focusRing}`;
 
@@ -63,18 +67,40 @@ export function Sidebar() {
         </Each>
       </Scroll>
       <View class="border-t border-sidebar-border p-2">
-        <Press
-          accessibilityLabel="Settings"
-          selected={currentSection().name === "settings"}
-          onPress={() => openSection(settings.section)}
-          class={`${row} h-12 pointer-fine:h-11`}
-        >
-          <View class="size-6 items-center justify-center rounded-full bg-primary/20">
-            <Text class="text-xs font-bold text-primary">{(name()[0] ?? "?").toUpperCase()}</Text>
-          </View>
-          <Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{name()}</Text>
-          <Icon name="settings" class="group-hover:tint-foreground group-selected:tint-sidebar-primary" />
-        </Press>
+        <Each of={otherAccounts().slice(0, QUICK_ACCOUNTS)} key={(saved) => saved.id}>
+          {(saved, index) => (
+            <Press accessibilityLabel={`Switch to ${saved().name}`} onPress={() => void swapTo(saved())} class={row}>
+              <Avatar name={saved().name} url={saved().avatarUrl} size={24} class="opacity-70 group-hover:opacity-100" />
+              <Text class="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground group-hover:text-foreground">
+                {saved().name}
+              </Text>
+              <If when={index() === 0}>
+                <Text class="text-xs text-muted-foreground">{keymap.label("mod+shift+p")}</Text>
+              </If>
+            </Press>
+          )}
+        </Each>
+        <View class="flex-row items-center gap-1">
+          <Press
+            accessibilityLabel="Switch Account"
+            onPress={() => openAccounts()}
+            class={`${row} h-12 min-w-0 flex-1 pointer-fine:h-11`}
+          >
+            <Avatar name={name()} size={24} />
+            <Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{name()}</Text>
+          </Press>
+          <Press
+            accessibilityLabel="Settings"
+            selected={currentSection().name === "settings"}
+            onPress={() => openSection(settings.section)}
+            class={`group size-11 items-center justify-center rounded-md transition-colors duration-100 hover:bg-sidebar-accent/60 active:bg-sidebar-accent selected:bg-sidebar-accent ${focusRing}`}
+          >
+            <Icon
+              name="settings"
+              class="group-hover:tint-foreground group-selected:tint-sidebar-primary group-selected:group-hover:tint-sidebar-primary"
+            />
+          </Press>
+        </View>
       </View>
     </View>
   );

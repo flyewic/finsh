@@ -281,3 +281,15 @@ test("leaving the demo returns to connect", async () => {
   await app.press("role:button[Leave Demo]");
   expect(app.texts()).toContain("Connect a Jellyfin server");
 });
+
+test("adding an account opens over the app and goes back", async () => {
+  const app = await openDemo(desktop);
+  await app.press("id:sidebar >> role:button[Switch Account]");
+  expect(app.shows("role:header[Who's watching?]")).toBe(true);
+  await app.press("role:button[Add Account]");
+  expect(app.shows("id:server-url")).toBe(true);
+  expect(app.shows("role:button[Demo Preview]")).toBe(false);
+  await app.press("role:button[Back]");
+  await app.press("role:button[Close]");
+  expect(app.shows("label:My Media")).toBe(true);
+});

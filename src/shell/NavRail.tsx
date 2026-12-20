@@ -1,9 +1,11 @@
 import { safeArea, Scroll, Text, View } from "nsh";
-import { currentSection, openSection, sameSection } from "../store";
+import { currentSection, openSection, otherAccounts, sameSection, swapTo } from "../store";
 import { NAV_RAIL_WIDTH } from "../theme";
+import { Avatar } from "../ui/Avatar";
 import { focusRing } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Press } from "../ui/Press";
+import { AccountButton } from "./AccountButton";
 import { home, linkKey, search, type SectionLink, settings, useLibraryLinks } from "./sections";
 import { WindowBar } from "./WindowBar";
 
@@ -47,7 +49,21 @@ export function NavRail() {
           {(link) => <RailButton link={link()} />}
         </Each>
       </Scroll>
-      <View class="p-2">
+      <View class="items-stretch gap-1 p-2">
+        <Each of={otherAccounts().slice(0, 1)} key={(saved) => saved.id}>
+          {(saved) => (
+            <Press
+              nav
+              accessibilityLabel={`Switch to ${saved().name}`}
+              onPress={() => void swapTo(saved())}
+              class={`min-h-14 items-center justify-center gap-1 rounded-lg px-1 hover:bg-sidebar-accent/60 active:bg-sidebar-accent ${focusRing}`}
+            >
+              <Avatar name={saved().name} url={saved().avatarUrl} size={24} class="opacity-70" />
+              <Text class="w-full truncate text-center text-xs font-medium text-sidebar-foreground">{saved().name}</Text>
+            </Press>
+          )}
+        </Each>
+        <AccountButton nav size={32} class="h-12" />
         <RailButton link={settings} />
       </View>
     </View>

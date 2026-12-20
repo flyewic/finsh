@@ -53,6 +53,25 @@ export interface Track {
   isDefault: boolean;
 }
 
+/** Someone who can sign in on a server, as its sign-in page lists them. */
+export interface PublicUser {
+  id: string;
+  name: string;
+  avatarUrl?: string;
+  hasPassword: boolean;
+}
+
+/** A saved sign-in. Switching to it needs no password. */
+export interface SavedAccount {
+  /** Unique across servers. */
+  id: string;
+  serverId: string;
+  userId: string;
+  name: string;
+  serverUrl: string;
+  avatarUrl?: string;
+}
+
 /** A named point in a video. */
 export interface Chapter {
   name: string;
@@ -72,6 +91,8 @@ export interface ItemDetail extends MediaItem {
   audioTracks: Track[];
   subtitleTracks: Track[];
   chapters: Chapter[];
+  /** Pages about it elsewhere. */
+  links: { label: string; url: string }[];
 }
 
 export interface LibraryView {

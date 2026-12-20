@@ -1,4 +1,5 @@
 import type { FinshSession } from "finsh-native";
+import type { SavedAccount } from "../types";
 import { BridgeError, call, type QuickConnectState } from "./bridge";
 
 const POLL_MS = 2000;
@@ -19,10 +20,14 @@ const pause = (ms: number, signal: AbortSignal) =>
     });
   });
 
-/** A sign-in that ended after the user walked away must not leave a session behind. */
-async function settle(session: FinshSession, signal: AbortSignal) {
+/**
+ * A sign-in that ended after the user walked away must not leave a session behind,
+ * or take the place of the account that was open.
+ */
+async function settle(session: FinshSession, signal: AbortSignal, previous?: SavedAccount) {
   if (!signal.aborted) return;
   await session.signOut();
+  if (previous) await call(session.switchAccountJson(previous.serverId, previous.userId));
   throw new Cancelled();
 }
 
@@ -32,6 +37,7 @@ export async function passwordSignIn(
   username: string,
   password: string,
   signal: AbortSignal,
+  previous?: SavedAccount,
 ) {
   await call(session.probeServerJson(url));
   if (signal.aborted) throw new Cancelled();
@@ -43,7 +49,7 @@ export async function passwordSignIn(
     }
     throw error;
   }
-  await settle(session, signal);
+  await settle(session, signal, previous);
 }
 
 /** Shows a code through `onCode`, then waits until the user approves it on another device. */
@@ -52,6 +58,7 @@ export async function quickConnect(
   url: string,
   onCode: (code: string) => void,
   signal: AbortSignal,
+  previous?: SavedAccount,
 ) {
   const expired = () => new BridgeError("That code expired. Get a new one to try again.", "quick connect expired");
   await call(session.probeServerJson(url));
@@ -85,5 +92,5 @@ export async function quickConnect(
     if (signal.aborted) throw new Cancelled();
   }
   await call(session.completeQuickConnectJson(url, challenge.secret));
-  await settle(session, signal);
+  await settle(session, signal, previous);
 }

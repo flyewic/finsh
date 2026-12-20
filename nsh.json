@@ -10,7 +10,8 @@
     "fs": { "read": ["${cacheDir}/streams"], "write": ["${cacheDir}/streams"] },
     "windows": true,
     "application": true,
-    "clipboard": true
+    "clipboard": true,
+    "openUrl": { "schemes": ["https"] }
   },
   "dependencies": {
     "finsh-native": {

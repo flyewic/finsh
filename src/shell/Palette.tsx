@@ -2,19 +2,23 @@ import { cleanup, keymap, signal, Text, untracked, View } from "nsh";
 import { Command, type CommandItem, Dialog } from "nsh/base";
 import { errorText } from "../data/bridge";
 import { createPager } from "../data/pager";
-import { cardSubtitle, cardTitle, episodeCode } from "../format";
+import { cardSubtitle, cardTitle, episodeCode, host } from "../format";
 import { chooseLayout, layoutChoice, layoutChoices } from "../layout";
 import {
   Hub,
   invalidateData,
   leaveDemo,
   mode,
+  openAccounts,
+  openConnect,
   openItem,
+  otherAccounts,
   openSearch,
   openSection,
   play,
   rootNav,
   signOut,
+  swapTo,
 } from "../store";
 import type { MediaItem, MediaKind } from "../types";
 import { Artwork } from "../ui/Artwork";
@@ -58,6 +62,9 @@ function Hint(props: { keys: string; label: string }) {
   );
 }
 
+/** Listed before the user types. */
+const QUICK_ACCOUNTS = 3;
+
 function Panel(props: { close: () => void }) {
   const hub = Hub()!;
   const libraries = useLibraries();
@@ -76,6 +83,20 @@ function Panel(props: { close: () => void }) {
     else query.set("");
   }
   const pager = createPager(() => (query() ? { search: query(), sort: "title" } : null), RESULTS);
+
+  const switches = () =>
+    otherAccounts().map(
+      (saved, i): Entry => ({
+        id: `account:${saved.id}`,
+        group: "Accounts",
+        label: `Switch to ${saved.name}`,
+        detail: host(saved.serverUrl),
+        keywords: ["account", "user", "profile", "swap"],
+        icon: "users",
+        shortcut: i === 0 ? "mod+shift+p" : undefined,
+        run: () => swapTo(saved),
+      }),
+    );
 
   const commands = (): Entry[] => [
     ...(hub()?.continueWatching ?? []).slice(0, RESUMES).map(
@@ -109,6 +130,15 @@ function Panel(props: { close: () => void }) {
       shortcut: "mod+,",
       run: () => openSection({ name: "settings" }),
     },
+    ...switches().slice(0, QUICK_ACCOUNTS),
+    {
+      id: "accounts",
+      group: "Actions",
+      label: "Switch Account",
+      keywords: ["user", "profile", "server", "who"],
+      icon: "users",
+      run: () => openAccounts(),
+    },
     {
       id: "refresh",
       group: "Actions",
@@ -124,20 +154,23 @@ function Panel(props: { close: () => void }) {
   ];
 
   /** Too many to list before the user types. */
-  const layouts = (): Entry[] =>
-    layoutChoices.map(({ value, label }) => ({
+  const hidden = (): Entry[] => [
+    ...switches().slice(QUICK_ACCOUNTS),
+    { id: "add", group: "Accounts", label: "Add Account", keywords: ["server", "user", "sign"], icon: "plus", run: () => openConnect() },
+    ...layoutChoices.map(({ value, label }): Entry => ({
       id: `layout:${value}`,
       group: "Layout",
       label: `${label} Layout`,
       keywords: ["view", "switch"],
       icon: layoutChoice() === value ? "check" : "layout",
       run: () => chooseLayout(value),
-    }));
+    })),
+  ];
 
   const entries = (): Entry[] => {
     const words = text().toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) return commands();
-    const matches = [...commands(), ...layouts()].filter((entry) => {
+    const matches = [...commands(), ...hidden()].filter((entry) => {
       const hay = [entry.label, ...(entry.keywords ?? [])].join(" ").toLowerCase().split(/\s+/);
       return words.every((word) => hay.some((candidate) => candidate.startsWith(word)));
     });
@@ -170,10 +203,11 @@ function Panel(props: { close: () => void }) {
     const chosen = untracked(() => entry(id));
     if (!chosen) return;
     try {
-      // Signing out can fail. Anything else closes the palette right away.
-      if (chosen.run === signOut) await signOut();
+      // What can fail runs with the palette open, so it can say so.
+      const slow = id === "leave";
+      if (slow) await chosen.run();
       props.close();
-      if (chosen.run !== signOut) chosen.run();
+      if (!slow) chosen.run();
     } catch (error) {
       failure.set(errorText(error));
     }

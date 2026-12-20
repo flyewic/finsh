@@ -34,3 +34,6 @@ export function cardSubtitle(item: MediaItem): string {
   if (item.kind === "album") return item.subtitle ?? "";
   return item.year ? String(item.year) : "";
 }
+
+/** `jellyfin.example.com` out of a server's address. */
+export const host = (url: string): string => url.replace(/^https?:\/\//, "");

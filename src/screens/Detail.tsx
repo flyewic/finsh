@@ -1,4 +1,4 @@
-import { type JSX, platform, resource, safeArea, Scroll, signal, Text, untracked, View } from "nsh";
+import { type JSX, openUrl, platform, resource, safeArea, Scroll, signal, Text, untracked, View } from "nsh";
 import { Avatar } from "nsh/base";
 import { clock, episodeCode, percent, plural, runtime } from "../format";
 import { dataVersion, nav, openGenre, openItem, play, source } from "../store";
@@ -237,13 +237,20 @@ function Info(props: { item: ItemDetail }) {
   const directors = () =>
     props.item.people.filter((person) => person.kind === "Director").map((person) => person.name).join(", ");
   return (
-    <If when={directors() || props.item.studios.length || props.item.audioTracks.length || props.item.subtitleTracks.length}>
+    <If when={directors() || props.item.studios.length || props.item.audioTracks.length || props.item.subtitleTracks.length || props.item.links.length}>
       <Section title="Details">
         <View class="gap-2" style={{ maxWidth: 680 * scale() }}>
           <Fact label="Director" value={directors()} />
           <Fact label="Studio" value={props.item.studios.join(", ")} />
           <Fact label="Audio" value={trackList(props.item.audioTracks)} />
           <Fact label="Subtitles" value={trackList(props.item.subtitleTracks)} />
+          <If when={props.item.links.length > 0}>
+            <View class="mt-2 flex-row flex-wrap gap-2">
+              <Each of={props.item.links} key={(link) => link.label}>
+                {(link) => <Pill label={link().label} onPress={() => void openUrl(link().url).catch(() => {})} />}
+              </Each>
+            </View>
+          </If>
         </View>
       </Section>
     </If>
