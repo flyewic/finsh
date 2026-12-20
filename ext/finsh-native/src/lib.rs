@@ -920,6 +920,30 @@ impl FinshSession {
         audio_index: i32,
         subtitle_index: i32,
     ) -> String {
+        Self::resolve_playback_with_bitrate_json(
+            this,
+            item_id,
+            platform,
+            start_position_ms,
+            audio_index,
+            subtitle_index,
+            0.0,
+        )
+        .await
+    }
+
+    /// Negotiates a playable stream (`PlaybackPlan`) with an optional `max_bitrate_bps` cap (`0` = Auto/Original).
+    /// `audio_index`: `< 0` uses server default.
+    /// `subtitle_index`: `-1` uses server default, `<= -2` explicitly disables subtitles (`Off`), `>= 0` selects track index.
+    pub async fn resolve_playback_with_bitrate_json(
+        this: Instance<Self>,
+        item_id: String,
+        platform: String,
+        start_position_ms: f64,
+        audio_index: i32,
+        subtitle_index: i32,
+        max_bitrate_bps: f64,
+    ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(engine) = clone_engine(&this) else {
@@ -945,9 +969,21 @@ impl FinshSession {
                     idx => u32::try_from(idx)
                         .map_or(SubtitleSelection::Default, SubtitleSelection::Track),
                 };
+                let mut device_profile = device_profile_for_host(&platform);
+                if max_bitrate_bps.is_finite() && max_bitrate_bps > 0.0 {
+                    #[expect(
+                        clippy::as_conversions,
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "clamped finite positive JS bitrate to u64 bps"
+                    )]
+                    {
+                        device_profile.max_bitrate_bps = Some(max_bitrate_bps as u64);
+                    }
+                }
                 let request = PlaybackRequest {
                     item_id: ItemId(item_id),
-                    device_profile: device_profile_for_host(&platform),
+                    device_profile,
                     start_position_ms: start_ms,
                     audio_stream_index: u32::try_from(audio_index).ok(),
                     subtitle_selection,
@@ -971,6 +1007,7 @@ impl FinshSession {
                 start_position_ms,
                 audio_index,
                 subtitle_index,
+                max_bitrate_bps,
             );
             encode_err("native http client is not available on wasm32")
         }

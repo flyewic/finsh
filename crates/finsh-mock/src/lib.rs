@@ -1134,21 +1134,24 @@ fn handle_playback_info(req: Request, state: &Arc<Mutex<MockCatalog>>, item_id: 
     };
 
     let req_json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let max_bitrate = req_json.get("MaxStreamingBitrate").and_then(Value::as_u64);
     let supported_containers = req_json
         .pointer("/DeviceProfile/DirectPlayProfiles/0/Container")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let supports_direct_play = supported_containers
-        .split(',')
-        .any(|c| c.trim().eq_ignore_ascii_case(&item.container));
+    let supports_direct_play = max_bitrate.is_none()
+        && supported_containers
+            .split(',')
+            .any(|c| c.trim().eq_ignore_ascii_case(&item.container));
 
     let play_session_id = format!("mock-ps-{item_id}");
     let media_source_id = format!("ms-{item_id}");
+    let bitrate_q = max_bitrate.map_or_else(String::new, |bps| format!("&VideoBitrate={bps}"));
     let transcoding_url = if supports_direct_play {
         Value::Null
     } else {
         Value::String(format!(
-            "/Videos/{item_id}/master.m3u8?MediaSourceId={media_source_id}&PlaySessionId={play_session_id}"
+            "/Videos/{item_id}/master.m3u8?MediaSourceId={media_source_id}&PlaySessionId={play_session_id}{bitrate_q}"
         ))
     };
 
@@ -1162,7 +1165,7 @@ fn handle_playback_info(req: Request, state: &Arc<Mutex<MockCatalog>>, item_id: 
                 "Container": item.container,
                 "RunTimeTicks": item.run_time_ticks,
                 "SupportsDirectPlay": supports_direct_play,
-                "SupportsDirectStream": !supports_direct_play,
+                "SupportsDirectStream": !supports_direct_play && max_bitrate.is_none(),
                 "TranscodingUrl": transcoding_url,
                 "MediaStreams": item.media_streams,
                 "Chapters": item.chapters

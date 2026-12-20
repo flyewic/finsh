@@ -16,7 +16,7 @@ import { Slider } from "nsh/base";
 import { currentWindow, isAvailable as hasWindows } from "nsh/desktop";
 import { clock } from "../format";
 import { InfoPanel } from "../player/InfoPanel";
-import { createPlayback } from "../player/playback";
+import { createPlayback, QUALITY_OPTIONS } from "../player/playback";
 import { TrackMenu } from "../player/TrackMenu";
 import { WindowBar } from "../shell/WindowBar";
 import { type PlayRequest, rootNav } from "../store";
@@ -408,6 +408,14 @@ export function Player(props: { request: PlayRequest }) {
                   onOpenChange={menuChange}
                 />
               </If>
+              <TrackMenu
+                icon="settings"
+                label="Quality"
+                options={QUALITY_OPTIONS}
+                value={playback.quality()}
+                onChange={playback.setQuality}
+                onOpenChange={menuChange}
+              />
               <If when={window && !isCompact() && !isTv()}>
                 <HudButton
                   icon={fullScreen() ? "minimize" : "maximize"}

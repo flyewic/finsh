@@ -26,8 +26,15 @@ export interface Source {
   /**
    * An `undefined` audio track leaves the choice to the server. `burnIn` is the
    * subtitle track it should draw into the video, `null` for none.
+   * `maxBitrateBps` caps stream bitrate (`undefined` = Auto/Original).
    */
-  plan(itemId: string, startMs: number, audioIndex: number | undefined, burnIn: number | null): Promise<PlaybackPlan>;
+  plan(
+    itemId: string,
+    startMs: number,
+    audioIndex: number | undefined,
+    burnIn: number | null,
+    maxBitrateBps?: number,
+  ): Promise<PlaybackPlan>;
   report(event: PlaybackEvent, report: PlaybackReport): Promise<void>;
   /** A text subtitle track as WebVTT. */
   subtitles(plan: PlaybackPlan, trackIndex: number): Promise<string>;

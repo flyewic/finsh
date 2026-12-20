@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, signal } from "nsh";
+import { batch, cleanup, computed, signal, Storage } from "nsh";
 import { errorText } from "../data/bridge";
 import { invalidateData, type PlayRequest, source } from "../store";
 import type { Chapter, PlaybackEvent, PlaybackPlan, Segment, Track } from "../types";
@@ -21,6 +21,30 @@ const MISSING_PLUGIN =
 const IMAGE_CODECS = ["pgssub", "pgs", "dvdsub", "dvbsub", "vobsub", "hdmv_pgs_subtitle", "dvd_subtitle"];
 const isImage = (track: Track | undefined) => !!track && IMAGE_CODECS.includes(track.codec.toLowerCase());
 
+const QUALITY_KEY = "finsh.quality";
+export const QUALITY_OPTIONS: { value: number; title: string }[] = [
+  { value: 0, title: "Auto (Original)" },
+  { value: 40_000_000, title: "4K · 40 Mbps" },
+  { value: 20_000_000, title: "1080p · 20 Mbps" },
+  { value: 10_000_000, title: "1080p · 10 Mbps" },
+  { value: 6_000_000, title: "720p · 6 Mbps" },
+  { value: 3_000_000, title: "720p · 3 Mbps" },
+  { value: 1_500_000, title: "480p · 1.5 Mbps" },
+];
+
+const preferredQuality = signal(0);
+void Storage.getItem(QUALITY_KEY)
+  .then((raw) => {
+    const saved = Number(raw);
+    if (QUALITY_OPTIONS.some((opt) => opt.value === saved)) preferredQuality.set(saved);
+  })
+  .catch(() => {});
+
+function saveQuality(bitrateBps: number) {
+  preferredQuality.set(bitrateBps);
+  Storage.setItem(QUALITY_KEY, String(bitrateBps)).catch(() => {});
+}
+
 /**
  * One playback of one item: negotiates the stream, follows the `<Video>` that
  * plays it and reports to the server. `seekTo` moves that video, in seconds.
@@ -38,7 +62,9 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   const buffering = signal(false);
   const audio = signal<number | null>(null);
   const subtitle = signal<number | null>(null);
+  const quality = signal<number>(preferredQuality());
   const cues = signal<Cue[]>([]);
+  const cueCache = new Map<number, Cue[]>();
   const chapters = signal<Chapter[]>([]);
   const segments = signal<Segment[]>([]);
 
@@ -94,22 +120,39 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
 
   async function loadCues(current: PlaybackPlan, index: number) {
     const id = ++cueRun;
-    cues.set([]);
+    const cached = cueCache.get(index);
+    if (cached) {
+      cues.set(cached);
+      return;
+    }
     try {
-      const file = await library.subtitles(current, index);
-      if (id === cueRun && !disposed) cues.set(parseVtt(file));
+      const text = await library.subtitles(current, index);
+      const parsed = parseVtt(text);
+      cueCache.set(index, parsed);
+      if (id === cueRun && !disposed) cues.set(parsed);
     } catch {
       if (id !== cueRun || disposed) return;
+      cues.set([]);
       subtitle.set(null);
       say("Couldn't load those subtitles.");
     }
   }
 
-  /** Asks for a stream with these tracks. Nothing if it failed or a newer request took over. */
-  async function resolve(audioIndex: number | undefined, burnIn: number | null): Promise<PlaybackPlan | undefined> {
+  /** Asks for a stream with these tracks and bitrate cap. Nothing if it failed or a newer request took over. */
+  async function resolve(
+    audioIndex: number | undefined,
+    burnIn: number | null,
+    bitrateBps = quality(),
+  ): Promise<PlaybackPlan | undefined> {
     const id = ++run;
     try {
-      const next = await library.plan(request.itemId, positionMs(), audioIndex, burnIn);
+      const next = await library.plan(
+        request.itemId,
+        positionMs(),
+        audioIndex,
+        burnIn,
+        bitrateBps > 0 ? bitrateBps : undefined,
+      );
       return id === run && !disposed ? next : undefined;
     } catch (cause) {
       if (id === run && !disposed) fail(errorText(cause));
@@ -188,18 +231,24 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   /** The subtitle track the server draws into the video, if one is on. */
   const burnedIn = () => (isImage(track(plan()?.subtitleTracks, subtitle())) ? subtitle() : null);
 
-  /** Swaps to a stream with other tracks in place. Says so when the server answers with the same one. */
-  async function swap(audioIndex: number | null, subtitleIndex: number | null, refusal: string) {
+  /** Swaps to a stream with other tracks or bitrate in place. Says so when the server answers with the same one. */
+  async function swap(
+    audioIndex: number | null,
+    subtitleIndex: number | null,
+    bitrateBps: number,
+    refusal: string,
+  ) {
     const current = plan();
     if (!current) return;
-    const before = { audio: audio(), subtitle: subtitle() };
+    const before = { audio: audio(), subtitle: subtitle(), quality: quality() };
     const burn = isImage(track(current.subtitleTracks, subtitleIndex)) ? subtitleIndex : null;
     batch(() => {
       audio.set(audioIndex);
       subtitle.set(subtitleIndex);
+      quality.set(bitrateBps);
       buffering.set(true);
     });
-    const next = await resolve(audioIndex ?? undefined, burn);
+    const next = await resolve(audioIndex ?? undefined, burn, bitrateBps);
     if (!next) return;
     // Only a transcode has the subtitles in its picture.
     const drawn = burn === null || next.playMethod === "transcode";
@@ -207,8 +256,10 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     batch(() => {
       audio.set(before.audio);
       subtitle.set(before.subtitle);
+      quality.set(before.quality);
       buffering.set(false);
     });
+    if (before.quality !== bitrateBps) saveQuality(before.quality);
     if (before.subtitle !== null && before.subtitle !== burn && !cues().length) void loadCues(current, before.subtitle);
     say(refusal);
   }
@@ -251,6 +302,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     waiting: () => status() === "loading" || (status() === "ready" && buffering()),
     audio: () => audio(),
     subtitle: () => subtitle(),
+    quality: () => quality(),
     /** The server draws the subtitles into the video. */
     burnsIn: () => burnedIn() !== null,
     /** In order, and within the video. One alone says nothing, so it's left out. */
@@ -275,7 +327,12 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     skip: (ms: number) => seek(positionMs() + ms),
     setAudio(index: number) {
       if (index === audio()) return;
-      void swap(index, subtitle(), "This stream can't switch audio on this device.");
+      void swap(index, subtitle(), quality(), "This stream can't switch audio on this device.");
+    },
+    setQuality(bitrateBps: number) {
+      if (bitrateBps === quality()) return;
+      saveQuality(bitrateBps);
+      void swap(audio(), subtitle(), bitrateBps, "This stream can't change quality on this device.");
     },
     setSubtitle(index: number | null) {
       const current = plan();
@@ -283,10 +340,11 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       const wasBurnedIn = burnedIn() !== null;
       const image = isImage(track(current.subtitleTracks, index));
       cueRun++;
-      cues.set([]);
+      if (index === null || image) cues.set([]);
       if (index !== null && !image) void loadCues(current, index);
-      if (image || wasBurnedIn) void swap(audio(), index, "This stream can't change those subtitles on this device.");
-      else {
+      if (image || wasBurnedIn) {
+        void swap(audio(), index, quality(), "This stream can't change those subtitles on this device.");
+      } else {
         subtitle.set(index);
         report("progress");
       }

@@ -394,10 +394,17 @@ export function liveSource(session: FinshSession): Source {
       (
         await call<{ kind: SegmentKind; start_ms: number; end_ms: number }[]>(session.getMediaSegmentsJson(id))
       ).map(({ kind, start_ms, end_ms }) => ({ kind, startMs: start_ms, endMs: end_ms })),
-    plan: async (id, startMs, audioIndex = SERVER_DEFAULT, burnIn) =>
+    plan: async (id, startMs, audioIndex = SERVER_DEFAULT, burnIn, maxBitrateBps) =>
       toPlan(
         await call<WirePlan>(
-          session.resolvePlaybackJson(id, platform.os, startMs, audioIndex, burnIn ?? NO_SUBTITLES),
+          session.resolvePlaybackWithBitrateJson(
+            id,
+            platform.os,
+            startMs,
+            audioIndex,
+            burnIn ?? NO_SUBTITLES,
+            maxBitrateBps ?? 0,
+          ),
         ),
       ),
     async report(event, report) {
