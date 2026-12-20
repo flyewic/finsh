@@ -199,6 +199,7 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some(head_len.to_string().as_str())
         );
+        drop(full_resp);
 
         // Verify DirectPlay MP4 supports HTTP Range 206 Partial Content
         let range_resp = ureq::get(&mpv_plan.stream_url)
@@ -206,6 +207,7 @@ mod tests {
             .call()
             .expect("fetch range mp4");
         assert_eq!(range_resp.status().as_u16(), 206);
+        drop(range_resp);
 
         engine
             .report_playback_progress(&PlaybackReport {

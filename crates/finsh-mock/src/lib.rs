@@ -138,10 +138,14 @@ fn serve_loop(
     while !shutdown.load(Ordering::SeqCst) {
         match server.recv_timeout(Duration::from_millis(50)) {
             Ok(Some(req)) => {
-                if config.latency_ms > 0 {
-                    thread::sleep(Duration::from_millis(config.latency_ms));
-                }
-                handle_request(req, state, config);
+                let state = Arc::clone(state);
+                let config = config.clone();
+                drop(thread::spawn(move || {
+                    if config.latency_ms > 0 {
+                        thread::sleep(Duration::from_millis(config.latency_ms));
+                    }
+                    handle_request(req, &state, &config);
+                }));
             }
             Ok(None) => {}
             Err(_) => break,
