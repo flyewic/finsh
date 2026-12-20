@@ -78,6 +78,8 @@ type FnGetProperty =
     unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int;
 type FnCommand = unsafe extern "C" fn(*mut MpvHandle, *const *const c_char) -> c_int;
 type FnWaitEvent = unsafe extern "C" fn(*mut MpvHandle, f64) -> *mut MpvEventRaw;
+type FnSetWakeupCallback =
+    unsafe extern "C" fn(*mut MpvHandle, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void);
 type FnErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
 type FnRenderContextCreate =
     unsafe extern "C" fn(*mut *mut MpvRenderContext, *mut MpvHandle, *mut MpvRenderParam) -> c_int;
@@ -103,6 +105,7 @@ pub(crate) struct LibMpv {
     get_property: FnGetProperty,
     command: FnCommand,
     wait_event: FnWaitEvent,
+    set_wakeup_callback: FnSetWakeupCallback,
     error_string: FnErrorString,
     render_context_create: FnRenderContextCreate,
     render_context_set_update_callback: FnRenderContextSetUpdateCallback,
@@ -168,6 +171,9 @@ fn try_load(path: &str) -> Option<LibMpv> {
         let get_property = *lib.get::<FnGetProperty>(b"mpv_get_property\0").ok()?;
         let command = *lib.get::<FnCommand>(b"mpv_command\0").ok()?;
         let wait_event = *lib.get::<FnWaitEvent>(b"mpv_wait_event\0").ok()?;
+        let set_wakeup_callback = *lib
+            .get::<FnSetWakeupCallback>(b"mpv_set_wakeup_callback\0")
+            .ok()?;
         let error_string = *lib.get::<FnErrorString>(b"mpv_error_string\0").ok()?;
         let render_context_create = *lib
             .get::<FnRenderContextCreate>(b"mpv_render_context_create\0")
@@ -196,6 +202,7 @@ fn try_load(path: &str) -> Option<LibMpv> {
             get_property,
             command,
             wait_event,
+            set_wakeup_callback,
             error_string,
             render_context_create,
             render_context_set_update_callback,
@@ -206,15 +213,16 @@ fn try_load(path: &str) -> Option<LibMpv> {
     }
 }
 
-/// Callback trampoline passed to `mpv_render_context_set_update_callback`.
+/// Callback trampoline passed to `mpv_render_context_set_update_callback`
+/// and `mpv_set_wakeup_callback`.
 unsafe extern "C" fn wake_trampoline(ctx: *mut c_void) {
     if ctx.is_null() {
         return;
     }
     // SAFETY: `ctx` is a pointer to an `Arc<dyn Fn() + Send + Sync>` owned by
-    // `MpvRaw` and kept alive until after `mpv_render_context_free`.
+    // `MpvRaw` and kept alive until after both callbacks are unregistered in `Drop`.
     let callback = unsafe { &*(ctx.cast::<Arc<dyn Fn() + Send + Sync>>()) };
-    callback();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback()));
 }
 
 /// Owned `mpv_handle` + software `mpv_render_context` pair.
@@ -255,6 +263,7 @@ impl MpvRaw {
             ("osd-level", "0"),
             ("ytdl", "no"),
             ("sub-auto", "no"),
+            ("sid", "no"),
             ("audio-client-name", "Finsh"),
         ] {
             let _ = raw.set_option_string(k, v);
@@ -406,28 +415,47 @@ impl MpvRaw {
     }
 
     pub(crate) fn set_update_callback(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
-        if self.render_ctx.is_null() {
+        // Unregister existing callbacks synchronously before replacing the boxed Arc.
+        // SAFETY: Passing `None` unregisters callbacks before dropping the previous `wake_cb`.
+        unsafe {
+            (self.api.set_wakeup_callback)(self.handle, None, ptr::null_mut());
+            if !self.render_ctx.is_null() {
+                (self.api.render_context_set_update_callback)(
+                    self.render_ctx,
+                    None,
+                    ptr::null_mut(),
+                );
+            }
+        }
+        self.wake_cb = Some(Box::new(cb));
+        let Some(boxed) = self.wake_cb.as_mut() else {
             return;
-        }
-        // Clear old callback first before replacing the boxed Arc.
-        // SAFETY: Passing `None` unregisters any existing callback synchronously.
+        };
+        let ptr: *mut c_void = ptr::from_mut::<Arc<dyn Fn() + Send + Sync>>(boxed.as_mut()).cast();
+        // SAFETY: `self.wake_cb` is stored in place before deriving `ptr` and kept alive until `Drop`.
         unsafe {
-            (self.api.render_context_set_update_callback)(self.render_ctx, None, ptr::null_mut());
-        }
-        let mut boxed = Box::new(cb);
-        let ptr: *mut c_void = (&raw mut *boxed).cast();
-        self.wake_cb = Some(boxed);
-        // SAFETY: `self.wake_cb` keeps `ptr` valid until `Drop` clears the callback.
-        unsafe {
-            (self.api.render_context_set_update_callback)(
-                self.render_ctx,
-                Some(wake_trampoline),
-                ptr,
-            );
+            (self.api.set_wakeup_callback)(self.handle, Some(wake_trampoline), ptr);
+            if !self.render_ctx.is_null() {
+                (self.api.render_context_set_update_callback)(
+                    self.render_ctx,
+                    Some(wake_trampoline),
+                    ptr,
+                );
+            }
         }
     }
 
-    pub(crate) fn render_rgba(&self, width: u32, height: u32, buf: &mut [u8]) -> bool {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "internal helper taking force_redraw flag"
+    )]
+    pub(crate) fn render_rgba(
+        &self,
+        width: u32,
+        height: u32,
+        buf: &mut [u8],
+        force_redraw: bool,
+    ) -> bool {
         if self.render_ctx.is_null() || width == 0 || height == 0 {
             return false;
         }
@@ -438,7 +466,7 @@ impl MpvRaw {
         }
         // SAFETY: `self.render_ctx` is valid.
         let flags = unsafe { (self.api.render_context_update)(self.render_ctx) };
-        if (flags & MPV_RENDER_UPDATE_FRAME) == 0 {
+        if (flags & MPV_RENDER_UPDATE_FRAME) == 0 && !force_redraw {
             return false;
         }
 
@@ -499,8 +527,14 @@ impl MpvRaw {
 
 impl Drop for MpvRaw {
     fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: Unregister event wakeup callback before dropping `wake_cb`.
+            unsafe {
+                (self.api.set_wakeup_callback)(self.handle, None, ptr::null_mut());
+            }
+        }
         if !self.render_ctx.is_null() {
-            // SAFETY: Unregister wake callback and free render context before terminating mpv.
+            // SAFETY: Unregister render callback and free render context before terminating mpv.
             unsafe {
                 (self.api.render_context_set_update_callback)(
                     self.render_ctx,

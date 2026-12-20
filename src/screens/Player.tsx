@@ -122,6 +122,13 @@ export function Player(props: { request: PlayRequest }) {
     }, 1000);
   };
 
+  const cancelUpNextCountdown = () => {
+    if (!ended()) return;
+    clearInterval(countdownTimer);
+    ended.set(false);
+    countdown.set(null);
+  };
+
   const dismissUpNext = () => {
     clearInterval(countdownTimer);
     countdown.set(null);
@@ -179,13 +186,28 @@ export function Player(props: { request: PlayRequest }) {
       );
     }
   };
-  bind(["space", "k"], playback.togglePaused);
+  bind(["space", "k"], () => {
+    cancelUpNextCountdown();
+    playback.togglePaused();
+  });
   // A remote has one set of arrows: they seek until Down steps into the controls, and Up steps out.
   const inControls = signal(false);
-  bind(["left"], () => playback.skip(-SKIP_MS));
-  bind(["right"], () => playback.skip(SKIP_MS));
-  bind(["j"], () => playback.skip(-SKIP_MS));
-  bind(["l"], () => playback.skip(SKIP_MS));
+  bind(["left"], () => {
+    cancelUpNextCountdown();
+    playback.skip(-SKIP_MS);
+  });
+  bind(["right"], () => {
+    cancelUpNextCountdown();
+    playback.skip(SKIP_MS);
+  });
+  bind(["j"], () => {
+    cancelUpNextCountdown();
+    playback.skip(-SKIP_MS);
+  });
+  bind(["l"], () => {
+    cancelUpNextCountdown();
+    playback.skip(SKIP_MS);
+  });
   const skipSegment = () => {
     const segment = playback.segment();
     if (segment) playback.seek(segment.endMs);
@@ -300,7 +322,7 @@ export function Player(props: { request: PlayRequest }) {
             <MpvVideo
               testID="player-video"
               src={url()}
-              startSec={request.startMs > 0 ? request.startMs / 1000 : 0}
+              startSec={0}
               paused={playback.paused()}
               muted={muted()}
               class="absolute inset-0"

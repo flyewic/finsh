@@ -7,7 +7,7 @@ import { linkKey, tabs } from "./sections";
 
 const selectedTab = () => {
   const { name } = currentSection();
-  return name === "library" || name === "favorites" ? "libraries" : name;
+  return name === "library" || name === "favorites" || name === "collections" ? "libraries" : name;
 };
 
 export function BottomBar() {

@@ -3,13 +3,15 @@ import type { AdminDashboard, AdminScheduledTask } from "../data/admin";
 import { errorText } from "../data/bridge";
 import { clock } from "../format";
 import { admin } from "../integrations";
-import { scale } from "../layout";
+import { isCompact, scale } from "../layout";
+import { accounts, isActive, username } from "../store";
 import { pageInset } from "../theme";
 import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Notice } from "../ui/Notice";
 import { Empty, Page } from "../ui/Page";
 import { Segmented } from "../ui/Segmented";
+import { Select } from "../ui/Select";
 import { ErrorState, LoadingState } from "../ui/Status";
 
 type AdminTab = "overview" | "tasks" | "libraries" | "users" | "logs" | "plugins";
@@ -38,7 +40,7 @@ function StatRow(props: { label: string; value: string }) {
 }
 
 function Badge(props: { label: string; tone?: "default" | "primary" | "success" | "warning" | "destructive" }) {
-  const toneClass =
+  const toneClass = () =>
     props.tone === "primary"
       ? "text-primary"
       : props.tone === "success"
@@ -50,7 +52,7 @@ function Badge(props: { label: string; tone?: "default" | "primary" | "success" 
             : "text-muted-foreground";
   return (
     <View class="rounded-sm bg-muted px-2 py-0.5">
-      <Text class={`text-xs font-medium ${toneClass}`}>{props.label}</Text>
+      <Text class={`text-xs font-medium ${toneClass()}`}>{props.label}</Text>
     </View>
   );
 }
@@ -479,10 +481,10 @@ function formatBytes(bytes: number): string {
 function UsersAndDevicesTab(props: {
   refreshTick: () => number;
   busy: boolean;
-  onCreateUser: (name: string, password: string) => Promise<void>;
+  onCreateUser: (name: string, password: string) => Promise<boolean>;
   onDeleteUser: (id: string, name: string) => void;
   onUpdatePolicy: (id: string, name: string, isAdmin: boolean, isDisabled: boolean) => void;
-  onResetPassword: (id: string, name: string, newPassword: string) => Promise<void>;
+  onResetPassword: (id: string, name: string, newPassword: string) => Promise<boolean>;
   onRevokeDevice: (id: string) => void;
 }) {
   const usersRes = resource(props.refreshTick, () => admin.users());
@@ -494,20 +496,28 @@ function UsersAndDevicesTab(props: {
   const newPassword = signal("");
   const pwUserId = signal<string | null>(null);
   const pwValue = signal("");
+  const currentUserId = () => accounts().find(isActive)?.userId;
+  const isSelf = (u: { id: string; name: string }) =>
+    currentUserId() ? u.id === currentUserId() : u.name === username();
 
   async function submitCreate() {
     const trimmed = newUsername().trim();
-    if (!trimmed) return;
-    await props.onCreateUser(trimmed, newPassword());
-    newUsername.set("");
-    newPassword.set("");
-    creatingUser.set(false);
+    if (!trimmed || props.busy) return;
+    const ok = await props.onCreateUser(trimmed, newPassword());
+    if (ok) {
+      newUsername.set("");
+      newPassword.set("");
+      creatingUser.set(false);
+    }
   }
 
   async function submitPassword(id: string, name: string, clear: boolean) {
-    await props.onResetPassword(id, name, clear ? "" : pwValue());
-    pwValue.set("");
-    pwUserId.set(null);
+    if (props.busy || (!clear && !pwValue())) return;
+    const ok = await props.onResetPassword(id, name, clear ? "" : pwValue());
+    if (ok) {
+      pwValue.set("");
+      pwUserId.set(null);
+    }
   }
 
   return (
@@ -564,6 +574,9 @@ function UsersAndDevicesTab(props: {
         <If when={usersRes.loading() && !usersRes()}>
           <LoadingState label="Loading users" />
         </If>
+        <If when={usersRes.error()}>
+          {(err) => <Text class="py-3 text-sm text-destructive">{errorText(err())}</Text>}
+        </If>
         <If when={usersRes()}>
           {(users) => (
             <Each of={users()} key={(u) => u.id}>
@@ -582,18 +595,20 @@ function UsersAndDevicesTab(props: {
                         </If>
                       </View>
                       <View class="flex-row flex-wrap items-center gap-1.5">
-                        <Button
-                          variant="ghost"
-                          label={u().isAdmin ? "Remove Admin" : "Make Admin"}
-                          busy={props.busy}
-                          onPress={() => props.onUpdatePolicy(u().id, u().name, !u().isAdmin, u().isDisabled)}
-                        />
-                        <Button
-                          variant="ghost"
-                          label={u().isDisabled ? "Enable" : "Disable"}
-                          busy={props.busy}
-                          onPress={() => props.onUpdatePolicy(u().id, u().name, u().isAdmin, !u().isDisabled)}
-                        />
+                        <If when={!isSelf(u())}>
+                          <Button
+                            variant="ghost"
+                            label={u().isAdmin ? "Remove Admin" : "Make Admin"}
+                            busy={props.busy}
+                            onPress={() => props.onUpdatePolicy(u().id, u().name, !u().isAdmin, u().isDisabled)}
+                          />
+                          <Button
+                            variant="ghost"
+                            label={u().isDisabled ? "Enable" : "Disable"}
+                            busy={props.busy}
+                            onPress={() => props.onUpdatePolicy(u().id, u().name, u().isAdmin, !u().isDisabled)}
+                          />
+                        </If>
                         <Button
                           variant="ghost"
                           label="Password"
@@ -603,28 +618,30 @@ function UsersAndDevicesTab(props: {
                             pwUserId.set(pwUserId() === u().id ? null : u().id);
                           }}
                         />
-                        <If
-                          when={confirmDeleteUserId() === u().id}
-                          else={
-                            <Button
-                              variant="ghost"
-                              label="Delete"
-                              busy={props.busy}
-                              onPress={() => confirmDeleteUserId.set(u().id)}
-                            />
-                          }
-                        >
-                          <View class="flex-row items-center gap-1.5">
-                            <Button
-                              label="Confirm Delete"
-                              busy={props.busy}
-                              onPress={() => {
-                                confirmDeleteUserId.set(null);
-                                props.onDeleteUser(u().id, u().name);
-                              }}
-                            />
-                            <Button variant="ghost" label="Cancel" onPress={() => confirmDeleteUserId.set(null)} />
-                          </View>
+                        <If when={!isSelf(u())}>
+                          <If
+                            when={confirmDeleteUserId() === u().id}
+                            else={
+                              <Button
+                                variant="ghost"
+                                label="Delete"
+                                busy={props.busy}
+                                onPress={() => confirmDeleteUserId.set(u().id)}
+                              />
+                            }
+                          >
+                            <View class="flex-row items-center gap-1.5">
+                              <Button
+                                label="Confirm Delete"
+                                busy={props.busy}
+                                onPress={() => {
+                                  confirmDeleteUserId.set(null);
+                                  props.onDeleteUser(u().id, u().name);
+                                }}
+                              />
+                              <Button variant="ghost" label="Cancel" onPress={() => confirmDeleteUserId.set(null)} />
+                            </View>
+                          </If>
                         </If>
                       </View>
                     </View>
@@ -666,6 +683,9 @@ function UsersAndDevicesTab(props: {
       <Group title="Devices" detail={devicesRes() ? `${devicesRes()!.length} registered` : undefined}>
         <If when={devicesRes.loading() && !devicesRes()}>
           <LoadingState label="Loading devices" />
+        </If>
+        <If when={devicesRes.error()}>
+          {(err) => <Text class="py-3 text-sm text-destructive">{errorText(err())}</Text>}
         </If>
         <If when={devicesRes()}>
           {(devices) => (
@@ -812,19 +832,30 @@ export function Admin() {
 
   const reload = () => refreshTick.update((n) => n + 1);
 
-  async function runAction(label: string, fn: () => Promise<void>) {
+  async function runAction(label: string, fn: () => Promise<void>): Promise<boolean> {
     busy.set(true);
     notice.set("");
     try {
       await fn();
       notice.set(label);
       reload();
+      return true;
     } catch (err) {
       notice.set(errorText(err));
+      return false;
     } finally {
       busy.set(false);
     }
   }
+
+  const adminTabs: { value: AdminTab; label: string }[] = [
+    { value: "overview", label: "Overview" },
+    { value: "tasks", label: "Tasks" },
+    { value: "libraries", label: "Libraries" },
+    { value: "users", label: "Users & Devices" },
+    { value: "logs", label: "Logs" },
+    { value: "plugins", label: "Plugins" },
+  ];
 
   return (
     <Page
@@ -833,19 +864,12 @@ export function Admin() {
       detail={board()?.capabilities.serverName}
       corner={<Button variant="ghost" icon="refresh" label="Refresh" onPress={reload} />}
       tools={
-        <Segmented
-          label="Admin section"
-          options={[
-            { value: "overview", label: "Overview" },
-            { value: "tasks", label: "Tasks" },
-            { value: "libraries", label: "Libraries" },
-            { value: "users", label: "Users & Devices" },
-            { value: "logs", label: "Logs" },
-            { value: "plugins", label: "Plugins" },
-          ]}
-          value={tab()}
-          onChange={tab.set}
-        />
+        <If
+          when={isCompact()}
+          else={<Segmented label="Admin section" options={adminTabs} value={tab()} onChange={tab.set} />}
+        >
+          <Select label="Admin section" options={adminTabs} value={tab()} onChange={tab.set} />
+        </If>
       }
     >
       <If when={board.error()}>

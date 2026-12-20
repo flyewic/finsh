@@ -295,10 +295,22 @@ impl EncryptedVault {
 impl SecretVault for EncryptedVault {
     fn put(&mut self, key: &str, secret: &str) -> Result<(), VaultError> {
         validate_entry(key, secret)?;
-        self.payload
+        let prev = self
+            .payload
             .entries
             .insert(key.to_owned(), SecretValue::new(secret));
-        self.persist()
+        if let Err(err) = self.persist() {
+            match prev {
+                Some(old) => {
+                    self.payload.entries.insert(key.to_owned(), old);
+                }
+                None => {
+                    self.payload.entries.remove(key);
+                }
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn get(&self, key: &str) -> Result<Option<String>, VaultError> {
@@ -306,8 +318,11 @@ impl SecretVault for EncryptedVault {
     }
 
     fn delete(&mut self, key: &str) -> Result<(), VaultError> {
-        if self.payload.entries.remove(key).is_some() {
-            self.persist()?;
+        if let Some(prev) = self.payload.entries.remove(key)
+            && let Err(err) = self.persist()
+        {
+            self.payload.entries.insert(key.to_owned(), prev);
+            return Err(err);
         }
         Ok(())
     }
@@ -573,25 +588,29 @@ fn try_keyring_lookup() -> Option<[u8; KEY_LEN]> {
 
 #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
 fn try_keyring_store(encoded_key: &str) -> bool {
+    use std::io::Write as _;
+
     if std::env::var_os("FINSH_NO_KEYRING").is_some() {
         return false;
     }
-    Command::new("security")
-        .args([
-            "add-generic-password",
-            "-U",
-            "-s",
-            "dev.finsh.app",
-            "-a",
-            "vault-master-key",
-            "-w",
-            encoded_key,
-        ])
-        .stdin(Stdio::null())
+    let Ok(mut child) = Command::new("security")
+        .arg("-i")
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let cmd = format!(
+            "add-generic-password -U -s dev.finsh.app -a vault-master-key -w {encoded_key}\n"
+        );
+        if stdin.write_all(cmd.as_bytes()).is_err() {
+            return false;
+        }
+    }
+    child.wait().is_ok_and(|s| s.success())
 }
 
 #[cfg(all(
@@ -618,7 +637,8 @@ fn write_atomic_secure(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
         fs::create_dir_all(parent)
             .map_err(|err| VaultError::Backend(format!("mkdir {}: {err}", parent.display())))?;
     }
-    let tmp = path.with_extension("tmp");
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("vault");
+    let tmp = path.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
     write_restricted(&tmp, bytes)?;
     fs::rename(&tmp, path)
         .map_err(|err| VaultError::Backend(format!("rename {}: {err}", path.display())))?;
@@ -628,7 +648,7 @@ fn write_atomic_secure(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn write_restricted(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
     let mut file = fs::OpenOptions::new()
         .create(true)
@@ -637,6 +657,8 @@ fn write_restricted(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
         .mode(0o600)
         .open(path)
         .map_err(|err| VaultError::Backend(format!("open {}: {err}", path.display())))?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|err| VaultError::Backend(format!("chmod {}: {err}", path.display())))?;
     file.write_all(bytes)
         .map_err(|err| VaultError::Backend(format!("write {}: {err}", path.display())))?;
     file.sync_all()

@@ -96,14 +96,21 @@ function PageBar(props: { class?: string }) {
 function Frame() {
   const libraries = useLibraryLinks();
   const links = () => [home, ...libraries(), settings];
-  keymap.bind("mod+f", () => openSearch());
-  keymap.bind("mod+r", invalidateData);
-  keymap.bind("mod+,", () => openSection({ name: "settings" }));
+  keymap.bind("mod+f", () => {
+    if (atShell()) openSearch();
+  });
+  keymap.bind("mod+r", () => {
+    if (atShell()) invalidateData();
+  });
+  keymap.bind("mod+,", () => {
+    if (atShell()) openSection({ name: "settings" });
+  });
   keymap.bind("mod+shift+p", () => {
     if (atShell()) swapBack();
   });
   for (let i = 0; i < 9; i++) {
     keymap.bind(`mod+${i + 1}`, () => {
+      if (!atShell()) return;
       const link = links()[i];
       if (link) openSection(link.section);
     });

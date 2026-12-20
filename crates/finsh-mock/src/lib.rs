@@ -727,6 +727,7 @@ fn handle_admin_or_not_found(
             | ["Sessions", _, "Playing", "Stop"]
             | ["Sessions", _, "Message"]
             | ["Items", _, "Refresh"]
+            | ["Users", "Password"]
             | ["Users", _, "Password"],
         ) => {
             respond_empty(req, 204);
@@ -1428,10 +1429,12 @@ fn parse_query(query: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
-            let decoded_k =
-                urlencoding::decode(k).map_or_else(|_| k.to_owned(), std::borrow::Cow::into_owned);
-            let decoded_v =
-                urlencoding::decode(v).map_or_else(|_| v.to_owned(), std::borrow::Cow::into_owned);
+            let k_space = k.replace('+', " ");
+            let v_space = v.replace('+', " ");
+            let decoded_k = urlencoding::decode(&k_space)
+                .map_or_else(|_| k_space.clone(), std::borrow::Cow::into_owned);
+            let decoded_v = urlencoding::decode(&v_space)
+                .map_or_else(|_| v_space.clone(), std::borrow::Cow::into_owned);
             map.insert(decoded_k, decoded_v);
         }
     }
@@ -1449,13 +1452,13 @@ fn cors_headers() -> Vec<Header> {
     }
     if let Ok(h) = Header::from_bytes(
         &b"Access-Control-Allow-Headers"[..],
-        &b"Authorization, Content-Type, Accept"[..],
+        &b"Authorization, Content-Type, Accept, X-Api-Key, X-Emby-Token, X-Emby-Authorization"[..],
     ) {
         headers.push(h);
     }
     if let Ok(h) = Header::from_bytes(
         &b"Access-Control-Allow-Methods"[..],
-        &b"GET, POST, OPTIONS"[..],
+        &b"GET, POST, DELETE, OPTIONS"[..],
     ) {
         headers.push(h);
     }

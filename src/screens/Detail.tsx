@@ -381,7 +381,21 @@ function CollectionItems(props: { id: string; title: string }) {
   return (
     <If when={items()?.length}>
       <Rail title={props.title} items={items()!} shape="poster">
-        {(item) => <PosterCard item={item()} onPress={() => openItem(item())} />}
+        {(item) => (
+          <PosterCard
+            item={item()}
+            onPress={() => {
+              const current = item();
+              if (current.kind === "audio") {
+                const tracks = (items() ?? []).filter((i) => i.kind === "audio");
+                const idx = tracks.findIndex((t) => t.id === current.id);
+                playTracks(tracks, Math.max(0, idx));
+              } else {
+                openItem(current);
+              }
+            }}
+          />
+        )}
       </Rail>
     </If>
   );
@@ -412,6 +426,9 @@ function PlaylistPicker(props: { itemId: string; onDone: (msg: string) => void; 
       <Text class="text-xs font-semibold text-muted-foreground">Add to Playlist</Text>
       <If when={playlists.loading() && !playlists()}>
         <Text class="text-xs text-muted-foreground">Loading playlists...</Text>
+      </If>
+      <If when={playlists.error()}>
+        {(err) => <Text class="text-xs text-destructive">{errorText(err())}</Text>}
       </If>
       <If when={playlists()}>
         {(list) => (

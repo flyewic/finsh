@@ -666,7 +666,7 @@ impl ResultItemDto {
         let media_type = match self.media_type.as_str() {
             "movie" => SeerrMediaType::Movie,
             "tv" => SeerrMediaType::Tv,
-            _ => {
+            "" => {
                 if self.title.is_some() {
                     SeerrMediaType::Movie
                 } else if self.name.is_some() {
@@ -675,6 +675,7 @@ impl ResultItemDto {
                     return None;
                 }
             }
+            _ => return None,
         };
         let title = self.title.or(self.name)?;
         let year = self
