@@ -13,9 +13,12 @@ pub enum SeerrError {
     /// Invalid or missing Seerr server URL.
     #[error("invalid seerr url: {0}")]
     InvalidUrl(String),
-    /// Seerr rejected the API key or session.
+    /// Seerr rejected the API key or session (HTTP 401).
     #[error("seerr authentication failed")]
     Unauthorized,
+    /// Seerr denied the request due to permissions or quota (HTTP 403).
+    #[error("seerr forbidden: {0}")]
+    Forbidden(String),
     /// Network transport error.
     #[error("seerr network error: {0}")]
     Network(String),
@@ -443,8 +446,12 @@ fn post_for_session_auth<B: Serialize>(
         .send(payload)
         .map_err(|err| SeerrError::Network(err.to_string()))?;
     let status = resp.status().as_u16();
-    if status == 401 || status == 403 {
+    if status == 401 {
         return Err(SeerrError::Unauthorized);
+    }
+    if status == 403 {
+        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(SeerrError::Forbidden(extract_seerr_message(&text)));
     }
     if !(200..300).contains(&status) {
         let text = resp.body_mut().read_to_string().unwrap_or_default();
@@ -496,17 +503,45 @@ fn decode_seerr<T: serde::de::DeserializeOwned>(
     resp: &mut ureq::http::Response<ureq::Body>,
 ) -> Result<T, SeerrError> {
     let status = resp.status().as_u16();
-    if status == 401 || status == 403 {
+    if status == 401 {
         return Err(SeerrError::Unauthorized);
     }
     let body = resp
         .body_mut()
         .read_to_string()
         .map_err(|err| SeerrError::Network(err.to_string()))?;
+    if status == 403 {
+        return Err(SeerrError::Forbidden(extract_seerr_message(&body)));
+    }
     if !(200..300).contains(&status) {
         return Err(SeerrError::Protocol(format!("HTTP {status}: {body}")));
     }
     serde_json::from_str(&body).map_err(|err| SeerrError::Protocol(err.to_string()))
+}
+
+fn extract_seerr_message(body: &str) -> String {
+    #[derive(Deserialize)]
+    struct ErrBody {
+        #[serde(default)]
+        message: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    }
+    if let Ok(parsed) = serde_json::from_str::<ErrBody>(body)
+        && let Some(msg) = parsed
+            .message
+            .or(parsed.error)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    {
+        return msg;
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        "permission denied".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 #[derive(Deserialize)]
@@ -609,6 +644,8 @@ struct RequestMediaDto {
     #[serde(default)]
     tmdb_id: u64,
     #[serde(default)]
+    status: Option<u8>,
+    #[serde(default)]
     title: Option<String>,
     #[serde(default)]
     name: Option<String>,
@@ -702,13 +739,14 @@ impl RequestItemDto {
         } else {
             SeerrMediaType::Movie
         };
-        let (tmdb_id, title, poster_url) = match self.media {
+        let (tmdb_id, media_status, title, poster_url) = match self.media {
             Some(m) => (
                 m.tmdb_id,
+                m.status,
                 m.title.or(m.name),
                 m.poster_path.map(normalize_poster_url),
             ),
-            None => (0, None, None),
+            None => (0, None, None, None),
         };
         SeerrRequest {
             id: self.id,
@@ -716,17 +754,36 @@ impl RequestItemDto {
             media_type,
             title,
             poster_url,
-            status: map_seerr_status(self.status),
+            status: map_request_status(self.status, media_status),
             requested_by: self.requested_by.and_then(|u| u.display_name),
         }
     }
 }
 
+/// Maps Seerr `MediaInfo.status` codes (`1` unknown, `2` pending, `3` processing,
+/// `4` partially available, `5` available).
 const fn map_seerr_status(code: u8) -> SeerrStatus {
     match code {
         2 => SeerrStatus::Pending,
         3 => SeerrStatus::Processing,
         4 => SeerrStatus::PartiallyAvailable,
+        5 => SeerrStatus::Available,
+        _ => SeerrStatus::Unknown,
+    }
+}
+
+/// Maps Seerr `MediaRequest.status` codes (`1` pending approval, `2` approved,
+/// `3` declined, `4` failed, `5` completed), falling through to `media.status`
+/// when an approved request is already partially or fully available.
+const fn map_request_status(request_status: u8, media_status: Option<u8>) -> SeerrStatus {
+    match request_status {
+        1 => SeerrStatus::Pending,
+        2 => match media_status {
+            Some(4) => SeerrStatus::PartiallyAvailable,
+            Some(5) => SeerrStatus::Available,
+            _ => SeerrStatus::Processing,
+        },
+        3 | 4 => SeerrStatus::Declined,
         5 => SeerrStatus::Available,
         _ => SeerrStatus::Unknown,
     }
@@ -760,5 +817,38 @@ mod tests {
         assert_eq!(item.tmdb_id, 693_134);
         assert_eq!(item.year, Some(2024));
         assert_eq!(item.status, SeerrStatus::Available);
+    }
+
+    #[test]
+    fn maps_media_request_status_codes_separately_from_media_info() {
+        assert_eq!(map_request_status(1, None), SeerrStatus::Pending);
+        assert_eq!(map_request_status(2, None), SeerrStatus::Processing);
+        assert_eq!(map_request_status(2, Some(3)), SeerrStatus::Processing);
+        assert_eq!(
+            map_request_status(2, Some(4)),
+            SeerrStatus::PartiallyAvailable
+        );
+        assert_eq!(map_request_status(2, Some(5)), SeerrStatus::Available);
+        assert_eq!(map_request_status(3, None), SeerrStatus::Declined);
+        assert_eq!(map_request_status(4, None), SeerrStatus::Declined);
+        assert_eq!(map_request_status(5, None), SeerrStatus::Available);
+        assert_eq!(map_request_status(0, None), SeerrStatus::Unknown);
+        assert_eq!(
+            serde_json::to_string(&SeerrStatus::Declined).expect("serialize declined"),
+            "\"declined\""
+        );
+    }
+
+    #[test]
+    fn extracts_seerr_forbidden_message() {
+        assert_eq!(
+            extract_seerr_message(r#"{"message":"Movie request quota exceeded."}"#),
+            "Movie request quota exceeded."
+        );
+        assert_eq!(
+            extract_seerr_message(r#"{"error":"Missing REQUEST permission"}"#),
+            "Missing REQUEST permission"
+        );
+        assert_eq!(extract_seerr_message("   "), "permission denied");
     }
 }
