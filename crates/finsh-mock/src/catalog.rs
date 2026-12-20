@@ -14,6 +14,18 @@ pub(crate) struct MockCatalog {
     pub(crate) quick_connect: BTreeMap<String, MockQuickConnect>,
     pub(crate) next_qc_seq: u32,
     pub(crate) next_playlist_seq: u32,
+    pub(crate) admin_users: Vec<MockAdminUser>,
+    pub(crate) next_user_seq: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MockAdminUser {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) is_admin: bool,
+    pub(crate) is_disabled: bool,
+    pub(crate) last_activity_date: Option<String>,
+    pub(crate) primary_image_tag: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -378,6 +390,25 @@ impl MockCatalog {
             quick_connect: BTreeMap::new(),
             next_qc_seq: 1,
             next_playlist_seq: 1,
+            admin_users: vec![
+                MockAdminUser {
+                    id: "user-alice".to_owned(),
+                    name: "Alice".to_owned(),
+                    is_admin: true,
+                    is_disabled: false,
+                    last_activity_date: Some("2026-12-20T16:10:00Z".to_owned()),
+                    primary_image_tag: Some("avatar-alice".to_owned()),
+                },
+                MockAdminUser {
+                    id: "user-bob".to_owned(),
+                    name: "Bob".to_owned(),
+                    is_admin: false,
+                    is_disabled: false,
+                    last_activity_date: Some("2026-12-20T15:18:00Z".to_owned()),
+                    primary_image_tag: Some("avatar-bob".to_owned()),
+                },
+            ],
+            next_user_seq: 1,
         }
     }
 }

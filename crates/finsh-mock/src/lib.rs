@@ -723,10 +723,11 @@ fn handle_admin_or_not_found(
         | (
             Method::Post,
             ["Library", "Refresh"]
-            | ["System", "Restart"]
+            | ["System", "Restart" | "Shutdown"]
             | ["Sessions", _, "Playing", "Stop"]
             | ["Sessions", _, "Message"]
-            | ["Items", _, "Refresh"],
+            | ["Items", _, "Refresh"]
+            | ["Users", _, "Password"],
         ) => {
             respond_empty(req, 204);
         }
@@ -768,7 +769,13 @@ fn handle_admin_or_not_found(
                 "[16:00:01] [INF] Finsh Mock Server started\n[16:12:44] [INF] Library scan completed in 2.4s\n",
             );
         }
-        (Method::Get, ["Users"]) => respond_json(req, 200, &mock_admin_users_json()),
+        (Method::Get, ["Users"]) => handle_list_admin_users(req, state),
+        (Method::Post, ["Users", "New"]) => handle_create_admin_user(req, state, body),
+        (Method::Get, ["Users", user_id]) => handle_get_admin_user(req, state, user_id),
+        (Method::Delete, ["Users", user_id]) => handle_delete_admin_user(req, state, user_id),
+        (Method::Post, ["Users", user_id, "Policy"]) => {
+            handle_update_admin_user_policy(req, state, user_id, body);
+        }
         (Method::Get, ["Devices"]) => respond_json(req, 200, &mock_admin_devices_json()),
         (Method::Post, ["Playlists"]) => handle_create_playlist(req, state, body),
         (Method::Post, ["Playlists", playlist_id, "Items"]) => {
@@ -799,23 +806,95 @@ fn mock_admin_config_pages_json() -> Value {
     ])
 }
 
-fn mock_admin_users_json() -> Value {
-    json!([
-        {
-            "Id": "user-alice",
-            "Name": "Alice",
-            "PrimaryImageTag": "avatar-alice",
-            "LastActivityDate": "2026-12-20T16:10:00Z",
-            "Policy": { "IsAdministrator": true, "IsDisabled": false }
-        },
-        {
-            "Id": "user-bob",
-            "Name": "Bob",
-            "PrimaryImageTag": "avatar-bob",
-            "LastActivityDate": "2026-12-20T15:18:00Z",
-            "Policy": { "IsAdministrator": false, "IsDisabled": false }
+fn mock_admin_user_to_json(u: &catalog::MockAdminUser) -> Value {
+    json!({
+        "Id": u.id,
+        "Name": u.name,
+        "PrimaryImageTag": u.primary_image_tag,
+        "LastActivityDate": u.last_activity_date,
+        "Policy": {
+            "IsAdministrator": u.is_admin,
+            "IsDisabled": u.is_disabled
         }
-    ])
+    })
+}
+
+fn handle_list_admin_users(req: Request, state: &Arc<Mutex<MockCatalog>>) {
+    let users: Vec<Value> = state
+        .lock()
+        .map(|g| g.admin_users.iter().map(mock_admin_user_to_json).collect())
+        .unwrap_or_default();
+    respond_json(req, 200, &json!(users));
+}
+
+fn handle_get_admin_user(req: Request, state: &Arc<Mutex<MockCatalog>>, user_id: &str) {
+    let found = state.lock().ok().and_then(|g| {
+        g.admin_users
+            .iter()
+            .find(|u| u.id == user_id)
+            .map(mock_admin_user_to_json)
+    });
+    match found {
+        Some(val) => respond_json(req, 200, &val),
+        None => respond_empty(req, 404),
+    }
+}
+
+fn handle_create_admin_user(req: Request, state: &Arc<Mutex<MockCatalog>>, body: &str) {
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let name = parsed
+        .get("Name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("New User")
+        .to_owned();
+    let created = state.lock().ok().map(|mut g| {
+        let id = format!("user-custom-{}", g.next_user_seq);
+        g.next_user_seq += 1;
+        let user = catalog::MockAdminUser {
+            id,
+            name,
+            is_admin: false,
+            is_disabled: false,
+            last_activity_date: None,
+            primary_image_tag: None,
+        };
+        let val = mock_admin_user_to_json(&user);
+        g.admin_users.push(user);
+        val
+    });
+    match created {
+        Some(val) => respond_json(req, 200, &val),
+        None => respond_empty(req, 500),
+    }
+}
+
+fn handle_delete_admin_user(req: Request, state: &Arc<Mutex<MockCatalog>>, user_id: &str) {
+    if let Ok(mut g) = state.lock() {
+        g.admin_users.retain(|u| u.id != user_id);
+    }
+    respond_empty(req, 204);
+}
+
+fn handle_update_admin_user_policy(
+    req: Request,
+    state: &Arc<Mutex<MockCatalog>>,
+    user_id: &str,
+    body: &str,
+) {
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    if let Ok(mut g) = state.lock()
+        && let Some(user) = g.admin_users.iter_mut().find(|u| u.id == user_id)
+    {
+        if let Some(is_admin) = parsed.get("IsAdministrator").and_then(Value::as_bool) {
+            user.is_admin = is_admin;
+        }
+        if let Some(is_disabled) = parsed.get("IsDisabled").and_then(Value::as_bool) {
+            user.is_disabled = is_disabled;
+        }
+    }
+    respond_empty(req, 204);
 }
 
 fn mock_admin_devices_json() -> Value {

@@ -11,11 +11,12 @@ use finsh_api::{
 pub use finsh_api::{AuthResult, JellyfinClient};
 use finsh_core::{
     AccountProfile, AdminCapabilities, AdminDashboard, AdminDevice, AdminLogFile, AdminUser,
-    ClientIdentity, ExternalRatings, FavoriteMark, HomeHub, ItemDetail, ItemId, LibraryLatest,
-    LibraryQuery, LibraryView, MediaItem, MediaKind, MediaSegment, PagedResult, PlaybackPlan,
-    PlaybackReport, PlaybackRequest, PlaybackState, PlayedMark, PublicUser, QuickConnectState,
-    RatingsStatus, SeerrAccountStatus, SeerrItem, SeerrMediaType, SeerrRequest, SeerrSeason,
-    ServerId, ServerInfo, ServerProfile, SessionSummary, UserId, account_vault_key,
+    AdminUserPolicyUpdate, ClientIdentity, ExternalRatings, FavoriteMark, HomeHub, ItemDetail,
+    ItemId, LibraryLatest, LibraryQuery, LibraryView, MediaItem, MediaKind, MediaSegment,
+    PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, PlaybackState, PlayedMark,
+    PublicUser, QuickConnectState, RatingsStatus, SeerrAccountStatus, SeerrItem, SeerrMediaType,
+    SeerrRequest, SeerrSeason, ServerId, ServerInfo, ServerProfile, SessionSummary, UserId,
+    account_vault_key,
 };
 use finsh_player::{MediaPlayer, MockPlayer, PlaybackSource, PlayerError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -1022,6 +1023,70 @@ where
     pub fn admin_refresh_item(&self, item_id: &ItemId) -> Result<(), EngineError> {
         let (server, _user_id, token) = self.active_credentials()?;
         Ok(self.api.refresh_item_metadata(&server, &token, item_id)?)
+    }
+
+    /// Creates a new Jellyfin user account.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_create_user(&self, name: &str, password: &str) -> Result<AdminUser, EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .create_admin_user(&server, &token, name, password)?)
+    }
+
+    /// Deletes a Jellyfin user account.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_delete_user(&self, user_id: &UserId) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.delete_admin_user(&server, &token, user_id)?)
+    }
+
+    /// Updates a user's admin/disabled policy flags.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_update_user_policy(
+        &self,
+        user_id: &UserId,
+        policy: AdminUserPolicyUpdate,
+    ) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .update_admin_user_policy(&server, &token, user_id, policy)?)
+    }
+
+    /// Resets or changes a user's password.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_reset_user_password(
+        &self,
+        user_id: &UserId,
+        new_password: &str,
+    ) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self
+            .api
+            .reset_admin_user_password(&server, &token, user_id, new_password)?)
+    }
+
+    /// Triggers a Jellyfin server shutdown.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or the request fails.
+    pub fn admin_shutdown_server(&self) -> Result<(), EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(self.api.shutdown_server(&server, &token)?)
     }
 
     /// Creates a new Jellyfin playlist containing `item_ids`.

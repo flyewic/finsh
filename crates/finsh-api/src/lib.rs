@@ -7,10 +7,10 @@ mod http;
 
 use finsh_core::{
     AdminActivityEntry, AdminCapabilities, AdminDevice, AdminLogFile, AdminPlugin,
-    AdminScheduledTask, AdminSession, AdminUser, AdminVirtualFolder, FavoriteMark, ItemDetail,
-    ItemId, LibraryQuery, LibraryView, MediaItem, MediaSegment, PagedResult, PlaybackPlan,
-    PlaybackReport, PlaybackRequest, PlayedMark, PublicUser, QuickConnectState, ServerInfo,
-    ServerProfile, UserId,
+    AdminScheduledTask, AdminSession, AdminUser, AdminUserPolicyUpdate, AdminVirtualFolder,
+    FavoriteMark, ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem, MediaSegment,
+    PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, PlayedMark, PublicUser,
+    QuickConnectState, ServerInfo, ServerProfile, UserId,
 };
 use thiserror::Error;
 
@@ -546,6 +546,85 @@ pub trait JellyfinClient {
         _server: &ServerProfile,
         _access_token: &str,
         _device_id: &str,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    /// Creates a new Jellyfin user account (`POST /Users/New`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn create_admin_user(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _name: &str,
+        _password: &str,
+    ) -> Result<AdminUser, ApiError> {
+        Ok(AdminUser {
+            id: String::new(),
+            name: String::new(),
+            is_admin: false,
+            is_disabled: false,
+            last_activity_date: None,
+            primary_image_tag: None,
+        })
+    }
+
+    /// Deletes a Jellyfin user account (`DELETE /Users/{id}`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn delete_admin_user(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _user_id: &UserId,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    /// Updates a user's admin/disabled policy flags (`GET /Users/{id}` + `POST /Users/{id}/Policy`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn update_admin_user_policy(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _user_id: &UserId,
+        _policy: AdminUserPolicyUpdate,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    /// Resets or changes a user's password (`POST /Users/{id}/Password`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn reset_admin_user_password(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
+        _user_id: &UserId,
+        _new_password: &str,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+
+    /// Triggers a Jellyfin server shutdown (`POST /System/Shutdown`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the request fails.
+    fn shutdown_server(
+        &self,
+        _server: &ServerProfile,
+        _access_token: &str,
     ) -> Result<(), ApiError> {
         Ok(())
     }

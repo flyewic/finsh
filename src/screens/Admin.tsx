@@ -6,6 +6,7 @@ import { admin } from "../integrations";
 import { scale } from "../layout";
 import { pageInset } from "../theme";
 import { Button } from "../ui/Button";
+import { Field } from "../ui/Field";
 import { Notice } from "../ui/Notice";
 import { Empty, Page } from "../ui/Page";
 import { Segmented } from "../ui/Segmented";
@@ -69,9 +70,11 @@ function OverviewTab(props: {
   busy: boolean;
   onScanAll: () => void;
   onRestart: () => void;
+  onShutdown: () => void;
   onStopSession: (id: string) => void;
 }) {
   const confirmRestart = signal(false);
+  const confirmShutdown = signal(false);
   const playing = () => props.data.sessions.filter((s) => s.nowPlayingTitle);
   return (
     <View class="gap-6">
@@ -118,6 +121,31 @@ function OverviewTab(props: {
                   }}
                 />
                 <Button variant="ghost" label="Cancel" onPress={() => confirmRestart.set(false)} />
+              </View>
+            </If>
+          </If>
+          <If when={props.data.capabilities.canShutdown}>
+            <If
+              when={confirmShutdown()}
+              else={
+                <Button
+                  variant="ghost"
+                  label="Shut Down Server"
+                  busy={props.busy}
+                  onPress={() => confirmShutdown.set(true)}
+                />
+              }
+            >
+              <View class="flex-row items-center gap-2">
+                <Button
+                  label="Confirm Shut Down"
+                  busy={props.busy}
+                  onPress={() => {
+                    confirmShutdown.set(false);
+                    props.onShutdown();
+                  }}
+                />
+                <Button variant="ghost" label="Cancel" onPress={() => confirmShutdown.set(false)} />
               </View>
             </If>
           </If>
@@ -448,35 +476,185 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function UsersAndDevicesTab(props: { refreshTick: () => number; busy: boolean; onRevokeDevice: (id: string) => void }) {
+function UsersAndDevicesTab(props: {
+  refreshTick: () => number;
+  busy: boolean;
+  onCreateUser: (name: string, password: string) => Promise<void>;
+  onDeleteUser: (id: string, name: string) => void;
+  onUpdatePolicy: (id: string, name: string, isAdmin: boolean, isDisabled: boolean) => void;
+  onResetPassword: (id: string, name: string, newPassword: string) => Promise<void>;
+  onRevokeDevice: (id: string) => void;
+}) {
   const usersRes = resource(props.refreshTick, () => admin.users());
   const devicesRes = resource(props.refreshTick, () => admin.devices());
   const confirmId = signal<string | null>(null);
+  const confirmDeleteUserId = signal<string | null>(null);
+  const creatingUser = signal(false);
+  const newUsername = signal("");
+  const newPassword = signal("");
+  const pwUserId = signal<string | null>(null);
+  const pwValue = signal("");
+
+  async function submitCreate() {
+    const trimmed = newUsername().trim();
+    if (!trimmed) return;
+    await props.onCreateUser(trimmed, newPassword());
+    newUsername.set("");
+    newPassword.set("");
+    creatingUser.set(false);
+  }
+
+  async function submitPassword(id: string, name: string, clear: boolean) {
+    await props.onResetPassword(id, name, clear ? "" : pwValue());
+    pwValue.set("");
+    pwUserId.set(null);
+  }
 
   return (
     <View class="gap-6">
       <Group title="Users" detail={usersRes() ? `${usersRes()!.length} accounts` : undefined}>
+        <View class="py-3">
+          <If
+            when={creatingUser()}
+            else={
+              <Button
+                variant="primary"
+                label="New User"
+                busy={props.busy}
+                onPress={() => creatingUser.set(true)}
+                class="self-start"
+              />
+            }
+          >
+            <View class="gap-3">
+              <Field
+                label="Username"
+                value={newUsername()}
+                onChange={newUsername.set}
+                placeholder="e.g. guest"
+              />
+              <Field
+                label="Password"
+                value={newPassword()}
+                onChange={newPassword.set}
+                placeholder="Leave blank for no password"
+                masked
+                onSubmit={() => void submitCreate()}
+              />
+              <View class="flex-row items-center gap-2">
+                <Button
+                  variant="primary"
+                  label="Create Account"
+                  busy={props.busy || !newUsername().trim()}
+                  onPress={() => void submitCreate()}
+                />
+                <Button
+                  variant="ghost"
+                  label="Cancel"
+                  onPress={() => {
+                    creatingUser.set(false);
+                    newUsername.set("");
+                    newPassword.set("");
+                  }}
+                />
+              </View>
+            </View>
+          </If>
+        </View>
         <If when={usersRes.loading() && !usersRes()}>
           <LoadingState label="Loading users" />
         </If>
         <If when={usersRes()}>
           {(users) => (
             <Each of={users()} key={(u) => u.id}>
-              {(u, index) => (
+              {(u) => (
                 <View>
-                  <If when={index() > 0}>
-                    <View class="h-px bg-border-strong" />
-                  </If>
-                  <View class="min-h-12 flex-row items-center justify-between gap-3 py-2.5">
-                    <Text class="truncate text-sm font-medium text-foreground-strong">{u().name}</Text>
-                    <View class="flex-row items-center gap-1.5">
-                      <If when={u().isAdmin}>
-                        <Badge label="Admin" tone="primary" />
-                      </If>
-                      <If when={u().isDisabled}>
-                        <Badge label="Disabled" tone="destructive" />
-                      </If>
+                  <View class="h-px bg-border-strong" />
+                  <View class="gap-2 py-3">
+                    <View class="flex-row flex-wrap items-center justify-between gap-2">
+                      <View class="flex-row items-center gap-2">
+                        <Text class="truncate text-sm font-medium text-foreground-strong">{u().name}</Text>
+                        <If when={u().isAdmin}>
+                          <Badge label="Admin" tone="primary" />
+                        </If>
+                        <If when={u().isDisabled}>
+                          <Badge label="Disabled" tone="destructive" />
+                        </If>
+                      </View>
+                      <View class="flex-row flex-wrap items-center gap-1.5">
+                        <Button
+                          variant="ghost"
+                          label={u().isAdmin ? "Remove Admin" : "Make Admin"}
+                          busy={props.busy}
+                          onPress={() => props.onUpdatePolicy(u().id, u().name, !u().isAdmin, u().isDisabled)}
+                        />
+                        <Button
+                          variant="ghost"
+                          label={u().isDisabled ? "Enable" : "Disable"}
+                          busy={props.busy}
+                          onPress={() => props.onUpdatePolicy(u().id, u().name, u().isAdmin, !u().isDisabled)}
+                        />
+                        <Button
+                          variant="ghost"
+                          label="Password"
+                          busy={props.busy}
+                          onPress={() => {
+                            pwValue.set("");
+                            pwUserId.set(pwUserId() === u().id ? null : u().id);
+                          }}
+                        />
+                        <If
+                          when={confirmDeleteUserId() === u().id}
+                          else={
+                            <Button
+                              variant="ghost"
+                              label="Delete"
+                              busy={props.busy}
+                              onPress={() => confirmDeleteUserId.set(u().id)}
+                            />
+                          }
+                        >
+                          <View class="flex-row items-center gap-1.5">
+                            <Button
+                              label="Confirm Delete"
+                              busy={props.busy}
+                              onPress={() => {
+                                confirmDeleteUserId.set(null);
+                                props.onDeleteUser(u().id, u().name);
+                              }}
+                            />
+                            <Button variant="ghost" label="Cancel" onPress={() => confirmDeleteUserId.set(null)} />
+                          </View>
+                        </If>
+                      </View>
                     </View>
+                    <If when={pwUserId() === u().id}>
+                      <View class="gap-2 rounded-md border border-border-strong bg-background/60 p-3">
+                        <Field
+                          label={`New password for ${u().name}`}
+                          value={pwValue()}
+                          onChange={pwValue.set}
+                          placeholder="Enter new password"
+                          masked
+                          onSubmit={() => void submitPassword(u().id, u().name, false)}
+                        />
+                        <View class="flex-row flex-wrap items-center gap-2">
+                          <Button
+                            variant="primary"
+                            label="Set Password"
+                            busy={props.busy || !pwValue()}
+                            onPress={() => void submitPassword(u().id, u().name, false)}
+                          />
+                          <Button
+                            variant="ghost"
+                            label="Clear Password"
+                            busy={props.busy}
+                            onPress={() => void submitPassword(u().id, u().name, true)}
+                          />
+                          <Button variant="ghost" label="Cancel" onPress={() => pwUserId.set(null)} />
+                        </View>
+                      </View>
+                    </If>
                   </View>
                 </View>
               )}
@@ -698,6 +876,7 @@ export function Admin() {
                   busy={busy()}
                   onScanAll={() => void runAction("Library scan started.", () => admin.refreshLibraries())}
                   onRestart={() => void runAction("Server restart requested.", () => admin.restartServer())}
+                  onShutdown={() => void runAction("Server shutdown requested.", () => admin.shutdownServer())}
                   onStopSession={(id) => void runAction("Stop sent to session.", () => admin.stopSession(id))}
                 />
               </If>
@@ -720,6 +899,25 @@ export function Admin() {
                 <UsersAndDevicesTab
                   refreshTick={refreshTick}
                   busy={busy()}
+                  onCreateUser={(name, password) =>
+                    runAction(`Created user "${name}".`, async () => {
+                      await admin.createUser(name, password);
+                    })
+                  }
+                  onDeleteUser={(id, name) =>
+                    void runAction(`Deleted user "${name}".`, () => admin.deleteUser(id))
+                  }
+                  onUpdatePolicy={(id, name, isAdmin, isDisabled) =>
+                    void runAction(`Updated policy for "${name}".`, () =>
+                      admin.updateUserPolicy(id, isAdmin, isDisabled),
+                    )
+                  }
+                  onResetPassword={(id, name, pw) =>
+                    runAction(
+                      pw ? `Updated password for "${name}".` : `Cleared password for "${name}".`,
+                      () => admin.resetUserPassword(id, pw),
+                    )
+                  }
                   onRevokeDevice={(id) => void runAction("Device revoked.", () => admin.deleteDevice(id))}
                 />
               </If>

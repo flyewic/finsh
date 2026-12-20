@@ -294,6 +294,34 @@ export function adminApi(session: FinshSession) {
     restartServer: async (): Promise<void> => {
       await call(session.adminRestartServerJson());
     },
+    shutdownServer: async (): Promise<void> => {
+      await call(session.adminShutdownServerJson());
+    },
+    createUser: async (name: string, password: string): Promise<AdminUser> => {
+      const u = await call<WireAdminUser>(session.adminCreateUserJson(name, password));
+      return {
+        id: u.id,
+        name: u.name,
+        isAdmin: u.is_admin,
+        isDisabled: u.is_disabled,
+        lastActivityDate: u.last_activity_date ?? undefined,
+        primaryImageTag: u.primary_image_tag ?? undefined,
+      };
+    },
+    deleteUser: async (userId: string): Promise<void> => {
+      await call(session.adminDeleteUserJson(userId));
+    },
+    updateUserPolicy: async (userId: string, isAdmin: boolean, isDisabled: boolean): Promise<void> => {
+      await call(
+        session.adminUpdateUserPolicyJson(
+          userId,
+          JSON.stringify({ is_admin: isAdmin, is_disabled: isDisabled }),
+        ),
+      );
+    },
+    resetUserPassword: async (userId: string, newPassword: string): Promise<void> => {
+      await call(session.adminResetUserPasswordJson(userId, newPassword));
+    },
     stopSession: async (sessionId: string): Promise<void> => {
       await call(session.adminStopSessionJson(sessionId));
     },

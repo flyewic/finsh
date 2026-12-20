@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use finsh_core::{
     AdminActivityEntry, AdminCapabilities, AdminDevice, AdminLogFile, AdminPlugin,
-    AdminScheduledTask, AdminSession, AdminUser, AdminVirtualFolder, ClientIdentity, FavoriteMark,
-    ItemDetail, ItemId, LibraryQuery, LibrarySort, LibraryView, MediaItem, MediaKind, MediaSegment,
-    PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, PlayedMark, PublicUser,
-    QuickConnectState, ServerInfo, ServerProfile, SortOrder, UserId,
+    AdminScheduledTask, AdminSession, AdminUser, AdminUserPolicyUpdate, AdminVirtualFolder,
+    ClientIdentity, FavoriteMark, ItemDetail, ItemId, LibraryQuery, LibrarySort, LibraryView,
+    MediaItem, MediaKind, MediaSegment, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest,
+    PlayedMark, PublicUser, QuickConnectState, ServerInfo, ServerProfile, SortOrder, UserId,
 };
 
 use crate::admin_dto::{
@@ -899,6 +899,106 @@ impl JellyfinClient for HttpJellyfinClient {
             urlencoding::encode(device_id)
         );
         self.delete_empty_status(&url, access_token)
+    }
+
+    fn create_admin_user(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        name: &str,
+        password: &str,
+    ) -> Result<AdminUser, ApiError> {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct CreateUserReq<'a> {
+            name: &'a str,
+            password: &'a str,
+        }
+        let url = format!("{}/Users/New", server.base_url);
+        let dto: AdminUserDto =
+            self.post_json(&url, Some(access_token), &CreateUserReq { name, password })?;
+        Ok(AdminUser::from(dto))
+    }
+
+    fn delete_admin_user(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+    ) -> Result<(), ApiError> {
+        let url = format!(
+            "{}/Users/{}",
+            server.base_url,
+            urlencoding::encode(&user_id.0)
+        );
+        self.delete_empty_status(&url, access_token)
+    }
+
+    fn update_admin_user_policy(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        policy: AdminUserPolicyUpdate,
+    ) -> Result<(), ApiError> {
+        let user_url = format!(
+            "{}/Users/{}",
+            server.base_url,
+            urlencoding::encode(&user_id.0)
+        );
+        let user_json: serde_json::Value = self.get_json(&user_url, Some(access_token))?;
+        let mut policy_obj = user_json
+            .get("Policy")
+            .and_then(serde_json::Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        policy_obj.insert(
+            "IsAdministrator".to_owned(),
+            serde_json::Value::Bool(policy.is_admin),
+        );
+        policy_obj.insert(
+            "IsDisabled".to_owned(),
+            serde_json::Value::Bool(policy.is_disabled),
+        );
+        let policy_url = format!("{user_url}/Policy");
+        self.post_no_content(
+            &policy_url,
+            access_token,
+            &serde_json::Value::Object(policy_obj),
+        )
+    }
+
+    fn reset_admin_user_password(
+        &self,
+        server: &ServerProfile,
+        access_token: &str,
+        user_id: &UserId,
+        new_password: &str,
+    ) -> Result<(), ApiError> {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct ResetPasswordReq<'a> {
+            new_pw: &'a str,
+            reset_password: bool,
+        }
+        let url = format!(
+            "{}/Users/{}/Password",
+            server.base_url,
+            urlencoding::encode(&user_id.0)
+        );
+        self.post_no_content(
+            &url,
+            access_token,
+            &ResetPasswordReq {
+                new_pw: new_password,
+                reset_password: new_password.is_empty(),
+            },
+        )
+    }
+
+    fn shutdown_server(&self, server: &ServerProfile, access_token: &str) -> Result<(), ApiError> {
+        let url = format!("{}/System/Shutdown", server.base_url);
+        self.post_empty_status(&url, access_token)
     }
 
     fn refresh_item_metadata(
