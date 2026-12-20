@@ -1,4 +1,4 @@
-import { type JSX, openUrl, resource, signal, Text, View } from "nsh";
+import { type JSX, openUrl, resource, Scroll, signal, Text, View } from "nsh";
 import type { AdminDashboard, AdminScheduledTask } from "../data/admin";
 import { errorText } from "../data/bridge";
 import { clock } from "../format";
@@ -11,7 +11,7 @@ import { Empty, Page } from "../ui/Page";
 import { Segmented } from "../ui/Segmented";
 import { ErrorState, LoadingState } from "../ui/Status";
 
-type AdminTab = "overview" | "tasks" | "libraries" | "plugins";
+type AdminTab = "overview" | "tasks" | "libraries" | "users" | "logs" | "plugins";
 
 function Group(props: { title: string; detail?: string; children?: JSX.Element }) {
   return (
@@ -442,6 +442,189 @@ function PluginsTab(props: { data: AdminDashboard }) {
   );
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function UsersAndDevicesTab(props: { refreshTick: () => number; busy: boolean; onRevokeDevice: (id: string) => void }) {
+  const usersRes = resource(props.refreshTick, () => admin.users());
+  const devicesRes = resource(props.refreshTick, () => admin.devices());
+  const confirmId = signal<string | null>(null);
+
+  return (
+    <View class="gap-6">
+      <Group title="Users" detail={usersRes() ? `${usersRes()!.length} accounts` : undefined}>
+        <If when={usersRes.loading() && !usersRes()}>
+          <LoadingState label="Loading users" />
+        </If>
+        <If when={usersRes()}>
+          {(users) => (
+            <Each of={users()} key={(u) => u.id}>
+              {(u, index) => (
+                <View>
+                  <If when={index() > 0}>
+                    <View class="h-px bg-border-strong" />
+                  </If>
+                  <View class="min-h-12 flex-row items-center justify-between gap-3 py-2.5">
+                    <Text class="truncate text-sm font-medium text-foreground-strong">{u().name}</Text>
+                    <View class="flex-row items-center gap-1.5">
+                      <If when={u().isAdmin}>
+                        <Badge label="Admin" tone="primary" />
+                      </If>
+                      <If when={u().isDisabled}>
+                        <Badge label="Disabled" tone="destructive" />
+                      </If>
+                    </View>
+                  </View>
+                </View>
+              )}
+            </Each>
+          )}
+        </If>
+      </Group>
+
+      <Group title="Devices" detail={devicesRes() ? `${devicesRes()!.length} registered` : undefined}>
+        <If when={devicesRes.loading() && !devicesRes()}>
+          <LoadingState label="Loading devices" />
+        </If>
+        <If when={devicesRes()}>
+          {(devices) => (
+            <If
+              when={devices().length > 0}
+              else={
+                <View class="py-4">
+                  <Text class="text-sm text-muted-foreground">No registered devices.</Text>
+                </View>
+              }
+            >
+              <Each of={devices()} key={(d) => d.id}>
+                {(d, index) => (
+                  <View>
+                    <If when={index() > 0}>
+                      <View class="h-px bg-border-strong" />
+                    </If>
+                    <View class="min-h-14 flex-row items-center gap-3 py-2.5">
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <View class="flex-row items-center gap-2">
+                          <Text class="truncate text-sm font-medium text-foreground-strong">{d().name}</Text>
+                          <Badge label={`${d().appName} ${d().appVersion}`.trim()} />
+                        </View>
+                        <If when={d().lastUserName}>
+                          {(user) => <Text class="text-xs text-muted-foreground">Last user: {user()}</Text>}
+                        </If>
+                      </View>
+                      <If
+                        when={confirmId() === d().id}
+                        else={
+                          <Button
+                            variant="ghost"
+                            label="Revoke"
+                            busy={props.busy}
+                            onPress={() => confirmId.set(d().id)}
+                          />
+                        }
+                      >
+                        <View class="flex-row items-center gap-1.5">
+                          <Button
+                            label="Confirm"
+                            busy={props.busy}
+                            onPress={() => {
+                              confirmId.set(null);
+                              props.onRevokeDevice(d().id);
+                            }}
+                          />
+                          <Button variant="ghost" label="Cancel" onPress={() => confirmId.set(null)} />
+                        </View>
+                      </If>
+                    </View>
+                  </View>
+                )}
+              </Each>
+            </If>
+          )}
+        </If>
+      </Group>
+    </View>
+  );
+}
+
+function LogsTab(props: { refreshTick: () => number }) {
+  const logsRes = resource(props.refreshTick, () => admin.logs());
+  const selected = signal<string | null>(null);
+  const contentRes = resource(
+    () => (selected() ? `${selected()}:${props.refreshTick()}` : null),
+    () => (selected() ? admin.logContent(selected()!) : Promise.resolve("")),
+  );
+
+  return (
+    <View class="gap-6">
+      <Group title="Server Log Files" detail={logsRes() ? `${logsRes()!.length} files` : undefined}>
+        <If when={logsRes.loading() && !logsRes()}>
+          <LoadingState label="Loading log files" />
+        </If>
+        <If when={logsRes.error()}>
+          {(err) => <Text class="py-3 text-sm text-destructive">{errorText(err())}</Text>}
+        </If>
+        <If when={logsRes()}>
+          {(logs) => (
+            <If
+              when={logs().length > 0}
+              else={
+                <View class="py-4">
+                  <Text class="text-sm text-muted-foreground">No server log files found.</Text>
+                </View>
+              }
+            >
+              <Each of={logs()} key={(l) => l.name}>
+                {(l, index) => (
+                  <View>
+                    <If when={index() > 0}>
+                      <View class="h-px bg-border-strong" />
+                    </If>
+                    <View class="min-h-12 flex-row items-center gap-3 py-2">
+                      <View class="min-w-0 flex-1">
+                        <Text class="truncate text-sm font-medium text-foreground-strong">{l().name}</Text>
+                        <Text class="text-xs text-muted-foreground">{formatBytes(l().sizeBytes)}</Text>
+                      </View>
+                      <Button
+                        variant={selected() === l().name ? "primary" : "ghost"}
+                        label={selected() === l().name ? "Viewing" : "View"}
+                        onPress={() => selected.set(l().name)}
+                      />
+                    </View>
+                  </View>
+                )}
+              </Each>
+            </If>
+          )}
+        </If>
+      </Group>
+
+      <If when={selected()}>
+        {(name) => (
+          <Group title={name()}>
+            <If when={contentRes.loading() && !contentRes()}>
+              <LoadingState label="Loading log content" />
+            </If>
+            <If when={contentRes.error()}>
+              {(err) => <Text class="py-3 text-sm text-destructive">{errorText(err())}</Text>}
+            </If>
+            <If when={contentRes()}>
+              {(text) => (
+                <Scroll class="max-h-[420px] py-3">
+                  <Text class="text-xs leading-relaxed text-foreground">{text()}</Text>
+                </Scroll>
+              )}
+            </If>
+          </Group>
+        )}
+      </If>
+    </View>
+  );
+}
+
 export function Admin() {
   const tab = signal<AdminTab>("overview");
   const refreshTick = signal(0);
@@ -478,6 +661,8 @@ export function Admin() {
             { value: "overview", label: "Overview" },
             { value: "tasks", label: "Tasks" },
             { value: "libraries", label: "Libraries" },
+            { value: "users", label: "Users & Devices" },
+            { value: "logs", label: "Logs" },
             { value: "plugins", label: "Plugins" },
           ]}
           value={tab()}
@@ -530,6 +715,16 @@ export function Admin() {
                   busy={busy()}
                   onScanAll={() => void runAction("Library scan started.", () => admin.refreshLibraries())}
                 />
+              </If>
+              <If when={tab() === "users"}>
+                <UsersAndDevicesTab
+                  refreshTick={refreshTick}
+                  busy={busy()}
+                  onRevokeDevice={(id) => void runAction("Device revoked.", () => admin.deleteDevice(id))}
+                />
+              </If>
+              <If when={tab() === "logs"}>
+                <LogsTab refreshTick={refreshTick} />
               </If>
               <If when={tab() === "plugins"}>
                 <PluginsTab data={data()} />

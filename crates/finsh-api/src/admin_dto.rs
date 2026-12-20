@@ -1,8 +1,8 @@
 //! Jellyfin Admin API wire DTOs (PascalCase JSON) and conversions into `finsh-core`.
 
 use finsh_core::{
-    AdminActivityEntry, AdminPlugin, AdminPluginPage, AdminScheduledTask, AdminSession,
-    AdminVirtualFolder, ServerProfile, ticks_to_ms,
+    AdminActivityEntry, AdminDevice, AdminLogFile, AdminPlugin, AdminPluginPage,
+    AdminScheduledTask, AdminSession, AdminUser, AdminVirtualFolder, ServerProfile, ticks_to_ms,
 };
 use serde::{Deserialize, Serialize};
 
@@ -326,4 +326,99 @@ pub(crate) struct SessionMessageRequest<'a> {
     pub(crate) header: &'a str,
     pub(crate) text: &'a str,
     pub(crate) timeout_ms: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct LogFileDto {
+    #[serde(default)]
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) size: u64,
+    #[serde(default)]
+    pub(crate) date_modified: String,
+}
+
+impl From<LogFileDto> for AdminLogFile {
+    fn from(dto: LogFileDto) -> Self {
+        Self {
+            name: dto.name,
+            size_bytes: dto.size,
+            date_modified: dto.date_modified,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct AdminUserDto {
+    #[serde(default)]
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) last_activity_date: Option<String>,
+    #[serde(default)]
+    pub(crate) primary_image_tag: Option<String>,
+    #[serde(default)]
+    pub(crate) policy: AdminUserPolicyDto,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct AdminUserPolicyDto {
+    #[serde(default)]
+    pub(crate) is_administrator: bool,
+    #[serde(default)]
+    pub(crate) is_disabled: bool,
+}
+
+impl From<AdminUserDto> for AdminUser {
+    fn from(dto: AdminUserDto) -> Self {
+        Self {
+            id: dto.id,
+            name: dto.name,
+            is_admin: dto.policy.is_administrator,
+            is_disabled: dto.policy.is_disabled,
+            last_activity_date: dto.last_activity_date,
+            primary_image_tag: dto.primary_image_tag,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct DevicesEnvelopeDto {
+    #[serde(default)]
+    pub(crate) items: Vec<DeviceInfoDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct DeviceInfoDto {
+    #[serde(default)]
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) app_name: String,
+    #[serde(default)]
+    pub(crate) app_version: String,
+    #[serde(default)]
+    pub(crate) last_user_name: Option<String>,
+    #[serde(default)]
+    pub(crate) date_last_activity: Option<String>,
+}
+
+impl From<DeviceInfoDto> for AdminDevice {
+    fn from(dto: DeviceInfoDto) -> Self {
+        Self {
+            id: dto.id,
+            name: dto.name,
+            app_name: dto.app_name,
+            app_version: dto.app_version,
+            last_user_name: dto.last_user_name.filter(|s| !s.trim().is_empty()),
+            date_last_activity: dto.date_last_activity,
+        }
+    }
 }

@@ -1772,10 +1772,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.get_admin_capabilities() {
+                match api.get_admin_capabilities(&server, &token) {
                     Ok(caps) => encode_ok(caps),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1789,7 +1790,7 @@ impl FinshSession {
         }
     }
 
-    /// Loads the full Admin Dashboard snapshot (capabilities, sessions, activity, tasks, libraries, plugins).
+    /// Loads the full Admin Dashboard snapshot off-lock (capabilities, sessions, activity, tasks, libraries, plugins).
     pub async fn admin_dashboard_json(this: Instance<Self>, activity_limit: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1797,14 +1798,36 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
                 let limit = usize::try_from(activity_limit).unwrap_or(20).max(1);
-                match guard.load_admin_dashboard(limit) {
-                    Ok(dash) => encode_ok(dash),
-                    Err(err) => encode_err(err.to_string()),
+                let capabilities = match api.get_admin_capabilities(&server, &token) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err.to_string()),
+                };
+                if !capabilities.is_admin {
+                    return encode_ok(finsh_core::AdminDashboard {
+                        capabilities,
+                        ..finsh_core::AdminDashboard::default()
+                    });
                 }
+                let sessions = api.get_admin_sessions(&server, &token).unwrap_or_default();
+                let activity = api
+                    .get_admin_activity(&server, &token, limit)
+                    .unwrap_or_default();
+                let tasks = api.get_scheduled_tasks(&server, &token).unwrap_or_default();
+                let libraries = api.get_virtual_folders(&server, &token).unwrap_or_default();
+                let plugins = api.get_plugins(&server, &token).unwrap_or_default();
+                encode_ok(finsh_core::AdminDashboard {
+                    capabilities,
+                    sessions,
+                    activity,
+                    tasks,
+                    libraries,
+                    plugins,
+                })
             })
             .await
         }
@@ -1823,10 +1846,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.admin_start_task(&task_id) {
+                match api.start_scheduled_task(&server, &token, &task_id) {
                     Ok(()) => encode_ok(true),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1848,10 +1872,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.admin_stop_task(&task_id) {
+                match api.stop_scheduled_task(&server, &token, &task_id) {
                     Ok(()) => encode_ok(true),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1873,10 +1898,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.admin_refresh_libraries() {
+                match api.refresh_all_libraries(&server, &token) {
                     Ok(()) => encode_ok(true),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1898,10 +1924,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.admin_restart_server() {
+                match api.restart_server(&server, &token) {
                     Ok(()) => encode_ok(true),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1923,10 +1950,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.admin_stop_session(&session_id) {
+                match api.stop_session_playback(&server, &token, &session_id) {
                     Ok(()) => encode_ok(true),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1953,10 +1981,11 @@ impl FinshSession {
                 return encode_err("native engine unavailable");
             };
             offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
                 };
-                match guard.admin_send_message(&session_id, &header, &text) {
+                match api.send_session_message(&server, &token, &session_id, &header, &text) {
                     Ok(()) => encode_ok(true),
                     Err(err) => encode_err(err.to_string()),
                 }
@@ -1966,6 +1995,162 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, session_id, header, text);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Lists Jellyfin server log files (`GET /System/Logs`).
+    pub async fn admin_logs_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.get_server_logs(&server, &token) {
+                    Ok(logs) => encode_ok(logs),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = this;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Reads the tail of a Jellyfin server log file (`GET /System/Logs/Log?name=...`).
+    pub async fn admin_log_content_json(this: Instance<Self>, name: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.get_server_log_content(&server, &token, &name) {
+                    Ok(text) => encode_ok(text),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, name);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Lists all users on the Jellyfin server (`GET /Users`).
+    pub async fn admin_users_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.get_admin_users(&server, &token) {
+                    Ok(users) => encode_ok(users),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = this;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Lists all registered client devices (`GET /Devices`).
+    pub async fn admin_devices_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.get_admin_devices(&server, &token) {
+                    Ok(devices) => encode_ok(devices),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = this;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Revokes/deletes a registered client device (`DELETE /Devices?id=...`).
+    pub async fn admin_delete_device_json(this: Instance<Self>, device_id: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.delete_admin_device(&server, &token, &device_id) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, device_id);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Triggers metadata and artwork refresh for a single item (`POST /Items/{id}/Refresh`).
+    pub async fn admin_refresh_item_json(this: Instance<Self>, item_id: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.refresh_item_metadata(&server, &token, &ItemId(item_id)) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, item_id);
             encode_err("native http client is not available on wasm32")
         }
     }
