@@ -29,9 +29,14 @@ use finsh_seerr::{HttpSeerrClient, SeerrConfig};
 use finsh_store::SqliteStore;
 use finsh_store::{CacheStore, StoreError};
 #[cfg(not(target_arch = "wasm32"))]
-use finsh_vault::FileVault;
+use finsh_vault::EncryptedVault;
 use finsh_vault::{SecretVault, VaultError};
 use thiserror::Error;
+
+#[cfg(not(target_arch = "wasm32"))]
+const SEERR_VAULT_KEY: &str = "__finsh_seerr_config__";
+#[cfg(not(target_arch = "wasm32"))]
+const RATINGS_VAULT_KEY: &str = "__finsh_ratings_config__";
 
 /// Errors returned by [`Engine`] operations.
 #[derive(Debug, Error)]
@@ -108,9 +113,9 @@ pub mod urls {
     }
 }
 
-/// Default native engine concrete type using `ureq`, SQLite WAL, and `0600` file vault.
+/// Default native engine concrete type using `ureq`, SQLite WAL, and the XChaCha20-Poly1305 vault.
 #[cfg(not(target_arch = "wasm32"))]
-pub type NativeEngine = Engine<HttpJellyfinClient, SqliteStore, FileVault, MockPlayer>;
+pub type NativeEngine = Engine<HttpJellyfinClient, SqliteStore, EncryptedVault, MockPlayer>;
 
 /// Authoritative headless Finsh engine parameterized over backend traits.
 #[derive(Debug)]
@@ -135,10 +140,12 @@ impl NativeEngine {
     /// Returns [`EngineError`] if SQLite or vault initialization fails.
     pub fn open_native(identity: ClientIdentity, data_dir: &Path) -> Result<Self, EngineError> {
         let store = SqliteStore::open(data_dir.join("cache.db"))?;
-        let vault = FileVault::open(data_dir.join("vault.json"))?;
+        let mut vault = EncryptedVault::open(data_dir.join("vault.enc"))?;
+        drop(vault.migrate_legacy_json(&data_dir.join("vault.json")));
         let api = HttpJellyfinClient::new(identity);
         let mut engine = Self::new(api, store, vault, MockPlayer::new());
         drop(engine.restore_session());
+        engine.restore_integrations();
         Ok(engine)
     }
 }
@@ -603,10 +610,11 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError::Seerr`] if the URL is invalid.
+    /// Returns [`EngineError::Seerr`] if the URL is invalid, or [`EngineError::Vault`] if saving fails.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn configure_seerr(&mut self, base_url: &str, api_key: &str) -> Result<(), EngineError> {
         let cfg = SeerrConfig::new(base_url, api_key)?;
+        self.persist_seerr_config(&cfg)?;
         self.seerr = Some(HttpSeerrClient::new(cfg));
         Ok(())
     }
@@ -635,10 +643,11 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError::Seerr`] on auth or network failure.
+    /// Returns [`EngineError::Seerr`] on auth or network failure, or [`EngineError::Vault`] if saving fails.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn seerr_auth_plex(&mut self, base_url: &str, plex_token: &str) -> Result<(), EngineError> {
         let client = HttpSeerrClient::authenticate_plex(base_url, plex_token)?;
+        self.persist_seerr_config(client.config())?;
         self.seerr = Some(client);
         Ok(())
     }
@@ -647,7 +656,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError::Seerr`] on auth or network failure.
+    /// Returns [`EngineError::Seerr`] on auth or network failure, or [`EngineError::Vault`] if saving fails.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn seerr_auth_local(
         &mut self,
@@ -656,6 +665,7 @@ where
         password: &str,
     ) -> Result<(), EngineError> {
         let client = HttpSeerrClient::authenticate_local(base_url, email, password)?;
+        self.persist_seerr_config(client.config())?;
         self.seerr = Some(client);
         Ok(())
     }
@@ -664,7 +674,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError::Seerr`] on auth or network failure.
+    /// Returns [`EngineError::Seerr`] on auth or network failure, or [`EngineError::Vault`] if saving fails.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn seerr_auth_jellyfin(
         &mut self,
@@ -673,6 +683,7 @@ where
         password: &str,
     ) -> Result<(), EngineError> {
         let client = HttpSeerrClient::authenticate_jellyfin(base_url, username, password)?;
+        self.persist_seerr_config(client.config())?;
         self.seerr = Some(client);
         Ok(())
     }
@@ -730,17 +741,43 @@ where
         Ok(client.list_requests(take)?)
     }
 
-    /// Configures optional external ratings keys (TVDB v4 and MDBList).
+    /// Configures optional external ratings keys (TVDB v4 and MDBList) and persists them in the vault.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn configure_ratings(
         &mut self,
         tvdb_api_key: Option<String>,
         mdblist_api_key: Option<String>,
     ) {
-        self.ratings = HttpRatingsClient::new(RatingsConfig {
+        let cfg = RatingsConfig {
             tvdb_api_key,
             mdblist_api_key,
-        });
+        };
+        if let Ok(json) = serde_json::to_string(&cfg) {
+            drop(self.vault.put(RATINGS_VAULT_KEY, &json));
+        }
+        self.ratings = HttpRatingsClient::new(cfg);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn persist_seerr_config(&mut self, cfg: &SeerrConfig) -> Result<(), EngineError> {
+        if let Ok(json) = serde_json::to_string(cfg) {
+            self.vault.put(SEERR_VAULT_KEY, &json)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn restore_integrations(&mut self) {
+        if let Ok(Some(raw)) = self.vault.get(SEERR_VAULT_KEY)
+            && let Ok(cfg) = serde_json::from_str::<SeerrConfig>(&raw)
+        {
+            self.seerr = Some(HttpSeerrClient::new(cfg));
+        }
+        if let Ok(Some(raw)) = self.vault.get(RATINGS_VAULT_KEY)
+            && let Ok(cfg) = serde_json::from_str::<RatingsConfig>(&raw)
+        {
+            self.ratings = HttpRatingsClient::new(cfg);
+        }
     }
 
     /// Fetches merged external ratings (TVDB, IMDb, RT, Metacritic, AniList) from `provider_ids`.
