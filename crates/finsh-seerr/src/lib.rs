@@ -3,7 +3,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
-use finsh_core::{SeerrItem, SeerrMediaType, SeerrRequest, SeerrStatus};
+use finsh_core::{SeerrItem, SeerrMediaType, SeerrRequest, SeerrSeason, SeerrStatus};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -41,6 +41,9 @@ pub struct SeerrConfig {
     pub base_url: String,
     /// Authentication credential (API key or `connect.sid` session cookie).
     pub auth: SeerrAuth,
+    /// Signed-in user display name, if known.
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 /// Plex OAuth PIN challenge used for "Sign in with Plex" on Seerr.
@@ -79,6 +82,7 @@ impl SeerrConfig {
         Ok(Self {
             base_url: trimmed.to_owned(),
             auth,
+            display_name: None,
         })
     }
 }
@@ -189,7 +193,7 @@ impl HttpSeerrClient {
         Ok(dto.into_request())
     }
 
-    /// Lists existing requests (`GET /api/v1/request`).
+    /// Lists existing requests (`GET /api/v1/request`), enriching missing title/poster via TMDB details.
     ///
     /// # Errors
     ///
@@ -201,11 +205,73 @@ impl HttpSeerrClient {
             take.max(1)
         );
         let resp: RequestsEnvelopeDto = self.get_json(&url)?;
-        Ok(resp
+        let mut out: Vec<SeerrRequest> = resp
             .results
             .into_iter()
             .map(RequestItemDto::into_request)
+            .collect();
+        for req in out.iter_mut().take(20) {
+            if (req.title.is_none() || req.poster_url.is_none())
+                && req.tmdb_id > 0
+                && let Ok(meta) = self.fetch_media_summary(req.media_type, req.tmdb_id)
+            {
+                if req.title.is_none() {
+                    req.title = meta.title;
+                }
+                if req.poster_url.is_none() {
+                    req.poster_url = meta.poster_url;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Lists seasons for a TV series (`GET /api/v1/tv/{tmdb_id}`) for the season picker.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeerrError`] on transport, auth, or protocol failure.
+    pub fn get_tv_seasons(&self, tmdb_id: u64) -> Result<Vec<SeerrSeason>, SeerrError> {
+        let url = format!("{}/api/v1/tv/{tmdb_id}", self.config.base_url);
+        let dto: TvDetailsDto = self.get_json(&url)?;
+        Ok(dto
+            .seasons
+            .into_iter()
+            .filter(|s| s.season_number > 0)
+            .map(|s| SeerrSeason {
+                season_number: s.season_number,
+                name: s.name,
+                episode_count: s.episode_count,
+            })
             .collect())
+    }
+
+    /// Fetches the current Seerr user's display name (`GET /api/v1/auth/me`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeerrError`] on transport or auth failure.
+    pub fn fetch_me_display_name(&self) -> Result<Option<String>, SeerrError> {
+        let url = format!("{}/api/v1/auth/me", self.config.base_url);
+        let dto: AuthMeDto = self.get_json(&url)?;
+        Ok(dto.best_display_name())
+    }
+
+    fn fetch_media_summary(
+        &self,
+        media_type: SeerrMediaType,
+        tmdb_id: u64,
+    ) -> Result<MediaSummary, SeerrError> {
+        let kind = match media_type {
+            SeerrMediaType::Movie => "movie",
+            SeerrMediaType::Tv => "tv",
+        };
+        let url = format!("{}/api/v1/{kind}/{tmdb_id}", self.config.base_url);
+        let dto: MediaSummaryDto = self.get_json(&url)?;
+        Ok(MediaSummary {
+            title: dto.title.or(dto.name),
+            poster_url: dto.poster_path.map(normalize_poster_url),
+        })
     }
 
     /// Initiates a Plex OAuth PIN (`POST https://plex.tv/api/v2/pins?strong=true`).
@@ -254,11 +320,10 @@ impl HttpSeerrClient {
         let trimmed = validate_base_url(base_url)?;
         let url = format!("{trimmed}/api/v1/auth/plex");
         let body = serde_json::json!({ "authToken": plex_token });
-        let cookie = post_for_session_cookie(&url, &body)?;
-        Ok(Self::new(SeerrConfig::with_auth(
-            trimmed,
-            SeerrAuth::SessionCookie(cookie),
-        )?))
+        let (cookie, display_name) = post_for_session_auth(&url, &body)?;
+        let mut cfg = SeerrConfig::with_auth(trimmed, SeerrAuth::SessionCookie(cookie))?;
+        cfg.display_name = display_name;
+        Ok(Self::new(cfg))
     }
 
     /// Signs into Seerr with a local email and password (`POST /api/v1/auth/local`).
@@ -274,11 +339,10 @@ impl HttpSeerrClient {
         let trimmed = validate_base_url(base_url)?;
         let url = format!("{trimmed}/api/v1/auth/local");
         let body = serde_json::json!({ "email": email, "password": password });
-        let cookie = post_for_session_cookie(&url, &body)?;
-        Ok(Self::new(SeerrConfig::with_auth(
-            trimmed,
-            SeerrAuth::SessionCookie(cookie),
-        )?))
+        let (cookie, display_name) = post_for_session_auth(&url, &body)?;
+        let mut cfg = SeerrConfig::with_auth(trimmed, SeerrAuth::SessionCookie(cookie))?;
+        cfg.display_name = display_name;
+        Ok(Self::new(cfg))
     }
 
     /// Signs into Seerr using Jellyfin credentials (`POST /api/v1/auth/jellyfin`).
@@ -294,11 +358,10 @@ impl HttpSeerrClient {
         let trimmed = validate_base_url(base_url)?;
         let url = format!("{trimmed}/api/v1/auth/jellyfin");
         let body = serde_json::json!({ "username": username, "password": password });
-        let cookie = post_for_session_cookie(&url, &body)?;
-        Ok(Self::new(SeerrConfig::with_auth(
-            trimmed,
-            SeerrAuth::SessionCookie(cookie),
-        )?))
+        let (cookie, display_name) = post_for_session_auth(&url, &body)?;
+        let mut cfg = SeerrConfig::with_auth(trimmed, SeerrAuth::SessionCookie(cookie))?;
+        cfg.display_name = display_name;
+        Ok(Self::new(cfg))
     }
 
     /// Returns the active [`SeerrConfig`] (for persisting credentials in `finsh-vault`).
@@ -366,7 +429,10 @@ fn apply_auth<B>(req: ureq::RequestBuilder<B>, auth: &SeerrAuth) -> ureq::Reques
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn post_for_session_cookie<B: Serialize>(url: &str, body: &B) -> Result<String, SeerrError> {
+fn post_for_session_auth<B: Serialize>(
+    url: &str,
+    body: &B,
+) -> Result<(String, Option<String>), SeerrError> {
     let agent = default_agent();
     let payload =
         serde_json::to_string(body).map_err(|err| SeerrError::Protocol(err.to_string()))?;
@@ -391,8 +457,13 @@ fn post_for_session_cookie<B: Serialize>(url: &str, body: &B) -> Result<String, 
         .filter_map(|v| v.to_str().ok())
         .filter_map(|raw| raw.split(';').next())
         .find(|pair| pair.starts_with("connect.sid="))
-        .map(ToOwned::to_owned);
-    cookie.ok_or_else(|| SeerrError::Protocol("missing connect.sid session cookie".to_owned()))
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| SeerrError::Protocol("missing connect.sid session cookie".to_owned()))?;
+    let resp_text = resp.body_mut().read_to_string().unwrap_or_default();
+    let display_name = serde_json::from_str::<AuthMeDto>(&resp_text)
+        .ok()
+        .and_then(AuthMeDto::best_display_name);
+    Ok((cookie, display_name))
 }
 
 #[derive(Deserialize)]
@@ -496,13 +567,7 @@ impl ResultItemDto {
             .release_date
             .or(self.first_air_date)
             .and_then(|d| d.get(0..4).and_then(|y| y.parse::<u16>().ok()));
-        let poster_url = self.poster_path.map(|path| {
-            if path.starts_with("http://") || path.starts_with("https://") {
-                path
-            } else {
-                format!("https://image.tmdb.org/t/p/w500{path}")
-            }
-        });
+        let poster_url = self.poster_path.map(normalize_poster_url);
         let status = map_seerr_status(self.media_info.map_or(1, |m| m.status));
         Some(SeerrItem {
             tmdb_id: self.id,
@@ -543,6 +608,12 @@ struct RequestItemDto {
 struct RequestMediaDto {
     #[serde(default)]
     tmdb_id: u64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    poster_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -552,6 +623,78 @@ struct RequestUserDto {
     display_name: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthMeDto {
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    plex_username: Option<String>,
+    #[serde(default)]
+    jellyfin_username: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+}
+
+impl AuthMeDto {
+    fn best_display_name(self) -> Option<String> {
+        [
+            self.display_name,
+            self.plex_username,
+            self.jellyfin_username,
+            self.username,
+            self.email,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.trim().is_empty())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TvDetailsDto {
+    #[serde(default)]
+    seasons: Vec<TvSeasonDto>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TvSeasonDto {
+    #[serde(default)]
+    season_number: u32,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    episode_count: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaSummaryDto {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    poster_path: Option<String>,
+}
+
+struct MediaSummary {
+    title: Option<String>,
+    poster_url: Option<String>,
+}
+
+fn normalize_poster_url(path: String) -> String {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        path
+    } else {
+        format!("https://image.tmdb.org/t/p/w500{path}")
+    }
+}
+
 impl RequestItemDto {
     fn into_request(self) -> SeerrRequest {
         let media_type = if self.media_type == "tv" {
@@ -559,10 +702,20 @@ impl RequestItemDto {
         } else {
             SeerrMediaType::Movie
         };
+        let (tmdb_id, title, poster_url) = match self.media {
+            Some(m) => (
+                m.tmdb_id,
+                m.title.or(m.name),
+                m.poster_path.map(normalize_poster_url),
+            ),
+            None => (0, None, None),
+        };
         SeerrRequest {
             id: self.id,
-            tmdb_id: self.media.map_or(0, |m| m.tmdb_id),
+            tmdb_id,
             media_type,
+            title,
+            poster_url,
             status: map_seerr_status(self.status),
             requested_by: self.requested_by.and_then(|u| u.display_name),
         }

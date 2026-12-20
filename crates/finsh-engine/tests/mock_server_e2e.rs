@@ -352,6 +352,19 @@ mod tests {
         {
             let mut engine = finsh_engine::NativeEngine::open_native(identity.clone(), &dir)
                 .expect("open native");
+            let placeholder =
+                ServerProfile::new("active", "Server", mock.base_url()).expect("valid url");
+            let alice_session = engine
+                .sign_in(placeholder.clone(), "alice", "pass")
+                .expect("sign in alice");
+            // Server ID and name must be resolved from /System/Info/Public, not "active"
+            assert_ne!(alice_session.server.id.0, "active");
+            assert_eq!(alice_session.server.name, "Finsh Mock Server");
+
+            let accounts = engine.list_accounts().expect("list accounts");
+            assert_eq!(accounts.len(), 1);
+            assert_eq!(accounts[0].avatar_tag.as_deref(), Some("avatar-alice"));
+
             engine
                 .seerr_auth_plex(mock.base_url(), "plex-oauth-token-123")
                 .expect("seerr plex auth");
@@ -359,6 +372,46 @@ mod tests {
                 Some("tvdb-secret-key".to_owned()),
                 Some("mdblist-secret-key".to_owned()),
             );
+
+            let status = engine.seerr_status();
+            assert!(status.configured);
+            assert_eq!(status.display_name.as_deref(), Some("Alice"));
+            assert_eq!(
+                engine.ratings_status(),
+                finsh_core::RatingsStatus {
+                    tvdb: true,
+                    mdblist: true
+                }
+            );
+
+            let seasons = engine.seerr_tv_seasons(139_912).expect("tv seasons");
+            assert_eq!(seasons.len(), 2);
+            assert_eq!(seasons[0].season_number, 1);
+
+            let reqs = engine.seerr_list_requests(10).expect("list requests");
+            assert_eq!(reqs.len(), 1);
+            assert_eq!(reqs[0].title.as_deref(), Some("Project Hail Mary"));
+            assert!(reqs[0].poster_url.is_some());
+
+            // Sign in as Bob: must NOT inherit Alice's Seerr or ratings credentials
+            let _bob = engine
+                .sign_in(placeholder, "bob", "pass")
+                .expect("sign in bob");
+            assert!(!engine.seerr_status().configured);
+            assert_eq!(
+                engine.ratings_status(),
+                finsh_core::RatingsStatus {
+                    tvdb: false,
+                    mdblist: false
+                }
+            );
+
+            // Switch back to Alice: must restore Alice's Seerr + ratings
+            engine
+                .switch_account(&alice_session.server.id, &alice_session.user_id)
+                .expect("switch back to alice");
+            assert!(engine.seerr_status().configured);
+            assert!(engine.ratings_status().tvdb);
         }
 
         // Verify vault.enc is XChaCha20-Poly1305 ciphertext (no plaintext secrets on disk)
@@ -369,14 +422,18 @@ mod tests {
         assert!(!raw_lossy.contains("tvdb-secret-key"));
         assert!(!raw_lossy.contains("mdblist-secret-key"));
 
-        // Reopen NativeEngine and confirm Seerr session cookie survived restart
+        // Reopen NativeEngine and confirm Alice's Seerr session cookie survived restart
         {
-            let restarted = finsh_engine::NativeEngine::open_native(identity, &dir)
+            let mut restarted = finsh_engine::NativeEngine::open_native(identity, &dir)
                 .expect("reopen native engine for seerr restore");
+            assert!(restarted.seerr_status().configured);
             let discover = restarted
                 .seerr_discover(finsh_engine::SeerrDiscoverKind::Movies, 1)
                 .expect("restored seerr discover");
             assert_eq!(discover.len(), 2);
+
+            restarted.seerr_sign_out().expect("seerr sign out");
+            assert!(!restarted.seerr_status().configured);
         }
 
         std::fs::remove_dir_all(&dir).expect("clean test dir");

@@ -488,6 +488,38 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
             }
             respond_json(req, 200, &json!({ "results": results }));
         }
+        (Method::Get, ["api", "v1", "auth", "me"]) => {
+            respond_json(req, 200, &json!({ "id": 1, "displayName": "Alice" }));
+        }
+        (Method::Get, ["api", "v1", "tv", tmdb_id]) => {
+            let id = tmdb_id.parse::<u64>().unwrap_or(139_912);
+            respond_json(
+                req,
+                200,
+                &json!({
+                    "id": id,
+                    "name": "Neuromancer",
+                    "posterPath": "/neuromancer.jpg",
+                    "seasons": [
+                        { "seasonNumber": 0, "name": "Specials", "episodeCount": 2 },
+                        { "seasonNumber": 1, "name": "Season 1", "episodeCount": 10 },
+                        { "seasonNumber": 2, "name": "Season 2", "episodeCount": 8 }
+                    ]
+                }),
+            );
+        }
+        (Method::Get, ["api", "v1", "movie", tmdb_id]) => {
+            let id = tmdb_id.parse::<u64>().unwrap_or(912_649);
+            respond_json(
+                req,
+                200,
+                &json!({
+                    "id": id,
+                    "title": "Project Hail Mary",
+                    "posterPath": "/project-hail-mary.jpg"
+                }),
+            );
+        }
         (Method::Post, ["api", "v1", "request"]) => {
             let req_val: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
             let mt = req_val
@@ -495,6 +527,11 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                 .and_then(Value::as_str)
                 .unwrap_or("movie");
             let tmdb_id = req_val.get("mediaId").and_then(Value::as_u64).unwrap_or(0);
+            let (title, poster) = if mt == "tv" {
+                ("Neuromancer", "/neuromancer.jpg")
+            } else {
+                ("Project Hail Mary", "/project-hail-mary.jpg")
+            };
             respond_json(
                 req,
                 201,
@@ -502,7 +539,7 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                     "id": 42,
                     "status": 2,
                     "type": mt,
-                    "media": { "tmdbId": tmdb_id },
+                    "media": { "tmdbId": tmdb_id, "title": title, "posterPath": poster },
                     "requestedBy": { "displayName": "Alice" }
                 }),
             );
@@ -516,7 +553,11 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                         "id": 42,
                         "status": 2,
                         "type": "movie",
-                        "media": { "tmdbId": 912_649 },
+                        "media": {
+                            "tmdbId": 912_649,
+                            "title": "Project Hail Mary",
+                            "posterPath": "/project-hail-mary.jpg"
+                        },
                         "requestedBy": { "displayName": "Alice" }
                     }]
                 }),
@@ -621,11 +662,16 @@ fn handle_auth_by_name(req: Request, body: &str) {
         return;
     }
     let user_id = format!("user-{}", parsed.username.trim().to_lowercase());
+    let avatar_tag = format!("avatar-{}", parsed.username.trim().to_lowercase());
     respond_json(
         req,
         200,
         &json!({
-            "User": { "Id": user_id, "Name": parsed.username.trim() },
+            "User": {
+                "Id": user_id,
+                "Name": parsed.username.trim(),
+                "PrimaryImageTag": avatar_tag
+            },
             "AccessToken": format!("mock-token-{}", parsed.username.trim())
         }),
     );

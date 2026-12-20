@@ -1422,6 +1422,100 @@ impl FinshSession {
         }
     }
 
+    /// Lists seasons for a TV series (`tmdb_id`) for the Seerr season picker.
+    pub async fn seerr_tv_seasons_json(this: Instance<Self>, tmdb_id: u64) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.seerr_tv_seasons(tmdb_id) {
+                    Ok(seasons) => encode_ok(seasons),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, tmdb_id);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Returns Seerr configuration status (`{ configured, base_url, display_name }`) for the active account.
+    pub async fn seerr_status_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                encode_ok(guard.seerr_status())
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = this;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Signs out of Seerr for the active account and deletes the saved vault entry.
+    pub async fn seerr_sign_out_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(mut guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.seerr_sign_out() {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = this;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Returns which external ratings providers currently have API keys saved (`{ tvdb, mdblist }`).
+    pub async fn ratings_status_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                encode_ok(guard.ratings_status())
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = this;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
     /// Configures optional TVDB v4 and MDBList API keys for external ratings.
     pub async fn configure_ratings_json(
         this: Instance<Self>,

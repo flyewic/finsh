@@ -37,6 +37,8 @@ pub struct AuthResult {
     pub username: String,
     /// Opaque Jellyfin access token (stored in `finsh-vault`).
     pub access_token: String,
+    /// Optional primary avatar image tag (`User.PrimaryImageTag`).
+    pub primary_image_tag: Option<String>,
 }
 
 /// Synchronous protocol trait implemented by real HTTP clients and test mocks.
