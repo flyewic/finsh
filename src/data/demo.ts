@@ -107,7 +107,10 @@ export function demoSource(): Source {
         libraries: libraries.map(({ id, name, kind }) => ({ id, name, kind })),
         continueWatching: [...next, ...movies.map(toItem)].filter((item) => item.resumeMs > 0),
         nextUp: next.filter((item) => item.resumeMs === 0),
-        recentlyAdded: [...allItems].sort(compare.added).map(toItem),
+        latest: libraries.map(({ id, name, kind, items }) => ({
+          library: { id, name, kind },
+          items: [...items].sort(compare.added).map(toItem),
+        })),
       };
     },
     async items({ parentId, search = "", genre, watched = "all", sort, start, limit }): Promise<ItemPage> {

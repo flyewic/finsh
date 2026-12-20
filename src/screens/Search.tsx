@@ -12,11 +12,11 @@ import { Empty, Page } from "../ui/Page";
 
 const TYPING_PAUSE_MS = 250;
 
-export function Search() {
+export function Search(props: { text?: string }) {
   const libraries = useLibraries();
-  const text = signal("");
+  const text = signal(props.text ?? "");
   /** What was asked for: `text` once the typing pauses. */
-  const query = signal("");
+  const query = signal(props.text ?? "");
   let timer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(timer));
 

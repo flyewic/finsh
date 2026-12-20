@@ -84,7 +84,8 @@ export interface HomeHub {
   libraries: LibraryView[];
   continueWatching: MediaItem[];
   nextUp: MediaItem[];
-  recentlyAdded: MediaItem[];
+  /** Each library's newest items. */
+  latest: { library: LibraryView; items: MediaItem[] }[];
 }
 
 export type Sort = "added" | "title" | "year" | "rating";

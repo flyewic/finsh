@@ -1,9 +1,13 @@
 import { Text } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { isTv, scale } from "../layout";
 import { Icon, type IconName } from "./Icon";
+import { Press } from "./Press";
 
 /** The focus ring every control shares. */
 export const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
+/** On a TV the focused card also grows: the ring alone is small from a sofa. */
+export const focusLift =
+  "focus-visible:scale-[1.05] motion-reduce:focus-visible:scale-100";
 const press = "transition duration-150 active:scale-[0.97] motion-reduce:active:scale-100";
 
 type Variant = "primary" | "secondary" | "ghost";
@@ -27,11 +31,13 @@ const variants: Record<Variant, { box: string; ink: string; tint: string }> = {
   },
 };
 
-// Touch targets stay at 44pt or more; a mouse gets the compact size.
+// Touch targets stay at 44pt or more; a mouse gets the compact size, a TV its own.
 const sizes: Record<Size, string> = {
   md: "h-11 pointer-fine:h-9 px-4",
   lg: "h-12 pointer-fine:h-11 px-6",
 };
+const tvSize = (size: Size) =>
+  isTv() ? { height: (size === "lg" ? 44 : 38) * scale(), paddingHorizontal: 20 * scale() } : undefined;
 
 export function Button(props: {
   label: string;
@@ -42,19 +48,23 @@ export function Button(props: {
   busy?: boolean;
   class?: string;
   testID?: string;
+  /** The page's main control, where a remote starts. */
+  primary?: boolean;
 }) {
   const look = () => variants[props.variant ?? "secondary"];
   return (
-    <BaseButton
+    <Press
       testID={props.testID}
+      primary={props.primary}
       busy={props.busy}
       disabled={props.busy}
       onPress={props.onPress}
+      style={tvSize(props.size ?? "md")}
       class={`flex-row items-center justify-center gap-2 rounded-md disabled:opacity-50 ${press} ${focusRing} ${sizes[props.size ?? "md"]} ${look().box} ${props.class ?? ""}`}
     >
       <If when={props.icon}>{(name) => <Icon name={name()} class={look().tint} />}</If>
       <Text class={`text-sm font-semibold ${look().ink}`}>{props.label}</Text>
-    </BaseButton>
+    </Press>
   );
 }
 
@@ -66,7 +76,7 @@ export function IconButton(props: {
   class?: string;
 }) {
   return (
-    <BaseButton
+    <Press
       accessibilityLabel={props.label}
       disabled={props.disabled}
       onPress={props.onPress}
@@ -74,6 +84,6 @@ export function IconButton(props: {
       class={`size-8 items-center justify-center rounded-md hover:bg-accent active:bg-secondary disabled:opacity-30 ${press} ${focusRing} ${props.class ?? ""}`}
     >
       <Icon name={props.icon} class="tint-foreground" />
-    </BaseButton>
+    </Press>
   );
 }

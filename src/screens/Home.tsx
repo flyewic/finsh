@@ -1,75 +1,38 @@
-import { resource, Scroll, Text, View } from "nsh";
-import { cardSubtitle, cardTitle } from "../format";
-import { Hub, openItem, play, source } from "../store";
-import { isCompact, pageInset } from "../theme";
-import type { MediaItem, MediaKind } from "../types";
+import { Scroll, Text, View } from "nsh";
+import { artFor } from "../data/bridge";
+import { libraryIcon, useLibraries } from "../shell/sections";
+import { Hub, openItem, openLibrary } from "../store";
+import { isCompact, isTv, scale } from "../layout";
+import { pageInset, railCardWidth } from "../theme";
+import type { LibraryView, MediaItem } from "../types";
 import { Artwork } from "../ui/Artwork";
-import { Button } from "../ui/Button";
+import { focusLift, focusRing } from "../ui/Button";
 import { PosterCard, WatchCard } from "../ui/Cards";
-import { Empty } from "../ui/Page";
+import { Icon } from "../ui/Icon";
+import { Empty, Page } from "../ui/Page";
 import { Rail } from "../ui/Rail";
-import { ErrorState, LoadingState } from "../ui/Status";
+import { ErrorState, LoadingState, SkeletonRow } from "../ui/Status";
+import { Press } from "../ui/Press";
 
-function Hero(props: { item: MediaItem }) {
-  // The hub's rows have no overview or genres. The hero shows without them until they arrive.
-  const library = source();
-  const detail = resource(
-    () => props.item.id,
-    (id) => library.detail(id),
-  );
-  const current = () => (detail()?.id === props.item.id ? detail() : undefined);
-  const facts = () =>
-    [
-      props.item.kind === "episode" ? cardSubtitle(props.item) : props.item.year,
-      current()?.officialRating,
-      ...(current()?.genres ?? []),
-    ].filter(Boolean);
-  const playable = () => props.item.kind === "movie" || props.item.kind === "episode";
-
+/** A way into a library, with its newest item as the picture. */
+function LibraryCard(props: { library: LibraryView; newest?: MediaItem }) {
   return (
-    <Artwork art={props.item.art} url={props.item.wideUrl} class="justify-end">
-      <View
-        class="justify-end gap-3 bg-linear-to-t from-background to-transparent pb-6"
-        style={{ minHeight: isCompact() ? 400 : 440, paddingHorizontal: pageInset() }}
+    <Press
+      onPress={() => openLibrary(props.library.id)}
+      class={`group rounded-lg transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 ${focusRing} ${isTv() ? focusLift : ""}`}
+    >
+      <Artwork
+        art={props.newest?.art ?? artFor(props.library.id)}
+        url={props.newest?.wideUrl ?? props.newest?.posterUrl}
+        class="rounded-lg border border-white/10 group-hover:border-white/40"
+        style={{ height: 80 * scale() }}
       >
-        <Text role="header" class="max-w-[640px] text-4xl font-bold leading-tight text-white md:text-5xl md:leading-tight">
-          {cardTitle(props.item)}
-        </Text>
-        <Text class="text-sm font-medium text-foreground">{facts().join(" · ")}</Text>
-        <Text class="line-clamp-3 max-w-[560px] text-base leading-normal text-foreground">
-          {current()?.overview ?? props.item.overview ?? ""}
-        </Text>
-        <View class="mt-1 flex-row flex-wrap items-center gap-3">
-          <If when={playable()}>
-            <Button
-              variant="primary"
-              size="lg"
-              icon="play"
-              label={props.item.resumeMs > 0 ? "Resume" : "Play"}
-              onPress={() => play(props.item)}
-            />
-          </If>
-          <Button
-            variant={playable() ? "secondary" : "primary"}
-            size="lg"
-            icon="info"
-            label="View Details"
-            onPress={() => openItem(props.item)}
-          />
+        <View class="flex-1 flex-row items-end gap-2 bg-black/55 p-3 transition-colors duration-150 group-hover:bg-black/35">
+          <Icon name={libraryIcon[props.library.kind]} class="tint-white" />
+          <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-white">{props.library.name}</Text>
         </View>
-      </View>
-    </Artwork>
-  );
-}
-
-function PosterRail(props: { title: string; items: MediaItem[]; kinds: MediaKind[] }) {
-  const items = () => props.items.filter((item) => props.kinds.includes(item.kind));
-  return (
-    <If when={items().length > 0}>
-      <Rail title={props.title} items={items()} shape={props.kinds.includes("album") ? "square" : "poster"}>
-        {(item) => <PosterCard item={item()} onPress={() => openItem(item())} />}
-      </Rail>
-    </If>
+      </Artwork>
+    </Press>
   );
 }
 
@@ -83,35 +46,62 @@ function WatchRail(props: { title: string; items: MediaItem[] }) {
   );
 }
 
+function LatestRail(props: { library: LibraryView; items: MediaItem[] }) {
+  return (
+    <If when={props.items.length > 0}>
+      <Rail
+        title={`Recently Added in ${props.library.name}`}
+        items={props.items}
+        shape={props.library.kind === "music" ? "square" : "poster"}
+        onOpen={() => openLibrary(props.library.id)}
+      >
+        {(item) => <PosterCard item={item()} onPress={() => openItem(item())} />}
+      </Rail>
+    </If>
+  );
+}
+
+/** What's on the server at a glance: its libraries, what to go on with, and what's new. */
 export function Home() {
   const hub = Hub()!;
-  const recent = () => hub()?.recentlyAdded ?? [];
-  const featured = () => hub()?.continueWatching[0] ?? hub()?.nextUp[0] ?? recent()[0];
+  const libraries = useLibraries();
+  const latest = () => (hub()?.latest ?? []).filter(({ library }) => library.kind !== "live_tv");
+  const newest = (id: string) => latest().find(({ library }) => library.id === id)?.items[0];
 
   return (
-    <If
-      when={hub()}
-      else={
-        <If when={hub.error()} else={<LoadingState label="Loading Home" />}>
-          <ErrorState title="Couldn't load Home" error={hub.error()} onRetry={hub.refetch} />
-        </If>
-      }
-    >
-      <Scroll testID="home" class="flex-1">
-        <If
-          when={featured()}
-          else={<Empty title="Nothing here yet" hint="Add movies, shows or music to the server to see them here." />}
-        >
-          {(item) => <Hero item={item()} />}
-        </If>
-        <View class="gap-8 pb-10 pt-2">
-          <WatchRail title="Continue Watching" items={hub()?.continueWatching ?? []} />
-          <WatchRail title="Next Up" items={hub()?.nextUp ?? []} />
-          <PosterRail title="Recently Added Movies" items={recent()} kinds={["movie"]} />
-          <PosterRail title="Recently Added Shows" items={recent()} kinds={["series", "season", "episode"]} />
-          <PosterRail title="Recently Added Music" items={recent()} kinds={["album"]} />
-        </View>
-      </Scroll>
-    </If>
+    <Page title={isCompact() ? "Home" : undefined}>
+      <If
+        when={hub()}
+        else={
+          <If when={hub.error()} else={
+              <LoadingState label="Loading Home">
+                <SkeletonRow title width={railCardWidth("library")} height={80 * scale()} />
+                <SkeletonRow title width={railCardWidth("wide")} height={railCardWidth("wide") * 0.5625} />
+                <SkeletonRow title width={railCardWidth("poster")} height={railCardWidth("poster") * 1.5} />
+              </LoadingState>
+            }>
+            <ErrorState title="Couldn't load Home" error={hub.error()} onRetry={hub.refetch} />
+          </If>
+        }
+      >
+        <Scroll testID="home" class="flex-1">
+          <View class="pb-10 pt-1" style={{ gap: 24 * scale() }}>
+            <If
+              when={libraries().length > 0}
+              else={<Empty title="No libraries" hint="This account can't see any libraries on the server." />}
+            >
+              <Rail title="My Media" items={libraries()} shape="library">
+                {(library) => <LibraryCard library={library()} newest={newest(library().id)} />}
+              </Rail>
+            </If>
+            <WatchRail title="Continue Watching" items={hub()?.continueWatching ?? []} />
+            <WatchRail title="Next Up" items={hub()?.nextUp ?? []} />
+            <Each of={latest()} key={({ library }) => library.id}>
+              {(row) => <LatestRail library={row().library} items={row().items} />}
+            </Each>
+          </View>
+        </Scroll>
+      </If>
+    </Page>
   );
 }

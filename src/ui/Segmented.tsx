@@ -1,5 +1,6 @@
 import { Text } from "nsh";
 import { Tab, Tabs } from "nsh/base";
+import { useFocusStop } from "../focus";
 import { focusRing } from "./Button";
 
 export interface Option<T extends string> {
@@ -26,9 +27,10 @@ export function Segmented<T extends string>(props: {
       <Each of={props.options} key={(option) => option.value}>
         {(option) => (
           <Tab
+            ref={useFocusStop()}
             selected={props.value === option().value}
             onPress={() => props.onChange(option().value)}
-            class={`group h-10 items-center justify-center rounded-sm px-3 pointer-fine:h-8 ${focusRing} ${props.fill ? "flex-1" : ""}`}
+            class={`group min-h-10 items-center justify-center rounded-sm px-3 pointer-fine:min-h-8 ${focusRing} ${props.fill ? "flex-1" : ""}`}
           >
             <Text class="text-sm font-medium text-muted-foreground group-hover:text-foreground group-selected:text-foreground-strong group-selected:group-hover:text-foreground-strong">
               {option().label}

@@ -12,7 +12,7 @@ export type Route =
   | { name: "libraries" }
   | { name: "library"; id: string }
   | { name: "genre"; genre: string }
-  | { name: "search" }
+  | { name: "search"; text?: string }
   | { name: "settings" }
   | { name: "item"; id: string };
 export type Section = Exclude<Route, { name: "item" | "genre" }>;
@@ -78,6 +78,8 @@ export function openSection(section: Section) {
   else nav.setRoutes([section]);
 }
 
+/** The Search page, which has room for every result. */
+export const openSearch = (text?: string) => nav.setRoutes([{ name: "search", text }]);
 export const openItem = (item: { id: string }) => nav.push({ name: "item", id: item.id });
 export const openGenre = (genre: string) => nav.push({ name: "genre", genre });
 export const openLibrary = (id: string) => nav.push({ name: "library", id });

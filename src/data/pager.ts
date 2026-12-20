@@ -10,7 +10,7 @@ export type PagerQuery = Omit<ItemQuery, "start" | "limit">;
  * Pages of a library or a search, loaded as the user scrolls. A new query keeps
  * the old items until its first page arrives. Answers to an older query are dropped.
  */
-export function createPager(query: () => PagerQuery | null) {
+export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE) {
   const items = signal<MediaItem[]>([]);
   const total = signal(0);
   const state = signal<"idle" | "loading" | "ready">("idle");
@@ -19,7 +19,7 @@ export function createPager(query: () => PagerQuery | null) {
   let run = 0;
   let version = untracked(dataVersion);
 
-  async function load(current: PagerQuery, start: number, limit = PAGE_SIZE) {
+  async function load(current: PagerQuery, start: number, limit = pageSize) {
     const id = ++run;
     batch(() => {
       state.set("loading");
@@ -54,7 +54,7 @@ export function createPager(query: () => PagerQuery | null) {
     version = dataVersion();
     untracked(() => {
       // Refreshing reloads everything already on screen, so the list doesn't shrink under the user.
-      if (current) return void load(current, 0, refresh ? Math.max(PAGE_SIZE, items().length) : PAGE_SIZE);
+      if (current) return void load(current, 0, refresh ? Math.max(pageSize, items().length) : pageSize);
       run++;
       batch(() => {
         items.set([]);

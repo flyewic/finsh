@@ -6,12 +6,16 @@ import { Libraries } from "../screens/Libraries";
 import { Genre, Library } from "../screens/Library";
 import { Search } from "../screens/Search";
 import { Settings } from "../screens/Settings";
-import { dataVersion, Hub, nav, openSection, type Route, source } from "../store";
-import { isCompact } from "../theme";
+import { dataVersion, Hub, invalidateData, nav, openSearch, openSection, rootNav, type Route, source } from "../store";
+import { bindArrows, FocusScope, moveFocus } from "../focus";
+import { isTv, layout } from "../layout";
 import { IconButton } from "../ui/Button";
 import { BottomBar } from "./BottomBar";
-import { useSidebarLinks } from "./sections";
+import { Palette, paletteOpen } from "./Palette";
+import { home, settings, useLibraryLinks } from "./sections";
 import { Sidebar } from "./Sidebar";
+import { NavRail } from "./NavRail";
+import { TopNav } from "./TopNav";
 import { WindowBar } from "./WindowBar";
 
 function Screen(props: { route: Route }) {
@@ -26,7 +30,7 @@ function Screen(props: { route: Route }) {
     case "genre":
       return <Genre genre={route.genre} />;
     case "search":
-      return <Search />;
+      return <Search text={route.text} />;
     case "settings":
       return <Settings />;
     case "item":
@@ -34,15 +38,26 @@ function Screen(props: { route: Route }) {
   }
 }
 
+/** The player isn't open over the shell. */
+const atShell = () => rootNav.routes().length === 1;
+
 const renderRoute = (route: Route) => (
-  <NavPage headerVisible={false} class="flex-1 bg-background" animation={route.name === "item" || route.name === "genre" ? "default" : "none"}>
-    <Screen route={route} />
+  <NavPage
+    headerVisible={false}
+    class="flex-1 bg-background"
+    animation={route.name === "item" || route.name === "genre" ? "default" : "none"}
+  >
+    <FocusScope.Provider value={() => atShell() && nav.routes().at(-1) === route}>
+      <Screen route={route} />
+    </FocusScope.Provider>
   </NavPage>
 );
 
 function Frame() {
-  const links = useSidebarLinks();
-  keymap.bind("mod+k", () => openSection({ name: "search" }));
+  const libraries = useLibraryLinks();
+  const links = () => [home, ...libraries(), settings];
+  keymap.bind("mod+f", () => openSearch());
+  keymap.bind("mod+r", invalidateData);
   keymap.bind("mod+,", () => openSection({ name: "settings" }));
   for (let i = 0; i < 9; i++) {
     keymap.bind(`mod+${i + 1}`, () => {
@@ -51,10 +66,16 @@ function Frame() {
     });
   }
 
+  bindArrows(() => atShell() && !paletteOpen(), moveFocus);
+
   return (
     <View class="flex-1 flex-row bg-background">
-      <If when={!isCompact()}>
+      <Palette />
+      <If when={layout() === "desktop"}>
         <Sidebar />
+      </If>
+      <If when={layout() === "tablet"}>
+        <NavRail />
       </If>
       <View class="min-w-0 flex-1">
         <WindowBar class="px-3">
@@ -62,10 +83,13 @@ function Frame() {
             <IconButton icon="arrowLeft" label="Back" onPress={() => nav.pop()} />
           </If>
         </WindowBar>
+        <If when={isTv()}>
+          <TopNav />
+        </If>
         <NavStack state={nav} class="flex-1">
           {renderRoute}
         </NavStack>
-        <If when={isCompact()}>
+        <If when={layout() === "phone"}>
           <BottomBar />
         </If>
       </View>
@@ -79,7 +103,9 @@ export function Shell() {
   const hub = resource(dataVersion, () => library.home());
   return (
     <Hub.Provider value={hub}>
-      <Frame />
+      <FocusScope.Provider value={atShell}>
+        <Frame />
+      </FocusScope.Provider>
     </Hub.Provider>
   );
 }

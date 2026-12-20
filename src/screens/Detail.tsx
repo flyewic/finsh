@@ -1,8 +1,9 @@
 import { type JSX, platform, resource, safeArea, Scroll, signal, Text, untracked, View } from "nsh";
-import { Avatar, Button as BaseButton } from "nsh/base";
+import { Avatar } from "nsh/base";
 import { clock, episodeCode, percent, plural, runtime } from "../format";
 import { dataVersion, nav, openGenre, openItem, play, source } from "../store";
-import { ASPECT, isCompact, pageInset } from "../theme";
+import { isCompact, isTv, scale } from "../layout";
+import { ASPECT, pageInset } from "../theme";
 import type { ItemDetail, MediaItem, Person, Track } from "../types";
 import { Artwork } from "../ui/Artwork";
 import { Button, focusRing, IconButton } from "../ui/Button";
@@ -13,6 +14,7 @@ import { Rail } from "../ui/Rail";
 import { Segmented } from "../ui/Segmented";
 import { Select } from "../ui/Select";
 import { ErrorState, LoadingState } from "../ui/Status";
+import { Press } from "../ui/Press";
 
 /** More seasons than this go in a drop-down. */
 const MAX_SEASON_TABS = 5;
@@ -20,7 +22,7 @@ const MAX_SEASON_TABS = 5;
 function Section(props: { title: string; children?: JSX.Element }) {
   return (
     <View class="gap-3" style={{ paddingHorizontal: pageInset() }}>
-      <Text role="header" class="text-lg font-semibold text-foreground-strong">
+      <Text role="header" class="text-base font-semibold text-foreground-strong">
         {props.title}
       </Text>
       {props.children}
@@ -66,12 +68,12 @@ type Seasons = ReturnType<typeof createSeasons>;
 
 function EpisodeRow(props: { episode: MediaItem }) {
   return (
-    <BaseButton
+    <Press
       accessibilityLabel={`Play episode ${props.episode.episodeNumber}, ${props.episode.title}`}
       onPress={() => play(props.episode)}
       class={`-mx-2 flex-row items-center gap-4 rounded-lg p-2 hover:bg-accent active:bg-secondary ${focusRing}`}
     >
-      <View style={{ width: isCompact() ? 128 : 176, aspectRatio: ASPECT.wide }}>
+      <View style={{ width: isCompact() ? 128 : 176 * scale(), aspectRatio: ASPECT.wide }}>
         <Artwork
           art={props.episode.art}
           url={props.episode.wideUrl}
@@ -102,7 +104,7 @@ function EpisodeRow(props: { episode: MediaItem }) {
           {(overview) => <Text class="line-clamp-2 text-sm text-foreground">{overview()}</Text>}
         </If>
       </View>
-    </BaseButton>
+    </Press>
   );
 }
 
@@ -203,7 +205,8 @@ function Cast(props: { people: Person[] }) {
             src={person().imageUrl}
             name={person().name}
             accessibilityLabel=""
-            class="size-20 overflow-hidden rounded-full border border-white/10 bg-muted"
+            class="overflow-hidden rounded-full border border-white/10 bg-muted"
+            style={{ width: 80 * scale(), height: 80 * scale() }}
             imageClass="object-cover"
             fallbackClass="items-center justify-center text-lg font-semibold text-muted-foreground"
           />
@@ -221,7 +224,7 @@ function Fact(props: { label: string; value: string }) {
   return (
     <If when={props.value}>
       <View class="flex-row gap-4">
-        <Text class="w-24 text-sm text-muted-foreground">{props.label}</Text>
+        <Text class="text-sm text-muted-foreground" style={{ width: 96 * scale() }}>{props.label}</Text>
         <Text class="flex-1 text-sm text-foreground">{props.value}</Text>
       </View>
     </If>
@@ -236,7 +239,7 @@ function Info(props: { item: ItemDetail }) {
   return (
     <If when={directors() || props.item.studios.length || props.item.audioTracks.length || props.item.subtitleTracks.length}>
       <Section title="Details">
-        <View class="max-w-[680px] gap-2">
+        <View class="gap-2" style={{ maxWidth: 680 * scale() }}>
           <Fact label="Director" value={directors()} />
           <Fact label="Studio" value={props.item.studios.join(", ")} />
           <Fact label="Audio" value={trackList(props.item.audioTracks)} />
@@ -265,16 +268,16 @@ function Loaded(props: { item: ItemDetail }) {
       <Artwork art={props.item.art} url={props.item.wideUrl}>
         <View
           class="flex-row items-end gap-6 bg-linear-to-t from-background to-transparent pb-6"
-          style={{ minHeight: isCompact() ? 320 : 400, paddingHorizontal: pageInset() }}
+          style={{ minHeight: isCompact() ? 320 : isTv() ? 260 * scale() : 400, paddingHorizontal: pageInset() }}
         >
           <If when={!isCompact() && kind !== "episode"}>
-            <View style={{ width: 180, aspectRatio: kind === "album" ? ASPECT.square : ASPECT.poster }}>
+            <View style={{ width: isTv() ? 140 * scale() : 180, aspectRatio: kind === "album" ? ASPECT.square : ASPECT.poster }}>
               <Artwork art={props.item.art} url={poster()} class="flex-1 rounded-lg border border-white/15" />
             </View>
           </If>
           <View class="flex-1 gap-3">
             <If when={kind === "episode" && props.item.subtitle}>
-              <BaseButton
+              <Press
                 role="link"
                 disabled={!props.item.seriesId}
                 accessibilityLabel={`Go to ${props.item.subtitle}`}
@@ -285,7 +288,7 @@ function Loaded(props: { item: ItemDetail }) {
                 <Text class="text-sm font-semibold text-foreground-strong group-hover:underline">
                   {`${props.item.subtitle} · ${episodeCode(props.item)}`}
                 </Text>
-              </BaseButton>
+              </Press>
             </If>
             <Text role="header" class="text-3xl font-bold leading-tight text-white md:text-4xl md:leading-tight">
               {props.item.title}
@@ -319,7 +322,7 @@ function Loaded(props: { item: ItemDetail }) {
 
       <View class="gap-8 pb-12 pt-2">
         <View style={{ paddingHorizontal: pageInset() }}>
-          <View class="max-w-[680px] gap-4">
+          <View class="gap-4" style={{ maxWidth: 680 * scale() }}>
             <If when={target()}>
               {(item) => (
                 <View class="flex-row flex-wrap items-center gap-3">
@@ -330,6 +333,7 @@ function Loaded(props: { item: ItemDetail }) {
                     label={playLabel(item())}
                     onPress={() => play(item())}
                     testID="play"
+                    primary
                   />
                   <If when={item().resumeMs > 0}>
                     <Button size="lg" label="Start Over" onPress={() => play(item(), 0)} />

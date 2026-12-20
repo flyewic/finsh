@@ -1,9 +1,9 @@
 import { Text, View } from "nsh";
-import { Button } from "nsh/base";
 import { focusRing } from "./Button";
 import { Icon, type IconName } from "./Icon";
+import { Press } from "./Press";
 
-const look = "h-6 flex-row items-center gap-1 rounded-sm border border-border-strong bg-card/70 px-2";
+const look = "min-h-6 flex-row items-center gap-1 rounded-sm border border-border-strong bg-card/70 px-2";
 
 /** A small piece of metadata: a rating, a year, a runtime. With `onPress`, a way to more like it. */
 export function Pill(props: {
@@ -16,9 +16,9 @@ export function Pill(props: {
   const text = <Text class="text-xs font-medium text-foreground">{props.label}</Text>;
   if (props.onPress) {
     return (
-      <Button onPress={props.onPress} hitSlop={8} class={`${look} hover:bg-accent active:bg-secondary ${focusRing}`}>
+      <Press onPress={props.onPress} hitSlop={8} class={`${look} hover:bg-accent active:bg-secondary ${focusRing}`}>
         {text}
-      </Button>
+      </Press>
     );
   }
   return (

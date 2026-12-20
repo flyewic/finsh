@@ -35,9 +35,9 @@ Literal colors belong in `theme.json` or an item's `art`. White and black are fi
 
 ## Type, spacing, shape
 
-- System font. 12 for captions, 14 for controls and lists, 16 for body text, 18 for section titles, 24 and up for page and hero titles.
+- System font. 12 for captions, 14 for controls and lists, 16 for body text and section titles, 24 and up for page and details titles.
 - Display sizes (30 and up) need `leading-tight`. Without it descenders are clipped.
-- Spacing is in steps of 4. Page inset is 32, or 16 below 768.
+- Spacing is in steps of 4. Page insets are under Layout.
 - Radius: 4 for pills and segments, 6 for controls, 8 for cards and panels.
 - Borders are 1pt. Only popups get a shadow.
 
@@ -54,11 +54,35 @@ Literal colors belong in `theme.json` or an item's `art`. White and black are fi
 
 ## Layout
 
-- 768 and wider: 216pt sidebar with Home, every library on the server, Search and Settings.
-- Narrower: bottom tab bar with Home, Libraries, Search and Settings.
+`src/layout.ts` picks one of four layouts. Settings and the palette can pin one, which is kept across launches.
+
+| Layout | Automatic when | Navigation | Page inset |
+|---|---|---|---|
+| Phone | Narrower than 768 | Bottom tabs: Home, Libraries, Search, Settings | 16 |
+| Tablet | 768 to 1099, and wider on touch devices | Icon rail with every library | 24 |
+| Desktop | 1100 and wider | Sidebar with search, every library and the account | 32 |
+| TV | The system says it's a TV | One row on top | 48, scaled |
+
+Below 600 every layout gives way to the phone's. Numbers that differ between layouts live in the `metrics` table in `src/theme.ts`.
+
+### TV
+
+- Everything grows with the window (`scale()`), because a TV's width in points says nothing about how far away it is. Text does it through the theme, the rest through `theme.ts`.
+- Arrows move the focus to the nearest control that way (`src/focus.ts`). Sideways stays in the row. Use `Press` for buttons, so the arrows can reach them, and mark a page's main button `primary`.
+- The focused card grows and gets the ring. Cards have no second button.
+- In the player, arrows seek until Down steps into the controls. Up steps back out.
+
+### Everywhere
+
 - Desktop windows hide the system title bar. `WindowBar` takes its place, moves the window, and holds the Back button.
 - Phones put Back over the hero, below the status bar.
 - Touch targets are 44pt or taller. With a mouse, controls shrink to about 36pt.
+
+## Home
+
+An overview, with no featured item. From the top: My Media (a tile for each library), Continue Watching, Next Up, then Recently Added for each library. Empty rows are left out. The first three fit a 1280 × 820 window. A row's title opens its library.
+
+A wide card opens the item's details. The round button on it resumes or plays right away.
 
 ## Filters
 
@@ -67,7 +91,7 @@ Literal colors belong in `theme.json` or an item's `art`. White and black are fi
 
 ## Loading and errors
 
-- A load shows nothing for 250ms, then a spinner (`LoadingState`). Refreshes keep the old content on screen.
+- A load shows nothing for 250ms, then grey blocks in the shape of the content or a spinner (`LoadingState`). Refreshes keep the old content on screen.
 - A failed load says what happened and offers Try Again in place (`ErrorState`).
 - Playback reports progress in the background. A report that fails never interrupts the video.
 
@@ -91,7 +115,15 @@ On Linux, video needs the `gst-plugins-good` and `gst-libav` GStreamer packages.
 
 ## Keyboard
 
-`mod+1` to `mod+9` open the sidebar's rows in order, `mod+k` opens Search and `mod+,` opens Settings. Escape goes back.
+`mod+p` or `mod+k` opens the palette: things to resume, places, actions, layouts, and a live search of the server. Return opens the highlighted row and `mod+o` plays it.
+
+| Key | Action |
+|---|---|
+| `mod+1` to `mod+9` | Home, then the libraries, then Settings |
+| `mod+f` | Search page, with every result |
+| `mod+r` | Refresh |
+| `mod+,` | Settings |
+| `escape` | Back |
 
 ## Motion
 

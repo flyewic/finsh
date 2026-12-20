@@ -12,17 +12,20 @@ import {
   type VideoRef,
   View,
 } from "nsh";
-import { Button as BaseButton, Slider } from "nsh/base";
+import { Slider } from "nsh/base";
 import { currentWindow, isAvailable as hasWindows } from "nsh/desktop";
 import { clock } from "../format";
 import { createPlayback } from "../player/playback";
 import { TrackMenu } from "../player/TrackMenu";
 import { WindowBar } from "../shell/WindowBar";
 import { type PlayRequest, rootNav } from "../store";
-import { isCompact } from "../theme";
+import { bindArrows, moveFocus, releaseFocus } from "../focus";
+import { isCompact, isTv, scale } from "../layout";
+import { pageInset } from "../theme";
 import { Button, focusRing } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
 import { Spinner } from "../ui/Status";
+import { Press } from "../ui/Press";
 
 const HIDE_AFTER_MS = 3000;
 const SKIP_MS = 10_000;
@@ -30,14 +33,15 @@ const NO_SUBTITLES = -1;
 
 function HudButton(props: { icon: IconName; label: string; onPress: () => void; large?: boolean; testID?: string }) {
   return (
-    <BaseButton
+    <Press
       testID={props.testID}
+      primary={props.large}
       accessibilityLabel={props.label}
       onPress={props.onPress}
       class={`items-center justify-center rounded-full hover:bg-white/15 active:bg-white/25 ${focusRing} ${props.large ? "size-16" : "size-11"}`}
     >
       <Icon name={props.icon} class={`tint-white ${props.large ? "size-8" : "size-5"}`} />
-    </BaseButton>
+    </Press>
   );
 }
 
@@ -92,11 +96,34 @@ export function Player(props: { request: PlayRequest }) {
     }
   };
   bind(["space", "k"], playback.togglePaused);
-  bind(["left", "j"], () => playback.skip(-SKIP_MS));
-  bind(["right", "l"], () => playback.skip(SKIP_MS));
+  // A remote has one set of arrows: they seek until Down steps into the controls, and Up steps out.
+  const inControls = signal(false);
+  bind(["left"], () => playback.skip(-SKIP_MS));
+  bind(["right"], () => playback.skip(SKIP_MS));
+  bind(["j"], () => playback.skip(-SKIP_MS));
+  bind(["l"], () => playback.skip(SKIP_MS));
+  if (isTv()) bind(["enter"], playback.togglePaused);
+  bindArrows(
+    () => true,
+    (direction) => {
+      wake();
+      if (direction === "up") {
+        inControls.set(false);
+        releaseFocus();
+      } else if (inControls()) {
+        if (direction !== "down") void moveFocus(direction);
+      } else if (direction === "down") {
+        inControls.set(true);
+        void moveFocus(direction);
+      } else playback.skip(direction === "left" ? -SKIP_MS : SKIP_MS);
+    },
+  );
   bind(["m"], () => muted.set(!muted()));
   if (window) bind(["f"], toggleFullScreen);
   bind(["escape"], () => (window && fullScreen() && !wasFullScreen ? toggleFullScreen() : close()));
+
+  /** Clear of the edges some TVs cut off. */
+  const edge = () => (isTv() ? { paddingHorizontal: pageInset() } : undefined);
 
   const positionMs = () => scrub() ?? playback.positionMs();
   const menuChange = (open: boolean) => {
@@ -151,7 +178,7 @@ export function Player(props: { request: PlayRequest }) {
         {(caption) => (
           <View
             class="pointer-events-none absolute inset-x-0 items-center px-6"
-            style={{ bottom: shown() ? 160 : 48 }}
+            style={{ bottom: (shown() ? 160 : 48) * scale() }}
           >
             <Text
               testID="caption"
@@ -194,7 +221,7 @@ export function Player(props: { request: PlayRequest }) {
         style={{ paddingTop: "env(safe-area-inset-top)" }}
       >
         <WindowBar />
-        <View class="flex-row items-center gap-3 px-3 md:px-5">
+        <View class="flex-row items-center gap-3 px-3 md:px-5" style={edge()}>
           <HudButton icon="arrowLeft" label="Close player" onPress={close} />
           <View class="flex-1">
             <Text role="header" class="truncate text-base font-semibold text-white">
@@ -211,7 +238,11 @@ export function Player(props: { request: PlayRequest }) {
         <View
           testID="player-controls"
           class={`absolute inset-x-0 bottom-0 gap-1 bg-linear-to-t from-black/85 to-transparent px-3 pt-12 transition-opacity duration-200 md:px-5 ${shown() ? "opacity-100" : "pointer-events-none opacity-0"}`}
-          style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 12px)" }}
+          style={
+            isTv()
+              ? { ...edge(), paddingBottom: 24 * scale() }
+              : { paddingBottom: "calc(env(safe-area-inset-bottom) + 12px)" }
+          }
         >
           <If when={playback.message()}>
             {(text) => (
@@ -267,7 +298,7 @@ export function Player(props: { request: PlayRequest }) {
           </View>
           <View class="flex-row items-center">
             <View class="flex-1 flex-row">
-              <If when={platform.desktop && !isCompact()}>
+              <If when={platform.desktop && !isCompact() && !isTv()}>
                 <HudButton
                   icon={muted() ? "volumeOff" : "volume"}
                   label={muted() ? "Unmute" : "Mute"}
@@ -322,7 +353,7 @@ export function Player(props: { request: PlayRequest }) {
                   onOpenChange={menuChange}
                 />
               </If>
-              <If when={window && !isCompact()}>
+              <If when={window && !isCompact() && !isTv()}>
                 <HudButton
                   icon={fullScreen() ? "minimize" : "maximize"}
                   label={fullScreen() ? "Exit full screen" : "Full screen"}

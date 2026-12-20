@@ -1,4 +1,4 @@
-import { mount, View } from "nsh";
+import { effect, mount, setTheme, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Connect } from "./src/screens/Connect";
@@ -6,7 +6,8 @@ import { Player } from "./src/screens/Player";
 import { Shell } from "./src/shell/Shell";
 import { WindowBar } from "./src/shell/WindowBar";
 import { mode, rootNav, type RootRoute } from "./src/store";
-import { TITLE_BAR_HEIGHT } from "./src/theme";
+import { loadLayout } from "./src/layout";
+import { TITLE_BAR_HEIGHT, tvTheme } from "./src/theme";
 
 // The player is a page over the whole shell, so closing it finds the app as it was left.
 const renderRoot = (route: RootRoute) =>
@@ -21,6 +22,8 @@ const renderRoot = (route: RootRoute) =>
   );
 
 function App() {
+  void loadLayout();
+  effect(() => setTheme(tvTheme()));
   return (
     <If
       when={mode() === "signedOut"}
