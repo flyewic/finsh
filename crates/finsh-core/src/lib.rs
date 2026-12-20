@@ -1059,6 +1059,15 @@ pub struct AdminUser {
     pub primary_image_tag: Option<String>,
 }
 
+/// Subset of Jellyfin user policy fields toggled from the admin dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUserPolicyUpdate {
+    /// Whether the user has administrator privileges.
+    pub is_admin: bool,
+    /// Whether the account is disabled.
+    pub is_disabled: bool,
+}
+
 /// Registered client device (`GET /Devices`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminDevice {

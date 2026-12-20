@@ -25,8 +25,9 @@ use std::thread;
 use finsh_core::LinuxGStreamerCaps;
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_core::{
-    ClientIdentity, FavoriteMark, ItemId, LibraryQuery, LibrarySort, MediaKind, PlaybackReport,
-    PlaybackRequest, PlayedMark, SeerrMediaType, ServerId, SortOrder, SubtitleSelection, UserId,
+    AdminUserPolicyUpdate, ClientIdentity, FavoriteMark, ItemId, LibraryQuery, LibrarySort,
+    MediaKind, PlaybackReport, PlaybackRequest, PlayedMark, SeerrMediaType, ServerId, SortOrder,
+    SubtitleSelection, UserId,
 };
 use finsh_core::{DeviceProfile, ServerProfile};
 #[cfg(not(target_arch = "wasm32"))]
@@ -2162,6 +2163,157 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, item_id);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Creates a new Jellyfin user account (`POST /Users/New`).
+    pub async fn admin_create_user_json(
+        this: Instance<Self>,
+        name: String,
+        password: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.create_admin_user(&server, &token, &name, &password) {
+                    Ok(user) => encode_ok(user),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, name, password);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Deletes a Jellyfin user account (`DELETE /Users/{id}`).
+    pub async fn admin_delete_user_json(this: Instance<Self>, user_id: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.delete_admin_user(&server, &token, &UserId(user_id)) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, user_id);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Updates a user's admin/disabled policy (`policy_json`: `{ "is_admin": bool, "is_disabled": bool }`).
+    pub async fn admin_update_user_policy_json(
+        this: Instance<Self>,
+        user_id: String,
+        policy_json: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            let policy: AdminUserPolicyUpdate = match serde_json::from_str(&policy_json) {
+                Ok(p) => p,
+                Err(err) => return encode_err(format!("invalid policy json: {err}")),
+            };
+            offload_blocking(move || {
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.update_admin_user_policy(&server, &token, &UserId(user_id), policy) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, user_id, policy_json);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Resets or sets a user's password (`POST /Users/{id}/Password`).
+    pub async fn admin_reset_user_password_json(
+        this: Instance<Self>,
+        user_id: String,
+        new_password: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.reset_admin_user_password(
+                    &server,
+                    &token,
+                    &UserId(user_id),
+                    &new_password,
+                ) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, user_id, new_password);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Triggers a Jellyfin server shutdown (`POST /System/Shutdown`).
+    pub async fn admin_shutdown_server_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.shutdown_server(&server, &token) {
+                    Ok(()) => encode_ok(true),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = this;
             encode_err("native http client is not available on wasm32")
         }
     }

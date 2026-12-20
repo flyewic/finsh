@@ -563,6 +563,36 @@ mod tests {
         assert!(log_body.contains("Finsh Mock Server started"));
         let users = engine.admin_users().expect("admin users");
         assert_eq!(users.len(), 2);
+        let created = engine
+            .admin_create_user("Charlie", "secret123")
+            .expect("create user");
+        assert_eq!(created.name, "Charlie");
+        assert!(!created.is_admin);
+        engine
+            .admin_update_user_policy(
+                &finsh_core::UserId(created.id.clone()),
+                finsh_core::AdminUserPolicyUpdate {
+                    is_admin: true,
+                    is_disabled: false,
+                },
+            )
+            .expect("promote user");
+        let after_create = engine.admin_users().expect("users after create");
+        assert_eq!(after_create.len(), 3);
+        assert!(
+            after_create
+                .iter()
+                .any(|u| u.id == created.id && u.is_admin)
+        );
+        engine
+            .admin_reset_user_password(&finsh_core::UserId(created.id.clone()), "newpass456")
+            .expect("reset password");
+        engine
+            .admin_delete_user(&finsh_core::UserId(created.id))
+            .expect("delete user");
+        assert_eq!(engine.admin_users().expect("users after delete").len(), 2);
+        engine.admin_restart_server().expect("restart server");
+        engine.admin_shutdown_server().expect("shutdown server");
         let devices = engine.admin_devices().expect("admin devices");
         assert_eq!(devices.len(), 2);
         engine
