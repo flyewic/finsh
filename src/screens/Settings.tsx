@@ -1,9 +1,11 @@
 import { type JSX, Scroll, signal, Text, View } from "nsh";
 import { FinshMeta } from "finsh-native";
 import { errorText } from "../data/bridge";
+import { host } from "../format";
 import { chooseLayout, isCompact, layoutChoice, layoutChoices, scale } from "../layout";
-import { leaveDemo, mode, serverUrl, signOut, username } from "../store";
+import { leaveDemo, mode, openAccounts, otherAccounts, removeAccount, serverUrl, signOut, username } from "../store";
 import { pageInset } from "../theme";
+import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { Page } from "../ui/Page";
@@ -35,11 +37,12 @@ export function Settings() {
   const busy = signal(false);
   const notice = signal("");
 
-  async function leave() {
+
+  async function attempt(action: () => Promise<void>) {
     busy.set(true);
     notice.set("");
     try {
-      await signOut();
+      await action();
     } catch (error) {
       notice.set(errorText(error));
     } finally {
@@ -56,6 +59,27 @@ export function Settings() {
             <View class="h-px bg-border-strong" />
             <Row label="Signed in as" value={demo() ? "Demo" : username()} />
           </Group>
+          <If when={otherAccounts().length > 0}>
+            <Group title="Other Accounts">
+              <Each of={otherAccounts()} key={(saved) => saved.id}>
+                {(saved) => (
+                  <View class="min-h-14 flex-row items-center gap-3 py-2">
+                    <Avatar name={saved().name} url={saved().avatarUrl} size={32 * scale()} />
+                    <View class="min-w-0 flex-1">
+                      <Text class="truncate text-sm font-medium text-foreground-strong">{saved().name}</Text>
+                      <Text class="truncate text-xs text-muted-foreground">{host(saved().serverUrl)}</Text>
+                    </View>
+                    <Button
+                      label="Remove"
+                      accessibilityLabel={`Remove ${saved().name}, ${host(saved().serverUrl)}`}
+                      variant="ghost"
+                      onPress={() => void attempt(() => removeAccount(saved()))}
+                    />
+                  </View>
+                )}
+              </Each>
+            </Group>
+          </If>
           <Group title="Appearance">
             <View class="min-h-11 flex-row flex-wrap items-center justify-between gap-3 py-2">
               <Text class="text-sm text-foreground">Layout</Text>
@@ -72,12 +96,15 @@ export function Settings() {
           <Group title="About">
             <Row label="Version" value={FinshMeta.version()} />
           </Group>
-          <If
-            when={demo()}
-            else={<Button icon="logOut" label="Sign Out" busy={busy()} onPress={leave} class="self-start" />}
-          >
-            <Button icon="logOut" label="Leave Demo" onPress={leaveDemo} class="self-start" />
-          </If>
+          <View class="flex-row flex-wrap gap-3">
+            <Button icon="users" label="Switch Account" onPress={() => openAccounts()} />
+            <If
+              when={demo()}
+              else={<Button icon="logOut" label="Sign Out" busy={busy()} onPress={() => void attempt(signOut)} />}
+            >
+              <Button icon="logOut" label="Leave Demo" onPress={leaveDemo} />
+            </If>
+          </View>
           <If when={notice()}>{(text) => <Notice text={text()} />}</If>
         </View>
       </Scroll>

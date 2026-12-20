@@ -6,7 +6,7 @@ import { Libraries } from "../screens/Libraries";
 import { Genre, Library } from "../screens/Library";
 import { Search } from "../screens/Search";
 import { Settings } from "../screens/Settings";
-import { dataVersion, Hub, invalidateData, nav, openSearch, openSection, rootNav, type Route, source } from "../store";
+import { dataVersion, Hub, invalidateData, nav, openSearch, openSection, rootNav, type Route, source, swapBack } from "../store";
 import { bindArrows, FocusScope, moveFocus } from "../focus";
 import { isTv, layout } from "../layout";
 import { IconButton } from "../ui/Button";
@@ -59,6 +59,9 @@ function Frame() {
   keymap.bind("mod+f", () => openSearch());
   keymap.bind("mod+r", invalidateData);
   keymap.bind("mod+,", () => openSection({ name: "settings" }));
+  keymap.bind("mod+shift+p", () => {
+    if (atShell()) swapBack();
+  });
   for (let i = 0; i < 9; i++) {
     keymap.bind(`mod+${i + 1}`, () => {
       const link = links()[i];
@@ -97,8 +100,13 @@ function Frame() {
   );
 }
 
-/** The open library: sidebar on wide windows, bottom tab bar on narrow ones. */
+/** Another account starts over: nothing of the last one may stay on screen. */
 export function Shell() {
+  return <Each of={[source()]}>{() => <Open />}</Each>;
+}
+
+/** The open library: sidebar on wide windows, bottom tab bar on narrow ones. */
+function Open() {
   const library = source();
   const hub = resource(dataVersion, () => library.home());
   return (

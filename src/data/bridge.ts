@@ -9,9 +9,11 @@ import type {
   LibraryView,
   MediaItem,
   MediaKind,
+  PlayMethod,
   PlaybackPlan,
   PlaybackReport,
-  PlayMethod,
+  PublicUser,
+  SavedAccount,
   Sort,
   Track,
 } from "../types";
@@ -45,6 +47,21 @@ interface WireTrack {
   is_default: boolean;
 }
 
+export interface WirePublicUser {
+  id: string;
+  name: string;
+  primary_image_tag: Maybe<string>;
+  has_password: boolean;
+}
+
+/** A `finsh_core::SessionSummary` too, which has no avatar. */
+export interface WireAccount {
+  server: { id: string; base_url: string };
+  user_id: string;
+  username: string;
+  avatar_tag?: Maybe<string>;
+}
+
 interface WireChapter {
   name: string;
   start_ms: number;
@@ -62,6 +79,7 @@ interface WireDetail {
   people: { id: string; name: string; role: Maybe<string>; kind: string; primary_image_tag: Maybe<string> }[];
   audio_tracks: WireTrack[];
   subtitle_tracks: WireTrack[];
+  provider_ids: Record<string, string>;
   chapters: WireChapter[];
 }
 
@@ -220,6 +238,7 @@ export const toDetail = (wire: WireDetail, images: ImageUrls): ItemDetail => ({
   audioTracks: wire.audio_tracks.map(toTrack),
   subtitleTracks: wire.subtitle_tracks.map(toTrack),
   chapters: wire.chapters.map(toChapter),
+  links: databaseLinks(wire.item.kind, wire.provider_ids),
 });
 
 export const toPlan = (wire: WirePlan): PlaybackPlan => ({
@@ -232,6 +251,55 @@ export const toPlan = (wire: WirePlan): PlaybackPlan => ({
   audioTracks: wire.audio_tracks.map(toTrack),
   subtitleTracks: wire.subtitle_tracks.map(toTrack),
   chapters: wire.chapters.map(toChapter),
+});
+
+const DATABASES: { key: string; label: string; url: (kind: MediaKind, id: string) => string | undefined }[] = [
+  { key: "imdb", label: "IMDb", url: (_, id) => `https://www.imdb.com/title/${id}/` },
+  {
+    key: "tmdb",
+    label: "TMDB",
+    url: (kind, id) =>
+      kind === "movie" || kind === "series"
+        ? `https://www.themoviedb.org/${kind === "movie" ? "movie" : "tv"}/${id}`
+        : undefined,
+  },
+  {
+    key: "tvdb",
+    label: "TheTVDB",
+    url: (kind, id) =>
+      kind === "movie" || kind === "series" ? `https://thetvdb.com/dereferrer/${kind}/${id}` : undefined,
+  },
+];
+
+/** Links for the databases an item has an id in. Servers differ in how they write the names. */
+export function databaseLinks(kind: MediaKind, ids: Record<string, string>): ItemDetail["links"] {
+  const known = new Map(Object.entries(ids).map(([key, id]) => [key.toLowerCase(), id]));
+  return DATABASES.flatMap(({ key, label, url }) => {
+    const id = known.get(key);
+    const link = id ? url(kind, encodeURIComponent(id)) : undefined;
+    return link ? [{ label, url: link }] : [];
+  });
+}
+
+const avatarUrl = (server: string, userId: string, tag: Maybe<string>) =>
+  tag
+    ? `${server}/Users/${encodeURIComponent(userId)}/Images/Primary?tag=${encodeURIComponent(tag)}&maxWidth=${AVATAR_WIDTH * 2}`
+    : undefined;
+
+export const toPublicUser = (wire: WirePublicUser, server: string): PublicUser => ({
+  id: wire.id,
+  name: wire.name,
+  avatarUrl: avatarUrl(server, wire.id, wire.primary_image_tag),
+  hasPassword: wire.has_password,
+});
+
+export const toAccount = (wire: WireAccount): SavedAccount => ({
+  id: `${wire.server.id}:${wire.user_id}`,
+  serverId: wire.server.id,
+  userId: wire.user_id,
+  name: wire.username,
+  serverUrl: wire.server.base_url,
+  avatarUrl: avatarUrl(wire.server.base_url, wire.user_id, wire.avatar_tag),
 });
 
 /** A `finsh_core::PlaybackReport`. Its positions are whole milliseconds. */

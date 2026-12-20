@@ -41,6 +41,8 @@ const tvSize = (size: Size) =>
 
 export function Button(props: {
   label: string;
+  /** Says more than `label` where several buttons share one. */
+  accessibilityLabel?: string;
   onPress: () => void;
   variant?: Variant;
   size?: Size;
@@ -56,6 +58,7 @@ export function Button(props: {
     <Press
       testID={props.testID}
       primary={props.primary}
+      accessibilityLabel={props.accessibilityLabel}
       busy={props.busy}
       disabled={props.busy}
       onPress={props.onPress}

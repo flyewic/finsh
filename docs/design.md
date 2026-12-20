@@ -84,6 +84,15 @@ An overview, with no featured item. From the top: My Media (a tile for each libr
 
 A wide card opens the item's details. The round button on it resumes or plays right away.
 
+## Accounts
+
+- "Who's watching?" (`Accounts`) lists every saved sign-in, on any server. It opens from the sidebar, Settings and the palette, and at launch when nobody is signed in.
+- The order accounts were last used in is stored. The last two are one press away in the sidebar, the last one in the tablet rail, and the palette lists three. `Ctrl+Shift+P` flips to the account before this one. On phones and TVs the portrait opens the list.
+- A saved sign-in that expired opens the form, filled in.
+- Switching needs no password and starts over on Home. The shell is built anew, so nothing of the last account stays.
+- Signing out forgets that account. The others stay.
+- The sign-in form shows the people the server lists. Someone without a password is signed in right away.
+
 ## Filters
 
 - Libraries narrow to All, Unwatched or Watched. Music has no watched filter.

@@ -1,19 +1,42 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, resource, Scroll, signal, Text, type InputRef, View } from "nsh";
 import { FinshMeta } from "finsh-native";
 import { Cancelled } from "../data/auth";
 import { errorText } from "../data/bridge";
-import { serverUrl, signInWithPassword, signInWithQuickConnect, startDemo } from "../store";
-import { Button } from "../ui/Button";
+import { type ConnectPrefill, publicUsers, serverUrl, signInWithPassword, signInWithQuickConnect, startDemo } from "../store";
+import type { PublicUser } from "../types";
+import { Avatar } from "../ui/Avatar";
+import { Button, focusRing } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Notice } from "../ui/Notice";
+import { Press } from "../ui/Press";
 import { Spinner } from "../ui/Status";
 import { Segmented } from "../ui/Segmented";
 
 type Method = "password" | "quick";
+const TYPING_PAUSE_MS = 400;
 
-export function Connect() {
-  const url = signal(serverUrl());
-  const user = signal("");
+/** The people the server shows on its sign-in page. `null` while there's no server to ask. */
+function useUsers(url: () => string) {
+  const asked = signal("");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ask = (wait = TYPING_PAUSE_MS) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => asked.set(url()), wait);
+  };
+  ask(0);
+  cleanup(() => clearTimeout(timer));
+  // Servers can hide their users, and half an address has none. The form works either way.
+  const users = resource(
+    () => asked() || null,
+    async (server) => ({ server, list: await publicUsers(server).catch(() => []) }),
+  );
+  return { ask, list: () => (users()?.server === url() ? users()!.list : []) };
+}
+
+/** Signs in to a server. `onBack` leaves without doing so. */
+export function Connect(props: { prefill?: ConnectPrefill; onBack?: () => void }) {
+  const url = signal(props.prefill?.serverUrl ?? serverUrl());
+  const user = signal(props.prefill?.username ?? "");
   const password = signal("");
   const method = signal<Method>("password");
   const urlError = signal("");
@@ -22,6 +45,16 @@ export function Connect() {
   const busy = signal(false);
 
   const normalized = () => FinshMeta.normalizeServerUrl(url());
+  const users = useUsers(normalized);
+  let passwordField: InputRef | undefined;
+
+  function pick(person: PublicUser) {
+    user.set(person.name);
+    userError.set("");
+    password.set("");
+    if (person.hasPassword) passwordField?.focus();
+    else signIn();
+  }
 
   const code = signal("");
   let attempt: AbortController | undefined;
@@ -84,6 +117,7 @@ export function Connect() {
             onChange={(value) => {
               if (busy()) cancel(); // That attempt was for another server.
               url.set(value);
+              users.ask();
               urlError.set("");
             }}
             hint={normalized() && normalized() !== url() ? `Connects to ${normalized()}` : undefined}
@@ -141,6 +175,23 @@ export function Connect() {
             }
           >
             <View class="gap-4">
+              <If when={users.list().length > 0}>
+                <View role="group" accessibilityLabel="People on this server" class="flex-row flex-wrap gap-2">
+                  <Each of={users.list()} key={(person) => person.id}>
+                    {(person) => (
+                      <Press
+                        selected={user() === person().name}
+                        disabled={busy()}
+                        onPress={() => pick(person())}
+                        class={`w-[84px] items-center gap-1.5 rounded-lg p-2 hover:bg-accent active:bg-secondary selected:bg-accent ${focusRing}`}
+                      >
+                        <Avatar name={person().name} url={person().avatarUrl} size={48} />
+                        <Text class="w-full truncate text-center text-xs font-medium text-foreground">{person().name}</Text>
+                      </Press>
+                    )}
+                  </Each>
+                </View>
+              </If>
               <Field
                 testID="username"
                 label="Username"
@@ -154,6 +205,7 @@ export function Connect() {
               />
               <Field
                 testID="password"
+                inputRef={(node) => (passwordField = node)}
                 label="Password"
                 value={password()}
                 onChange={(value) => password.set(value)}
@@ -167,11 +219,22 @@ export function Connect() {
 
           <If when={notice()}>{(text) => <Notice text={text()} />}</If>
 
-          <View class="h-px bg-border-strong" />
-          <View class="gap-2">
-            <Button icon="eye" label="Demo Preview" onPress={startDemo} />
-            <Text class="text-center text-xs text-muted-foreground">Browse a sample library without a server</Text>
-          </View>
+          <If
+            when={props.onBack}
+            else={
+              <View class="gap-6">
+                <View class="h-px bg-border-strong" />
+                <View class="gap-2">
+                  <Button icon="eye" label="Demo Preview" onPress={startDemo} />
+                  <Text class="text-center text-xs text-muted-foreground">
+                    Browse a sample library without a server
+                  </Text>
+                </View>
+              </View>
+            }
+          >
+            <Button label="Back" onPress={() => props.onBack?.()} />
+          </If>
         </View>
       </View>
     </Scroll>

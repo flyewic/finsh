@@ -1,11 +1,11 @@
-import { batch, context, type Resource, signal } from "nsh";
+import { batch, computed, context, type Resource, signal, Storage } from "nsh";
 import { createNavStack } from "nsh/base";
 import { FinshSession } from "finsh-native";
 import { passwordSignIn, quickConnect } from "./data/auth";
-import { call, liveSource } from "./data/bridge";
+import { BridgeError, call, errorText, liveSource, toAccount, toPublicUser, type WireAccount, type WirePublicUser } from "./data/bridge";
 import { demoSource } from "./data/demo";
 import type { Source } from "./data/source";
-import type { HomeHub, MediaItem } from "./types";
+import type { HomeHub, MediaItem, SavedAccount } from "./types";
 
 export type Route =
   | { name: "home" }
@@ -24,7 +24,15 @@ export interface PlayRequest {
   subtitle?: string;
   startMs: number;
 }
-export type RootRoute = { name: "shell" } | { name: "player"; request: PlayRequest };
+export interface ConnectPrefill {
+  serverUrl: string;
+  username: string;
+}
+export type RootRoute =
+  | { name: "shell" }
+  | { name: "player"; request: PlayRequest }
+  | { name: "accounts"; notice?: string }
+  | { name: "connect"; prefill?: ConnectPrefill };
 
 const session = new FinshSession();
 
@@ -102,22 +110,124 @@ function enter(next: Account) {
     nav.setRoutes([{ name: "home" }]);
     account.set(next);
   });
+  void loadAccounts();
 }
+
+const savedAccounts = signal<SavedAccount[]>([]);
+const activeId = signal<string | null>(null);
+const RECENT_KEY = "recent-accounts";
+/** Account ids, the last used first. */
+const recent = signal<string[]>([]);
+
+/** Every saved sign-in, across servers, the last used first. */
+export const accounts = computed(() => {
+  const order = recent();
+  const rank = (saved: SavedAccount) => (order.includes(saved.id) ? order.indexOf(saved.id) : order.length);
+  return [...savedAccounts()].sort((a, b) => rank(a) - rank(b));
+});
+/** The accounts to swap to, the one before this first. */
+export const otherAccounts = () => accounts().filter((saved) => !isActive(saved));
+
+async function loadRecent() {
+  try {
+    const ids: unknown = JSON.parse((await Storage.getItem(RECENT_KEY)) ?? "[]");
+    if (Array.isArray(ids)) recent.set(ids.filter((id) => typeof id === "string"));
+  } catch {
+    // Without it the order is the backend's.
+  }
+}
+
+function remember(id: string) {
+  if (recent()[0] === id) return;
+  recent.set([id, ...recent().filter((other) => other !== id)]);
+  Storage.setItem(RECENT_KEY, JSON.stringify(recent())).catch(() => {});
+}
+export const isActive = (saved: SavedAccount) => mode() === "signedIn" && saved.id === activeId();
+
+let recentLoaded: Promise<void> | undefined;
+/** Reads the saved sign-ins. Without them there's still the sign-in form, so a failure stays quiet. */
+export async function loadAccounts() {
+  recentLoaded ??= loadRecent();
+  try {
+    await recentLoaded;
+    const list = (await call<WireAccount[]>(session.listAccountsJson())).map(toAccount);
+    batch(() => {
+      savedAccounts.set(list);
+      // The session only tells its name and address.
+      const same = list.filter((saved) => saved.serverUrl === session.serverUrl && saved.name === session.username);
+      if (!same.some((saved) => saved.id === activeId())) activeId.set(same[0]?.id ?? null);
+      const id = activeId();
+      if (id && mode() === "signedIn") remember(id);
+    });
+  } catch {
+    savedAccounts.set([]);
+  }
+}
+
+export const openAccounts = (notice?: string) => rootNav.push({ name: "accounts", notice });
+/** The sign-in form, over whatever is open. */
+export const openConnect = (prefill?: ConnectPrefill) => rootNav.push({ name: "connect", prefill });
+
+export async function switchAccount(saved: SavedAccount) {
+  await call(session.switchAccountJson(saved.serverId, saved.userId));
+  activeId.set(saved.id);
+  enter(readAccount());
+}
+
+/** The saved sign-in no longer works: what the form needs to renew it. */
+export const expired = (error: unknown) => error instanceof BridgeError && error.detail === "not signed in";
+export const prefillFor = (saved: SavedAccount): ConnectPrefill => ({
+  serverUrl: saved.serverUrl,
+  username: saved.name,
+});
+
+/** Switches from anywhere in the app, and goes where a failure can be dealt with. */
+export async function swapTo(saved: SavedAccount) {
+  try {
+    await switchAccount(saved);
+  } catch (error) {
+    if (expired(error)) openConnect(prefillFor(saved));
+    else openAccounts(errorText(error));
+  }
+}
+
+/** Back to the account used before this one. */
+export function swapBack() {
+  const last = otherAccounts()[0];
+  if (last) void swapTo(last);
+  else openAccounts();
+}
+
+export async function removeAccount(saved: SavedAccount) {
+  const active = isActive(saved);
+  await call(session.removeAccountJson(saved.serverId, saved.userId));
+  if (active) enter(readAccount());
+  else await loadAccounts();
+}
+
+/** Who the server lets its sign-in page show. Servers can hide everyone. */
+export const publicUsers = async (url: string) =>
+  (await call<WirePublicUser[]>(session.getPublicUsersJson(url))).map((user) => toPublicUser(user, url));
+
+/** The signed-in account, to come back to when adding another is cancelled. */
+const current = () => (mode() === "signedIn" ? savedAccounts().find(isActive) : undefined);
 
 export const startDemo = () => enter({ mode: "demo", source: demoSource() });
 export const leaveDemo = () => enter({ mode: "signedOut" });
 
 export async function signInWithPassword(url: string, user: string, password: string, abort: AbortSignal) {
-  await passwordSignIn(session, url, user, password, abort);
+  await passwordSignIn(session, url, user, password, abort, current());
   enter(readAccount());
 }
 
 export async function signInWithQuickConnect(url: string, onCode: (code: string) => void, abort: AbortSignal) {
-  await quickConnect(session, url, onCode, abort);
+  await quickConnect(session, url, onCode, abort, current());
   enter(readAccount());
 }
 
+/** Signs out of the open account and forgets it. The other saved ones stay. */
 export async function signOut() {
   await call(session.signOut());
+  activeId.set(null);
   enter(readAccount());
 }

@@ -128,3 +128,43 @@ test("the next launch is still signed in", async () => {
   await second.press("role:button[Sign Out]");
   await second.waitFor("text:Connect a Jellyfin server");
 });
+
+test("accounts switch without a password, and the last one stays a press away", async () => {
+  const app = await signIn();
+  await app.press("id:sidebar >> role:button[Movies]");
+  await app.press("id:sidebar >> role:button[Switch Account]");
+  await app.press("role:button[Add Account]");
+  // The server's own list of people. Kids has no password.
+  await app.waitFor("label:People on this server >> role:button[Kids]");
+  await app.press("label:People on this server >> role:button[Kids]");
+  await app.waitFor("label:My Media");
+  await app.waitFor("id:sidebar >> role:button[Switch to ada]");
+  expect(app.shows("id:sidebar >> role:button[Switch to Kids]")).toBe(false);
+
+  await app.press("id:sidebar >> role:button[Switch Account]");
+  await app.press("role:button[/^ada,/]");
+  await app.waitFor("label:My Media");
+  await app.waitFor("id:sidebar >> role:button[Switch to Kids]");
+  expect(app.shows("id:sidebar >> role:button[Switch to ada]")).toBe(false);
+
+  // The shortcut flips between the last two, and a restart keeps who was last.
+  await app.keyboard.press("mod+shift+p");
+  await app.waitFor("id:sidebar >> role:button[Switch to ada]");
+  await app.press("id:sidebar >> role:button[Switch to ada]");
+  await app.waitFor("id:sidebar >> role:button[Switch to Kids]");
+  const again = await open("../App.tsx", { platform: "linux", width: 1280, height: 820, storage: app.storage() });
+  await again.waitFor("id:sidebar >> role:button[Switch to Kids]");
+  expect(again.texts()).toContain("ada");
+
+  // Signing out of one leaves the other.
+  await app.press("id:sidebar >> role:button[Settings]");
+  expect(app.shows("role:button[/^Remove Kids/]")).toBe(true);
+  await app.press("role:button[Sign Out]");
+  await app.waitFor("id:accounts");
+  expect(app.shows("role:button[/^ada,/]")).toBe(false);
+  await app.press("role:button[/^Kids,/]");
+  await app.waitFor("label:My Media");
+  await app.press("id:sidebar >> role:button[Settings]");
+  await app.press("role:button[Sign Out]");
+  await app.waitFor("id:server-url");
+});

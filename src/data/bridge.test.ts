@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { BridgeError, decode, errorText, reportJson, toItem, toPlan } from "./bridge";
+import { BridgeError, databaseLinks, decode, errorText, reportJson, toAccount, toItem, toPlan } from "./bridge";
 
 const images = {
   primary: (id: string, tag: string, width: number) => `primary/${id}/${tag}/${width}`,
@@ -76,4 +76,23 @@ test("reports carry whole milliseconds in the bridge's field names", () => {
     audio_stream_index: 1,
     subtitle_stream_index: null,
   });
+});
+
+test("database links follow the kind and skip what can't be linked", () => {
+  const ids = { Imdb: "tt2543164", TMDB: "329865", Zap2It: "x" };
+  expect(databaseLinks("movie", ids)).toEqual([
+    { label: "IMDb", url: "https://www.imdb.com/title/tt2543164/" },
+    { label: "TMDB", url: "https://www.themoviedb.org/movie/329865" },
+  ]);
+  expect(databaseLinks("series", { Tmdb: "95396" })[0]!.url).toBe("https://www.themoviedb.org/tv/95396");
+  expect(databaseLinks("episode", { Tmdb: "1", Tvdb: "2" })).toEqual([]);
+  expect(databaseLinks("movie", { Imdb: "../a?b" })[0]!.url).toBe("https://www.imdb.com/title/..%2Fa%3Fb/");
+});
+
+test("accounts are told apart by server and user", () => {
+  const wire = { server: { id: "s", base_url: "https://a.example" }, user_id: "u", username: "Ada", avatar_tag: "t" };
+  const account = toAccount(wire);
+  expect(account.id).toBe("s:u");
+  expect(account.avatarUrl).toBe("https://a.example/Users/u/Images/Primary?tag=t&maxWidth=320");
+  expect(toAccount({ ...wire, avatar_tag: null }).avatarUrl).toBe(undefined);
 });

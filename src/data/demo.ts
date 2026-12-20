@@ -152,6 +152,7 @@ export function demoSource(): Source {
         audioTracks: video ? audioTracks : [],
         subtitleTracks: video ? subtitleTracks : [],
         chapters: video ? chapters : [],
+        links: [],
       };
     },
     async seasons(id) {

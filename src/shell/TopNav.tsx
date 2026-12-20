@@ -4,6 +4,7 @@ import { currentSection, openSection, sameSection } from "../store";
 import { pageInset } from "../theme";
 import { focusRing } from "../ui/Button";
 import { Press } from "../ui/Press";
+import { AccountButton } from "./AccountButton";
 import { home, linkKey, search, settings, useLibraryLinks } from "./sections";
 
 /** A TV's navigation: one row above the page, so Up always leads to it. */
@@ -31,6 +32,7 @@ export function TopNav() {
               </Press>
             )}
           </Each>
+          <AccountButton nav size={28 * scale()} />
         </View>
       </Scroll>
     </View>

@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { Text, type InputRef, View } from "nsh";
 import { Input, type InputProps } from "nsh/base";
 
 /** A labelled text input with an optional hint or error line under it. */
@@ -14,11 +14,13 @@ export function Field(props: {
   keyboardType?: InputProps["keyboardType"];
   autoComplete?: InputProps["autoComplete"];
   testID?: string;
+  inputRef?: (ref: InputRef) => void;
 }) {
   return (
     <View class="gap-1.5">
       <Text class="text-sm font-medium text-foreground">{props.label}</Text>
       <Input
+        ref={props.inputRef}
         testID={props.testID}
         accessibilityLabel={props.label}
         accessibilityState={{ invalid: !!props.error }}
