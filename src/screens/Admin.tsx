@@ -1,0 +1,543 @@
+import { type JSX, openUrl, resource, signal, Text, View } from "nsh";
+import type { AdminDashboard, AdminScheduledTask } from "../data/admin";
+import { errorText } from "../data/bridge";
+import { clock } from "../format";
+import { admin } from "../integrations";
+import { scale } from "../layout";
+import { pageInset } from "../theme";
+import { Button } from "../ui/Button";
+import { Notice } from "../ui/Notice";
+import { Empty, Page } from "../ui/Page";
+import { Segmented } from "../ui/Segmented";
+import { ErrorState, LoadingState } from "../ui/Status";
+
+type AdminTab = "overview" | "tasks" | "libraries" | "plugins";
+
+function Group(props: { title: string; detail?: string; children?: JSX.Element }) {
+  return (
+    <View class="gap-2">
+      <View class="flex-row items-baseline justify-between gap-2">
+        <Text role="header" class="text-sm font-semibold text-muted-foreground">
+          {props.title}
+        </Text>
+        <If when={props.detail}>{(detail) => <Text class="text-xs text-muted-foreground">{detail()}</Text>}</If>
+      </View>
+      <View class="rounded-lg border border-border-strong bg-card px-4">{props.children}</View>
+    </View>
+  );
+}
+
+function StatRow(props: { label: string; value: string }) {
+  return (
+    <View class="min-h-11 flex-row items-center justify-between gap-4 py-2">
+      <Text class="text-sm text-foreground">{props.label}</Text>
+      <Text class="shrink text-right text-sm text-muted-foreground">{props.value}</Text>
+    </View>
+  );
+}
+
+function Badge(props: { label: string; tone?: "default" | "primary" | "success" | "warning" | "destructive" }) {
+  const toneClass =
+    props.tone === "primary"
+      ? "text-primary"
+      : props.tone === "success"
+        ? "text-success"
+        : props.tone === "warning"
+          ? "text-warning"
+          : props.tone === "destructive"
+            ? "text-destructive"
+            : "text-muted-foreground";
+  return (
+    <View class="rounded-sm bg-muted px-2 py-0.5">
+      <Text class={`text-xs font-medium ${toneClass}`}>{props.label}</Text>
+    </View>
+  );
+}
+
+function groupTasksByCategory(tasks: AdminScheduledTask[]): [string, AdminScheduledTask[]][] {
+  const map = new Map<string, AdminScheduledTask[]>();
+  for (const task of tasks) {
+    const list = map.get(task.category) ?? [];
+    list.push(task);
+    map.set(task.category, list);
+  }
+  return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
+}
+
+function OverviewTab(props: {
+  data: AdminDashboard;
+  busy: boolean;
+  onScanAll: () => void;
+  onRestart: () => void;
+  onStopSession: (id: string) => void;
+}) {
+  const confirmRestart = signal(false);
+  const playing = () => props.data.sessions.filter((s) => s.nowPlayingTitle);
+  return (
+    <View class="gap-6">
+      <Group title="Server">
+        <StatRow label="Name" value={props.data.capabilities.serverName} />
+        <View class="h-px bg-border-strong" />
+        <StatRow label="Version" value={props.data.capabilities.serverVersion || "Unknown"} />
+        <If when={props.data.capabilities.operatingSystem}>
+          {(os) => (
+            <View>
+              <View class="h-px bg-border-strong" />
+              <StatRow label="Host OS" value={os()} />
+            </View>
+          )}
+        </If>
+        <View class="h-px bg-border-strong" />
+        <View class="flex-row flex-wrap items-center gap-2 py-3">
+          <Button
+            variant="primary"
+            icon="refresh"
+            label="Scan All Libraries"
+            busy={props.busy}
+            onPress={props.onScanAll}
+          />
+          <If when={props.data.capabilities.canRestart}>
+            <If
+              when={confirmRestart()}
+              else={
+                <Button
+                  variant="ghost"
+                  label="Restart Server"
+                  busy={props.busy}
+                  onPress={() => confirmRestart.set(true)}
+                />
+              }
+            >
+              <View class="flex-row items-center gap-2">
+                <Button
+                  label="Confirm Restart"
+                  busy={props.busy}
+                  onPress={() => {
+                    confirmRestart.set(false);
+                    props.onRestart();
+                  }}
+                />
+                <Button variant="ghost" label="Cancel" onPress={() => confirmRestart.set(false)} />
+              </View>
+            </If>
+          </If>
+        </View>
+      </Group>
+
+      <Group title="Active Sessions" detail={`${playing().length} playing · ${props.data.sessions.length} connected`}>
+        <If
+          when={props.data.sessions.length > 0}
+          else={
+            <View class="py-4">
+              <Text class="text-sm text-muted-foreground">No active client sessions.</Text>
+            </View>
+          }
+        >
+          <Each of={props.data.sessions} key={(s) => s.id}>
+            {(s, index) => (
+              <View>
+                <If when={index() > 0}>
+                  <View class="h-px bg-border-strong" />
+                </If>
+                <View class="min-h-14 flex-row items-center gap-3 py-3">
+                  <View class="min-w-0 flex-1 gap-0.5">
+                    <View class="flex-row items-center gap-2">
+                      <Text class="truncate text-sm font-medium text-foreground-strong">
+                        {s().userName ?? "Guest"} · {s().deviceName}
+                      </Text>
+                      <Badge label={s().client} />
+                    </View>
+                    <If
+                      when={s().nowPlayingTitle}
+                      else={<Text class="text-xs text-muted-foreground">Idle</Text>}
+                    >
+                      {(title) => (
+                        <View class="flex-row flex-wrap items-center gap-2">
+                          <Text class="truncate text-xs text-foreground">
+                            {s().isPaused ? "Paused: " : "Playing: "}
+                            {title()}
+                            {s().nowPlayingSubtitle ? ` (${s().nowPlayingSubtitle})` : ""}
+                          </Text>
+                          <If when={s().playMethod}>
+                            {(method) => (
+                              <Badge
+                                label={method()}
+                                tone={method() === "Transcode" ? "warning" : "success"}
+                              />
+                            )}
+                          </If>
+                          <If when={s().runtimeMs}>
+                            {(dur) => (
+                              <Text class="text-xs tabular-nums text-muted-foreground">
+                                {clock(s().positionMs)} / {clock(dur())}
+                              </Text>
+                            )}
+                          </If>
+                        </View>
+                      )}
+                    </If>
+                  </View>
+                  <If when={s().nowPlayingTitle}>
+                    <Button
+                      variant="ghost"
+                      label="Stop"
+                      busy={props.busy}
+                      onPress={() => props.onStopSession(s().id)}
+                    />
+                  </If>
+                </View>
+              </View>
+            )}
+          </Each>
+        </If>
+      </Group>
+
+      <Group title="Recent Activity" detail={`${props.data.activity.length} entries`}>
+        <If
+          when={props.data.activity.length > 0}
+          else={
+            <View class="py-4">
+              <Text class="text-sm text-muted-foreground">No recent activity logged.</Text>
+            </View>
+          }
+        >
+          <Each of={props.data.activity} key={(entry) => String(entry.id)}>
+            {(entry, index) => (
+              <View>
+                <If when={index() > 0}>
+                  <View class="h-px bg-border-strong" />
+                </If>
+                <View class="gap-0.5 py-2.5">
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="min-w-0 flex-1 truncate text-sm text-foreground-strong">{entry().name}</Text>
+                    <Badge
+                      label={entry().severity}
+                      tone={
+                        entry().severity === "Error"
+                          ? "destructive"
+                          : entry().severity === "Warning"
+                            ? "warning"
+                            : "default"
+                      }
+                    />
+                  </View>
+                  <If when={entry().shortOverview}>
+                    {(ov) => <Text class="text-xs text-muted-foreground">{ov()}</Text>}
+                  </If>
+                </View>
+              </View>
+            )}
+          </Each>
+        </If>
+      </Group>
+    </View>
+  );
+}
+
+function TasksTab(props: {
+  tasks: AdminScheduledTask[];
+  busy: boolean;
+  onStart: (id: string) => void;
+  onStop: (id: string) => void;
+}) {
+  const groups = () => groupTasksByCategory(props.tasks);
+  return (
+    <If
+      when={groups().length > 0}
+      else={<Empty title="No scheduled tasks" hint="This server didn't return any scheduled tasks." />}
+    >
+      <View class="gap-6">
+        <Each of={groups()} key={([category]) => category}>
+          {(group) => (
+            <Group title={group()[0]} detail={`${group()[1].length} tasks`}>
+              <Each of={group()[1]} key={(task) => task.id}>
+                {(task, index) => (
+                  <View>
+                    <If when={index() > 0}>
+                      <View class="h-px bg-border-strong" />
+                    </If>
+                    <View class="min-h-14 flex-row items-center gap-3 py-3">
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <View class="flex-row items-center gap-2">
+                          <Text class="truncate text-sm font-medium text-foreground-strong">{task().name}</Text>
+                          <If when={task().state === "Running"}>
+                            <Badge
+                              label={
+                                task().currentProgressPercent !== undefined
+                                  ? `Running ${Math.round(task().currentProgressPercent!)}%`
+                                  : "Running"
+                              }
+                              tone="primary"
+                            />
+                          </If>
+                        </View>
+                        <If when={task().description}>
+                          {(desc) => <Text class="text-xs text-muted-foreground">{desc()}</Text>}
+                        </If>
+                        <If when={task().lastExecutionStatus && task().state !== "Running"}>
+                          <Text class="text-xs text-muted-foreground">
+                            Last run: {task().lastExecutionStatus}
+                          </Text>
+                        </If>
+                      </View>
+                      <If
+                        when={task().state === "Running"}
+                        else={
+                          <Button
+                            label="Run"
+                            busy={props.busy}
+                            onPress={() => props.onStart(task().id)}
+                          />
+                        }
+                      >
+                        <Button
+                          variant="ghost"
+                          label="Stop"
+                          busy={props.busy}
+                          onPress={() => props.onStop(task().id)}
+                        />
+                      </If>
+                    </View>
+                  </View>
+                )}
+              </Each>
+            </Group>
+          )}
+        </Each>
+      </View>
+    </If>
+  );
+}
+
+function LibrariesTab(props: { data: AdminDashboard; busy: boolean; onScanAll: () => void }) {
+  return (
+    <View class="gap-6">
+      <Group title="Configured Libraries" detail={`${props.data.libraries.length} libraries`}>
+        <If
+          when={props.data.libraries.length > 0}
+          else={
+            <View class="py-4">
+              <Text class="text-sm text-muted-foreground">No virtual folders returned.</Text>
+            </View>
+          }
+        >
+          <Each of={props.data.libraries} key={(lib) => lib.itemId ?? lib.name}>
+            {(lib, index) => (
+              <View>
+                <If when={index() > 0}>
+                  <View class="h-px bg-border-strong" />
+                </If>
+                <View class="gap-1 py-3">
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="text-sm font-medium text-foreground-strong">{lib().name}</Text>
+                    <View class="flex-row items-center gap-1.5">
+                      <If when={lib().collectionType}>{(ct) => <Badge label={ct()} />}</If>
+                      <If when={lib().refreshStatus}>
+                        {(st) => (
+                          <Badge
+                            label={
+                              st() === "Active" && lib().refreshProgress !== undefined
+                                ? `Scanning ${Math.round(lib().refreshProgress!)}%`
+                                : st()
+                            }
+                            tone={st() === "Active" ? "primary" : "default"}
+                          />
+                        )}
+                      </If>
+                    </View>
+                  </View>
+                  <If when={lib().locations.length > 0}>
+                    <Text class="text-xs text-muted-foreground">{lib().locations.join(" · ")}</Text>
+                  </If>
+                </View>
+              </View>
+            )}
+          </Each>
+        </If>
+        <View class="h-px bg-border-strong" />
+        <View class="py-3">
+          <Button
+            variant="primary"
+            icon="refresh"
+            label="Scan All Libraries"
+            busy={props.busy}
+            onPress={props.onScanAll}
+          />
+        </View>
+      </Group>
+    </View>
+  );
+}
+
+function PluginsTab(props: { data: AdminDashboard }) {
+  return (
+    <View class="gap-6">
+      <If when={props.data.capabilities.pluginPages.length > 0}>
+        <Group
+          title="Discovered Admin Pages"
+          detail={`${props.data.capabilities.pluginPages.length} from server`}
+        >
+          <Each of={props.data.capabilities.pluginPages} key={(page) => page.name}>
+            {(page, index) => (
+              <View>
+                <If when={index() > 0}>
+                  <View class="h-px bg-border-strong" />
+                </If>
+                <View class="min-h-14 flex-row items-center gap-3 py-2.5">
+                  <View class="min-w-0 flex-1 gap-0.5">
+                    <Text class="truncate text-sm font-medium text-foreground-strong">{page().displayName}</Text>
+                    <Text class="truncate text-xs text-muted-foreground">
+                      {page().menuSection ? `Section: ${page().menuSection}` : "Plugin configuration"}
+                    </Text>
+                  </View>
+                  <Button
+                    label="Open in Web"
+                    onPress={() => void openUrl(page().webUrl).catch(() => {})}
+                  />
+                </View>
+              </View>
+            )}
+          </Each>
+        </Group>
+      </If>
+
+      <Group title="Installed Plugins" detail={`${props.data.plugins.length} plugins`}>
+        <If
+          when={props.data.plugins.length > 0}
+          else={
+            <View class="py-4">
+              <Text class="text-sm text-muted-foreground">No plugins installed.</Text>
+            </View>
+          }
+        >
+          <Each of={props.data.plugins} key={(p) => p.id}>
+            {(p, index) => (
+              <View>
+                <If when={index() > 0}>
+                  <View class="h-px bg-border-strong" />
+                </If>
+                <View class="gap-0.5 py-3">
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground-strong">
+                      {p().name}
+                    </Text>
+                    <View class="flex-row items-center gap-1.5">
+                      <Badge label={`v${p().version}`} />
+                      <Badge
+                        label={p().status}
+                        tone={p().status === "Active" ? "success" : "warning"}
+                      />
+                    </View>
+                  </View>
+                  <If when={p().description}>
+                    {(desc) => <Text class="text-xs text-muted-foreground">{desc()}</Text>}
+                  </If>
+                </View>
+              </View>
+            )}
+          </Each>
+        </If>
+      </Group>
+    </View>
+  );
+}
+
+export function Admin() {
+  const tab = signal<AdminTab>("overview");
+  const refreshTick = signal(0);
+  const busy = signal(false);
+  const notice = signal("");
+  const board = resource(refreshTick, () => admin.dashboard(25));
+
+  const reload = () => refreshTick.update((n) => n + 1);
+
+  async function runAction(label: string, fn: () => Promise<void>) {
+    busy.set(true);
+    notice.set("");
+    try {
+      await fn();
+      notice.set(label);
+      reload();
+    } catch (err) {
+      notice.set(errorText(err));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  return (
+    <Page
+      testID="admin-screen"
+      title="Admin"
+      detail={board()?.capabilities.serverName}
+      corner={<Button variant="ghost" icon="refresh" label="Refresh" onPress={reload} />}
+      tools={
+        <Segmented
+          label="Admin section"
+          options={[
+            { value: "overview", label: "Overview" },
+            { value: "tasks", label: "Tasks" },
+            { value: "libraries", label: "Libraries" },
+            { value: "plugins", label: "Plugins" },
+          ]}
+          value={tab()}
+          onChange={tab.set}
+        />
+      }
+    >
+      <If when={board.error()}>
+        {(err) => <ErrorState title="Couldn't load admin dashboard" error={err()} onRetry={reload} />}
+      </If>
+      <If when={board.loading() && !board()}>
+        <LoadingState label="Loading admin dashboard" />
+      </If>
+      <If when={board()}>
+        {(data) => (
+          <View
+            class="gap-4 pb-10"
+            style={{ maxWidth: 820 * scale() + pageInset() * 2, paddingHorizontal: pageInset() }}
+          >
+            <If when={notice()}>{(msg) => <Notice text={msg()} />}</If>
+            <If
+              when={data().capabilities.isAdmin}
+              else={
+                <Empty
+                  title="Administrator access required"
+                  hint="Sign in with a Jellyfin administrator account to manage this server."
+                />
+              }
+            >
+              <If when={tab() === "overview"}>
+                <OverviewTab
+                  data={data()}
+                  busy={busy()}
+                  onScanAll={() => void runAction("Library scan started.", () => admin.refreshLibraries())}
+                  onRestart={() => void runAction("Server restart requested.", () => admin.restartServer())}
+                  onStopSession={(id) => void runAction("Stop sent to session.", () => admin.stopSession(id))}
+                />
+              </If>
+              <If when={tab() === "tasks"}>
+                <TasksTab
+                  tasks={data().tasks}
+                  busy={busy()}
+                  onStart={(id) => void runAction("Scheduled task started.", () => admin.startTask(id))}
+                  onStop={(id) => void runAction("Stop requested for task.", () => admin.stopTask(id))}
+                />
+              </If>
+              <If when={tab() === "libraries"}>
+                <LibrariesTab
+                  data={data()}
+                  busy={busy()}
+                  onScanAll={() => void runAction("Library scan started.", () => admin.refreshLibraries())}
+                />
+              </If>
+              <If when={tab() === "plugins"}>
+                <PluginsTab data={data()} />
+              </If>
+            </If>
+          </View>
+        )}
+      </If>
+    </Page>
+  );
+}

@@ -1,5 +1,6 @@
-// The services next to Jellyfin: Seerr for requests, and rating sites. Both belong to the open account.
+// The services next to Jellyfin: Seerr for requests, rating sites, and server admin capabilities.
 import { signal } from "nsh";
+import { adminApi, type AdminCapabilities } from "./data/admin";
 import {
   externalRatings,
   type RatingKeys,
@@ -19,12 +20,16 @@ import type { ItemDetail, SeerrStatus, SeerrTitle } from "./types";
 const NO_KEYS: RatingKeys = { tvdb: false, mdblist: false };
 const account = signal<SeerrAccount | null>(null);
 const keys = signal<RatingKeys>(NO_KEYS);
+const adminCaps = signal<AdminCapabilities | null>(null);
 /** What was requested here, until the lists load again. */
 const requested = signal<Record<string, SeerrStatus>>({});
 
 /** The Seerr sign-in, or `null` without one. */
 export const seerrUser = () => account();
 export const savedRatingKeys = () => keys();
+export const adminCapabilities = () => adminCaps();
+export const isAdmin = () => !!adminCaps()?.isAdmin;
+export const admin = adminApi(session);
 export const seerr = seerrApi(session);
 export const seerrStatusOf = (title: SeerrTitle): SeerrStatus => requested()[title.id] ?? title.status;
 
@@ -34,15 +39,18 @@ export async function loadIntegrations() {
   const id = ++run;
   account.set(null);
   keys.set(NO_KEYS);
+  adminCaps.set(null);
   requested.set({});
   if (mode() !== "signedIn") return;
-  const [user, saved] = await Promise.all([
+  const [user, saved, caps] = await Promise.all([
     seerrAccount(session).catch(() => null),
     ratingKeys(session).catch(() => NO_KEYS),
+    admin.capabilities().catch(() => null),
   ]);
   if (id !== run) return;
   account.set(user);
   keys.set(saved);
+  adminCaps.set(caps);
 }
 
 export async function connectSeerr(url: string, login: SeerrLogin) {
