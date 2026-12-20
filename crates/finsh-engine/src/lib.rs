@@ -10,9 +10,10 @@ use finsh_api::{
     trickplay_tile_url,
 };
 use finsh_core::{
-    ClientIdentity, HomeHub, ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem, PagedResult,
-    PlaybackPlan, PlaybackReport, PlaybackRequest, PlaybackState, QuickConnectState, ServerInfo,
-    ServerProfile, SessionSummary,
+    AccountProfile, ClientIdentity, HomeHub, ItemDetail, ItemId, LibraryLatest, LibraryQuery,
+    LibraryView, MediaItem, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest,
+    PlaybackState, PublicUser, QuickConnectState, ServerId, ServerInfo, ServerProfile,
+    SessionSummary, UserId, account_vault_key,
 };
 use finsh_player::{MediaPlayer, MockPlayer, PlaybackSource, PlayerError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -161,6 +162,75 @@ where
         Ok(self.api.get_public_info(server)?)
     }
 
+    /// Lists publicly visible user profiles on `server` (`GET /Users/Public`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Api`] if the server is unreachable or invalid.
+    pub fn get_public_users(&self, server: &ServerProfile) -> Result<Vec<PublicUser>, EngineError> {
+        Ok(self.api.get_public_users(server)?)
+    }
+
+    /// Lists all saved multi-server / multi-profile accounts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if reading from local store fails.
+    pub fn list_accounts(&self) -> Result<Vec<AccountProfile>, EngineError> {
+        Ok(self.store.list_accounts()?)
+    }
+
+    /// Switches the active session to a previously saved account `(server_id, user_id)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::NotSignedIn`] if the account or its stored token is missing.
+    pub fn switch_account(
+        &mut self,
+        server_id: &ServerId,
+        user_id: &UserId,
+    ) -> Result<SessionSummary, EngineError> {
+        let accounts = self.store.list_accounts()?;
+        let account = accounts
+            .into_iter()
+            .find(|acc| acc.server.id == *server_id && acc.user_id == *user_id)
+            .ok_or(EngineError::NotSignedIn)?;
+        let summary = account.to_session_summary();
+        let has_token = self.read_session_token(&summary)?.is_some();
+        if !has_token {
+            return Err(EngineError::NotSignedIn);
+        }
+        self.store.save_active_session(Some(&summary))?;
+        self.session = Some(summary.clone());
+        self.player.stop();
+        Ok(summary)
+    }
+
+    /// Removes a saved account and its stored token; signs out if it was the active session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if vault or store deletion fails.
+    pub fn remove_account(
+        &mut self,
+        server_id: &ServerId,
+        user_id: &UserId,
+    ) -> Result<(), EngineError> {
+        let key = account_vault_key(server_id, user_id);
+        self.vault.delete(&key)?;
+        self.store.remove_account(server_id, user_id)?;
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.server.id == *server_id && s.user_id == *user_id)
+        {
+            self.session = None;
+            self.store.save_active_session(None)?;
+            self.player.stop();
+        }
+        Ok(())
+    }
+
     /// Restores the last persisted session from local store + vault, if a token is still present.
     ///
     /// # Errors
@@ -170,10 +240,7 @@ where
         let Some(summary) = self.store.load_active_session()? else {
             return Ok(None);
         };
-        let has_token = self
-            .vault
-            .get(&summary.server.id.0)?
-            .is_some_and(|tok| !tok.is_empty());
+        let has_token = self.read_session_token(&summary)?.is_some();
         if !has_token {
             self.store.save_active_session(None)?;
             return Ok(None);
@@ -194,13 +261,19 @@ where
         password: &str,
     ) -> Result<SessionSummary, EngineError> {
         let auth = self.api.authenticate_by_name(&server, username, password)?;
-        self.vault.put(&server.id.0, &auth.access_token)?;
-        self.store.upsert_server(server.clone())?;
         let summary = SessionSummary {
-            server,
+            server: server.clone(),
             user_id: auth.user_id,
             username: auth.username,
         };
+        self.vault.put(&summary.vault_key(), &auth.access_token)?;
+        self.store.upsert_server(server)?;
+        self.store.upsert_account(AccountProfile {
+            server: summary.server.clone(),
+            user_id: summary.user_id.clone(),
+            username: summary.username.clone(),
+            avatar_tag: None,
+        })?;
         self.store.save_active_session(Some(&summary))?;
         self.session = Some(summary.clone());
         Ok(summary)
@@ -242,13 +315,19 @@ where
         secret: &str,
     ) -> Result<SessionSummary, EngineError> {
         let auth = self.api.authenticate_quick_connect(&server, secret)?;
-        self.vault.put(&server.id.0, &auth.access_token)?;
-        self.store.upsert_server(server.clone())?;
         let summary = SessionSummary {
-            server,
+            server: server.clone(),
             user_id: auth.user_id,
             username: auth.username,
         };
+        self.vault.put(&summary.vault_key(), &auth.access_token)?;
+        self.store.upsert_server(server)?;
+        self.store.upsert_account(AccountProfile {
+            server: summary.server.clone(),
+            user_id: summary.user_id.clone(),
+            username: summary.username.clone(),
+            avatar_tag: None,
+        })?;
         self.store.save_active_session(Some(&summary))?;
         self.session = Some(summary.clone());
         Ok(summary)
@@ -261,7 +340,10 @@ where
     /// Returns [`EngineError`] if clearing token or session fails.
     pub fn sign_out(&mut self) -> Result<(), EngineError> {
         if let Some(session) = self.session.take() {
+            self.vault.delete(&session.vault_key())?;
             self.vault.delete(&session.server.id.0)?;
+            self.store
+                .remove_account(&session.server.id, &session.user_id)?;
         }
         self.store.save_active_session(None)?;
         self.player.stop();
@@ -308,7 +390,20 @@ where
         let next_up = self.api.get_next_up(&server, &token, &user_id, row_limit)?;
         let recently_added = self
             .api
-            .get_latest_items(&server, &token, &user_id, row_limit)?;
+            .get_latest_items(&server, &token, &user_id, None, row_limit)?;
+        let mut latest_by_library = Vec::new();
+        for library in &libraries {
+            if let Ok(items) =
+                self.api
+                    .get_latest_items(&server, &token, &user_id, Some(&library.id), row_limit)
+                && !items.is_empty()
+            {
+                latest_by_library.push(LibraryLatest {
+                    library: library.clone(),
+                    items,
+                });
+            }
+        }
         self.store
             .save_library_views(&server.id, libraries.clone())?;
         self.store
@@ -318,6 +413,7 @@ where
             continue_watching,
             next_up,
             recently_added,
+            latest_by_library,
         })
     }
 
@@ -477,13 +573,24 @@ where
         self.player.state()
     }
 
-    fn active_credentials(
-        &self,
-    ) -> Result<(ServerProfile, finsh_core::UserId, String), EngineError> {
+    fn read_session_token(&self, session: &SessionSummary) -> Result<Option<String>, EngineError> {
+        if let Some(tok) = self.vault.get(&session.vault_key())?
+            && !tok.is_empty()
+        {
+            return Ok(Some(tok));
+        }
+        if let Some(legacy) = self.vault.get(&session.server.id.0)?
+            && !legacy.is_empty()
+        {
+            return Ok(Some(legacy));
+        }
+        Ok(None)
+    }
+
+    fn active_credentials(&self) -> Result<(ServerProfile, UserId, String), EngineError> {
         let session = self.session.as_ref().ok_or(EngineError::NotSignedIn)?;
         let token = self
-            .vault
-            .get(&session.server.id.0)?
+            .read_session_token(session)?
             .ok_or(EngineError::NotSignedIn)?;
         Ok((session.server.clone(), session.user_id.clone(), token))
     }
@@ -509,6 +616,15 @@ mod tests {
                 version: "10.10.3".to_owned(),
                 quick_connect_enabled: true,
             })
+        }
+
+        fn get_public_users(&self, _server: &ServerProfile) -> Result<Vec<PublicUser>, ApiError> {
+            Ok(vec![PublicUser {
+                id: UserId("u-1".to_owned()),
+                name: "alice".to_owned(),
+                primary_image_tag: None,
+                has_password: true,
+            }])
         }
 
         fn authenticate_by_name(
@@ -597,6 +713,7 @@ mod tests {
             _server: &ServerProfile,
             _access_token: &str,
             _user_id: &UserId,
+            _parent_id: Option<&ItemId>,
             _limit: usize,
         ) -> Result<Vec<MediaItem>, ApiError> {
             Ok(vec![sample_movie()])
@@ -636,6 +753,7 @@ mod tests {
                 audio_tracks: vec![],
                 subtitle_tracks: vec![],
                 chapters: vec![],
+                provider_ids: std::collections::BTreeMap::new(),
             })
         }
 

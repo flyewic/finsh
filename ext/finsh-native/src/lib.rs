@@ -11,16 +11,22 @@ use std::future::Future;
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 use std::pin::Pin;
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+use std::process::Command;
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
 use std::task::{Context, Poll, Waker};
 #[cfg(not(target_arch = "wasm32"))]
 use std::thread;
 
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+use finsh_core::LinuxGStreamerCaps;
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_core::{
     ClientIdentity, ItemId, LibraryQuery, LibrarySort, MediaKind, PlaybackReport, PlaybackRequest,
-    SortOrder, SubtitleSelection,
+    ServerId, SortOrder, SubtitleSelection, UserId,
 };
 use finsh_core::{DeviceProfile, ServerProfile};
 #[cfg(not(target_arch = "wasm32"))]
@@ -107,6 +113,36 @@ where
         }
     });
     BlockingFuture { slot }
+}
+
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+fn linux_gstreamer_caps() -> LinuxGStreamerCaps {
+    static CAPS: OnceLock<LinuxGStreamerCaps> = OnceLock::new();
+    *CAPS.get_or_init(|| {
+        let has = |element: &str| {
+            Command::new("gst-inspect-1.0")
+                .arg(element)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        LinuxGStreamerCaps {
+            qtdemux: has("qtdemux"),
+            matroskademux: has("matroskademux"),
+            hevc: has("avdec_h265") || has("vah265dec"),
+            flac: has("flacdec"),
+        }
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn device_profile_for_host(platform: &str) -> DeviceProfile {
+    #[cfg(target_os = "linux")]
+    if platform == "linux" {
+        return DeviceProfile::for_linux(linux_gstreamer_caps());
+    }
+    DeviceProfile::for_platform(platform)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -262,6 +298,133 @@ impl FinshSession {
     #[getter]
     pub fn is_signed_in(&self) -> bool {
         self.meta.lock().is_ok_and(|meta| meta.username.is_some())
+    }
+
+    /// Lists publicly visible users on `raw_url` (`GET /Users/Public`) for profile-picker sign-in.
+    pub async fn get_public_users_json(this: Instance<Self>, raw_url: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let profile = match ServerProfile::new("probe", "Server", raw_url) {
+                    Ok(p) => p,
+                    Err(err) => return encode_err(err.to_string()),
+                };
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.get_public_users(&profile) {
+                    Ok(users) => encode_ok(users),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, raw_url);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Lists all saved multi-server / multi-profile accounts as JSON.
+    pub async fn list_accounts_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            offload_blocking(move || {
+                let Ok(guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.list_accounts() {
+                    Ok(accounts) => encode_ok(accounts),
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = this;
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Switches the active session to a previously saved account `(server_id, user_id)`.
+    pub async fn switch_account_json(
+        this: Instance<Self>,
+        server_id: String,
+        user_id: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            let meta = clone_meta(&this);
+            offload_blocking(move || {
+                let Ok(mut guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.switch_account(&ServerId(server_id), &UserId(user_id)) {
+                    Ok(summary) => {
+                        if let Ok(mut m) = meta.lock() {
+                            m.server = Some(summary.server.clone());
+                            m.username = Some(summary.username.clone());
+                        }
+                        encode_ok(summary)
+                    }
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, server_id, user_id);
+            encode_err("native http client is not available on wasm32")
+        }
+    }
+
+    /// Removes a saved account and its token; signs out if it was active.
+    pub async fn remove_account_json(
+        this: Instance<Self>,
+        server_id: String,
+        user_id: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(engine) = clone_engine(&this) else {
+                return encode_err("native engine unavailable");
+            };
+            let meta = clone_meta(&this);
+            offload_blocking(move || {
+                let Ok(mut guard) = engine.lock() else {
+                    return encode_err("engine lock poisoned");
+                };
+                match guard.remove_account(&ServerId(server_id), &UserId(user_id)) {
+                    Ok(()) => {
+                        if guard.session().is_none()
+                            && let Ok(mut m) = meta.lock()
+                        {
+                            m.username = None;
+                        }
+                        encode_ok(true)
+                    }
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, server_id, user_id);
+            encode_err("native http client is not available on wasm32")
+        }
     }
 
     /// Probes a Jellyfin server's public metadata (`GET /System/Info/Public`).
@@ -742,7 +905,7 @@ impl FinshSession {
                 };
                 let request = PlaybackRequest {
                     item_id: ItemId(item_id),
-                    device_profile: DeviceProfile::for_platform(&platform),
+                    device_profile: device_profile_for_host(&platform),
                     start_position_ms: start_ms,
                     audio_stream_index: u32::try_from(audio_index).ok(),
                     subtitle_selection,

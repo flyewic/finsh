@@ -6,7 +6,8 @@ mod http;
 
 use finsh_core::{
     ItemDetail, ItemId, LibraryQuery, LibraryView, MediaItem, PagedResult, PlaybackPlan,
-    PlaybackReport, PlaybackRequest, QuickConnectState, ServerInfo, ServerProfile, UserId,
+    PlaybackReport, PlaybackRequest, PublicUser, QuickConnectState, ServerInfo, ServerProfile,
+    UserId,
 };
 use thiserror::Error;
 
@@ -46,6 +47,13 @@ pub trait JellyfinClient {
     ///
     /// Returns [`ApiError`] on transport or protocol errors.
     fn get_public_info(&self, server: &ServerProfile) -> Result<ServerInfo, ApiError>;
+
+    /// Lists publicly visible users on `server` (`GET /Users/Public`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] on transport or protocol errors.
+    fn get_public_users(&self, server: &ServerProfile) -> Result<Vec<PublicUser>, ApiError>;
 
     /// Authenticates a user with username and password.
     ///
@@ -127,7 +135,7 @@ pub trait JellyfinClient {
         limit: usize,
     ) -> Result<Vec<MediaItem>, ApiError>;
 
-    /// Lists recently added items for `user_id`.
+    /// Lists recently added items for `user_id` (optionally scoped to `parent_id` library).
     ///
     /// # Errors
     ///
@@ -137,6 +145,7 @@ pub trait JellyfinClient {
         server: &ServerProfile,
         access_token: &str,
         user_id: &UserId,
+        parent_id: Option<&ItemId>,
         limit: usize,
     ) -> Result<Vec<MediaItem>, ApiError>;
 

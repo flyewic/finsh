@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use finsh_core::{
     ChapterInfo, DeviceProfile, ItemDetail, ItemId, LibraryKind, LibraryView, MediaItem, MediaKind,
-    PagedResult, PersonInfo, PlayMethod, PlaybackPlan, PlaybackReport, PlaybackRequest,
+    PagedResult, PersonInfo, PlayMethod, PlaybackPlan, PlaybackReport, PlaybackRequest, PublicUser,
     QuickConnectState, ServerId, ServerInfo, ServerProfile, SubtitleSelection, TrackInfo, UserId,
     ms_to_ticks, ticks_to_ms,
 };
@@ -66,6 +66,29 @@ impl From<AuthenticationResultDto> for AuthResult {
             user_id: UserId(dto.user.id),
             username: dto.user.name,
             access_token: dto.access_token,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct PublicUserDto {
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) primary_image_tag: Option<String>,
+    #[serde(default)]
+    pub(crate) has_password: bool,
+}
+
+impl From<PublicUserDto> for PublicUser {
+    fn from(dto: PublicUserDto) -> Self {
+        Self {
+            id: UserId(dto.id),
+            name: dto.name,
+            primary_image_tag: dto.primary_image_tag,
+            has_password: dto.has_password,
         }
     }
 }
@@ -148,6 +171,8 @@ pub(crate) struct BaseItemDto {
     pub(crate) media_streams: Vec<MediaStreamDto>,
     #[serde(default)]
     pub(crate) chapters: Vec<ChapterDto>,
+    #[serde(default)]
+    pub(crate) provider_ids: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -345,6 +370,7 @@ impl BaseItemDto {
                 start_ms: ticks_to_ms(ch.start_position_ticks),
             })
             .collect();
+        let provider_ids = self.provider_ids.clone();
         let item = self.into_media_item();
 
         ItemDetail {
@@ -360,6 +386,7 @@ impl BaseItemDto {
             audio_tracks,
             subtitle_tracks,
             chapters,
+            provider_ids,
         }
     }
 }
@@ -424,6 +451,10 @@ pub(crate) struct TranscodingProfileDto {
     pub(crate) audio_codec: &'static str,
     pub(crate) protocol: &'static str,
     pub(crate) context: &'static str,
+    pub(crate) max_audio_channels: &'static str,
+    pub(crate) min_segments: u32,
+    pub(crate) segment_length: u32,
+    pub(crate) break_on_non_key_frames: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -451,6 +482,10 @@ impl From<&DeviceProfile> for DeviceProfileDto {
                 audio_codec: "aac,mp3",
                 protocol: "hls",
                 context: "Streaming",
+                max_audio_channels: "2",
+                min_segments: 1,
+                segment_length: 6,
+                break_on_non_key_frames: true,
             }],
             subtitle_profiles: profile
                 .subtitle_formats

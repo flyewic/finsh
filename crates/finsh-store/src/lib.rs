@@ -5,7 +5,9 @@ mod sqlite;
 
 use std::collections::BTreeMap;
 
-use finsh_core::{LibraryView, MediaItem, ServerId, ServerProfile, SessionSummary};
+use finsh_core::{
+    AccountProfile, LibraryView, MediaItem, ServerId, ServerProfile, SessionSummary, UserId,
+};
 use thiserror::Error;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -84,12 +86,34 @@ pub trait CacheStore {
     ///
     /// Returns [`StoreError`] if reading fails.
     fn load_active_session(&self) -> Result<Option<SessionSummary>, StoreError>;
+
+    /// Inserts or updates a saved multi-profile / multi-server account.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if persistence fails.
+    fn upsert_account(&mut self, account: AccountProfile) -> Result<(), StoreError>;
+
+    /// Lists all saved accounts across all configured servers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if reading fails.
+    fn list_accounts(&self) -> Result<Vec<AccountProfile>, StoreError>;
+
+    /// Removes a saved account by `(server_id, user_id)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if deletion fails.
+    fn remove_account(&mut self, server_id: &ServerId, user_id: &UserId) -> Result<(), StoreError>;
 }
 
 /// Deterministic in-memory [`CacheStore`] used in unit tests and web fallback.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryStore {
     servers: BTreeMap<String, ServerProfile>,
+    accounts: BTreeMap<String, AccountProfile>,
     views: BTreeMap<String, Vec<LibraryView>>,
     resume_items: BTreeMap<String, Vec<MediaItem>>,
     active_session: Option<SessionSummary>,
@@ -149,5 +173,20 @@ impl CacheStore for MemoryStore {
 
     fn load_active_session(&self) -> Result<Option<SessionSummary>, StoreError> {
         Ok(self.active_session.clone())
+    }
+
+    fn upsert_account(&mut self, account: AccountProfile) -> Result<(), StoreError> {
+        self.accounts.insert(account.vault_key(), account);
+        Ok(())
+    }
+
+    fn list_accounts(&self) -> Result<Vec<AccountProfile>, StoreError> {
+        Ok(self.accounts.values().cloned().collect())
+    }
+
+    fn remove_account(&mut self, server_id: &ServerId, user_id: &UserId) -> Result<(), StoreError> {
+        self.accounts
+            .remove(&finsh_core::account_vault_key(server_id, user_id));
+        Ok(())
     }
 }
