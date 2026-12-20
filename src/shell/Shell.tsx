@@ -1,4 +1,4 @@
-import { keymap, resource, untracked, View } from "nsh";
+import { keymap, platform, resource, untracked, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
 import { Detail } from "../screens/Detail";
 import { Discover } from "../screens/Discover";
@@ -68,6 +68,21 @@ const renderRoute = (route: Route) => (
   </NavPage>
 );
 
+function PageBar(props: { class?: string }) {
+  return (
+    <WindowBar class={`px-3 ${props.class ?? ""}`}>
+      <If when={nav.routes().length > 1}>
+        <IconButton
+          icon="arrowLeft"
+          label="Back"
+          onPress={() => nav.pop()}
+          class="hover:bg-foreground-strong/15"
+        />
+      </If>
+    </WindowBar>
+  );
+}
+
 function Frame() {
   const libraries = useLibraryLinks();
   const links = () => [home, ...libraries(), settings];
@@ -96,17 +111,18 @@ function Frame() {
         <NavRail />
       </If>
       <View class="min-w-0 flex-1">
-        <WindowBar class="px-3">
-          <If when={nav.routes().length > 1}>
-            <IconButton icon="arrowLeft" label="Back" onPress={() => nav.pop()} />
-          </If>
-        </WindowBar>
         <If when={isTv()}>
+          <PageBar />
           <TopNav />
         </If>
         <NavStack state={nav} class="flex-1">
           {renderRoute}
         </NavStack>
+        {/* Pages scroll up to the window's edge. The shade keeps the window's buttons readable over them. */}
+        <If when={platform.desktop && !isTv()}>
+          <View class="pointer-events-none absolute inset-x-0 top-0 h-16 bg-linear-to-b from-background/90 to-transparent" />
+          <PageBar class="absolute inset-x-0 top-0" />
+        </If>
         <If when={layout() === "phone"}>
           <BottomBar />
         </If>

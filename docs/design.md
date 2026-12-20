@@ -75,6 +75,9 @@ Below 600 every layout gives way to the phone's. Numbers that differ between lay
 ### Everywhere
 
 - Desktop windows hide the system title bar. `WindowBar` takes its place, moves the window, and holds the Back button.
+- On desktops, pages scroll behind the title bar and pictures reach the window's top edge. `PageHeader` starts below it, and a light shade keeps the window's buttons readable.
+- A button without text needs a `hint` on its `Press`, plus `keys` when a shortcut does the same. It shows after the mouse has rested there for half a second.
+- Use `Dropdown` (or `Select`) for lists. On Linux it and the hints draw inside the window, because GTK themes can frame and squash NSH's own popups.
 - Phones put Back over the hero, below the status bar.
 - Touch targets are 44pt or taller. With a mouse, controls shrink to about 36pt.
 
@@ -133,6 +136,7 @@ On Linux, video needs the `gst-plugins-good` and `gst-libav` GStreamer packages.
 | `space`, `k` | Play or pause |
 | `left`, `j` / `right`, `l` | Back or forward 10 seconds |
 | `m` | Mute |
+| `i` | Stream info: how the video is sent, its size, tracks, stalls and address |
 | `s` | Skip the intro, recap or credits |
 | `f` | Full screen |
 | `escape` | Closes the menu, then full screen, then the player |

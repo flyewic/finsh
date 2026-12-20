@@ -1,4 +1,4 @@
-import { cleanup, resource, Scroll, signal, View } from "nsh";
+import { cleanup, resource, signal, View } from "nsh";
 import type { Feed } from "../data/seerr";
 import { unique } from "../data/seerr";
 import { seerr } from "../integrations";
@@ -116,6 +116,7 @@ export function Discover(props: { text?: string }) {
   }
   return (
     <Page
+      testID="discover"
       title="Discover"
       tools={
         <SearchField
@@ -128,27 +129,25 @@ export function Discover(props: { text?: string }) {
         />
       }
     >
-      <Scroll testID="discover" class="flex-1">
-        <View class="gap-8 pb-12 pt-1">
-          <Each of={[query()]} key={(value) => value}>
-            {(value) => (
-              <If
-                when={value()}
-                else={
-                  <View class="gap-8">
-                    <Row title="Requests" load={seerr.requests} quiet />
-                    <Each of={feeds} key={({ feed }) => feed}>
-                      {(row) => <Row title={row().title} load={() => seerr.discover(row().feed)} />}
-                    </Each>
-                  </View>
-                }
-              >
-                <Results text={value()} />
-              </If>
-            )}
-          </Each>
-        </View>
-      </Scroll>
+      <View class="gap-8 pb-12 pt-1">
+        <Each of={[query()]} key={(value) => value}>
+          {(value) => (
+            <If
+              when={value()}
+              else={
+                <View class="gap-8">
+                  <Row title="Requests" load={seerr.requests} quiet />
+                  <Each of={feeds} key={({ feed }) => feed}>
+                    {(row) => <Row title={row().title} load={() => seerr.discover(row().feed)} />}
+                  </Each>
+                </View>
+              }
+            >
+              <Results text={value()} />
+            </If>
+          )}
+        </Each>
+      </View>
     </Page>
   );
 }

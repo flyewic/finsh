@@ -6,6 +6,7 @@ import { Accounts } from "./src/screens/Accounts";
 import { Connect } from "./src/screens/Connect";
 import { Player } from "./src/screens/Player";
 import { Shell } from "./src/shell/Shell";
+import { HintLayer } from "./src/ui/Hint";
 import { WindowBar } from "./src/shell/WindowBar";
 import { accounts, type ConnectPrefill, loadAccounts, mode, rootNav, type RootRoute } from "./src/store";
 import { loadLayout } from "./src/layout";
@@ -103,5 +104,6 @@ mount(() => (
     minSize={{ width: 360, height: 520 }}
   >
     <App />
+    <HintLayer />
   </Window>
 ));

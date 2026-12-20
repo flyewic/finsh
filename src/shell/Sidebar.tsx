@@ -85,6 +85,7 @@ export function Sidebar() {
         <View class="flex-row items-center gap-1">
           <Press
             accessibilityLabel="Switch Account"
+            hint="Switch Account"
             onPress={() => openAccounts()}
             class={`${row} h-12 min-w-0 flex-1 pointer-fine:h-11`}
           >
@@ -93,6 +94,8 @@ export function Sidebar() {
           </Press>
           <Press
             accessibilityLabel="Settings"
+            hint="Settings"
+            keys="mod+,"
             selected={currentSection().name === "settings"}
             onPress={() => openSection(settings.section)}
             class={`group size-11 items-center justify-center rounded-md transition-colors duration-100 hover:bg-sidebar-accent/60 active:bg-sidebar-accent selected:bg-sidebar-accent ${focusRing}`}

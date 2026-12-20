@@ -15,6 +15,7 @@ import {
 import { Slider } from "nsh/base";
 import { currentWindow, isAvailable as hasWindows } from "nsh/desktop";
 import { clock } from "../format";
+import { InfoPanel } from "../player/InfoPanel";
 import { createPlayback } from "../player/playback";
 import { TrackMenu } from "../player/TrackMenu";
 import { WindowBar } from "../shell/WindowBar";
@@ -28,6 +29,9 @@ import { Icon, type IconName } from "../ui/Icon";
 import { Spinner } from "../ui/Status";
 import { Press } from "../ui/Press";
 
+/** Stays on from one video to the next. */
+const infoShown = signal(false);
+
 const HIDE_AFTER_MS = 3000;
 const SKIP_MS = 10_000;
 const NO_SUBTITLES = -1;
@@ -40,12 +44,15 @@ const skipLabel: Record<SegmentKind, string> = {
   unknown: "Skip",
 };
 
-function HudButton(props: { icon: IconName; label: string; onPress: () => void; large?: boolean; testID?: string }) {
+function HudButton(props: { icon: IconName; label: string; keys?: string; hintSide?: "bottom"; onPress: () => void; large?: boolean; testID?: string }) {
   return (
     <Press
       testID={props.testID}
       primary={props.large}
       accessibilityLabel={props.label}
+      hint={props.label}
+      keys={props.keys}
+      hintSide={props.hintSide}
       onPress={props.onPress}
       class={`items-center justify-center rounded-full hover:bg-white/15 active:bg-white/25 ${focusRing} ${props.large ? "size-16" : "size-11"}`}
     >
@@ -59,6 +66,8 @@ export function Player(props: { request: PlayRequest }) {
   let video: VideoRef | undefined;
   const playback = createPlayback(request, (seconds) => video?.seek(seconds));
   const muted = signal(false);
+  const size = signal<{ width: number; height: number } | null>(null);
+  const stalls = signal(0);
   const scrub = signal<number | null>(null);
   const menus = signal(0);
   const awake = signal(true);
@@ -139,6 +148,8 @@ export function Player(props: { request: PlayRequest }) {
     },
   );
   bind(["m"], () => muted.set(!muted()));
+  const toggleInfo = () => infoShown.set(!infoShown());
+  bind(["i"], toggleInfo);
   if (window) bind(["f"], toggleFullScreen);
   bind(["escape"], () => (window && fullScreen() && !wasFullScreen ? toggleFullScreen() : close()));
 
@@ -171,9 +182,16 @@ export function Player(props: { request: PlayRequest }) {
             paused={playback.paused()}
             muted={muted()}
             class="absolute inset-0 object-contain"
-            onLoad={({ duration }) => playback.onLoad(duration)}
+            onLoad={({ duration, size: pixels }) => {
+              size.set(pixels);
+              playback.onLoad(duration);
+            }}
             onProgress={({ currentTime }) => playback.onProgress(currentTime)}
-            onBuffer={({ isBuffering }) => playback.onBuffer(isBuffering)}
+            onBuffer={({ isBuffering }) => {
+              // The first one is the video starting.
+              if (isBuffering && playback.status() === "ready") stalls.update((n) => n + 1);
+              playback.onBuffer(isBuffering);
+            }}
             onError={({ message }) => playback.onError(message)}
             onEnd={() => {
               playback.onEnd();
@@ -242,7 +260,7 @@ export function Player(props: { request: PlayRequest }) {
       >
         <WindowBar />
         <View class="flex-row items-center gap-3 px-3 md:px-5" style={edge()}>
-          <HudButton icon="arrowLeft" label="Close player" onPress={close} />
+          <HudButton icon="arrowLeft" label="Close player" keys="escape" hintSide="bottom" onPress={close} />
           <View class="flex-1">
             <Text role="header" class="truncate text-base font-semibold text-white">
               {request.title}
@@ -251,8 +269,23 @@ export function Player(props: { request: PlayRequest }) {
               {(line) => <Text class="truncate text-sm text-white/75">{line()}</Text>}
             </If>
           </View>
+          <HudButton
+            icon="info"
+            label={infoShown() ? "Hide stream info" : "Stream info"}
+            keys="i"
+            hintSide="bottom"
+            onPress={toggleInfo}
+          />
         </View>
       </View>
+
+      <If when={infoShown() ? playback.plan() : null}>
+        {(plan) => (
+          <View class="pointer-events-none absolute inset-x-0 px-3 md:px-5" style={{ top: 108 * scale(), ...edge() }}>
+            <InfoPanel plan={plan()} playback={playback} size={size()} stalls={stalls()} />
+          </View>
+        )}
+      </If>
 
       <If when={playback.status() !== "error"}>
         <View
@@ -322,6 +355,7 @@ export function Player(props: { request: PlayRequest }) {
                 <HudButton
                   icon={muted() ? "volumeOff" : "volume"}
                   label={muted() ? "Unmute" : "Mute"}
+                  keys="m"
                   onPress={() => muted.set(!muted())}
                 />
               </If>
@@ -340,15 +374,16 @@ export function Player(props: { request: PlayRequest }) {
                 />
               </If>
             </View>
-            <HudButton icon="skipBack" label="Back 10 seconds" onPress={() => playback.skip(-SKIP_MS)} />
+            <HudButton icon="skipBack" label="Back 10 seconds" keys="left" onPress={() => playback.skip(-SKIP_MS)} />
             <HudButton
               large
               testID="player-toggle"
               icon={playback.paused() ? "play" : "pause"}
               label={playback.paused() ? "Play" : "Pause"}
+              keys="space"
               onPress={playback.togglePaused}
             />
-            <HudButton icon="skipForward" label="Forward 10 seconds" onPress={() => playback.skip(SKIP_MS)} />
+            <HudButton icon="skipForward" label="Forward 10 seconds" keys="right" onPress={() => playback.skip(SKIP_MS)} />
             <View class="flex-1 flex-row justify-end">
               <If when={audioTracks().length > 0}>
                 <TrackMenu
@@ -377,6 +412,7 @@ export function Player(props: { request: PlayRequest }) {
                 <HudButton
                   icon={fullScreen() ? "minimize" : "maximize"}
                   label={fullScreen() ? "Exit full screen" : "Full screen"}
+                  keys="f"
                   onPress={toggleFullScreen}
                 />
               </If>

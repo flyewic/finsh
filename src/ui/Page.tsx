@@ -1,19 +1,26 @@
-import { type JSX, Text, View } from "nsh";
-import { pageInset } from "../theme";
+import { type JSX, Scroll, Text, View } from "nsh";
+import { barInset, pageInset } from "../theme";
 
-/** A screen with a title, an optional tools row and content that fills the rest. */
-export function Page(props: { title?: string; detail?: string; corner?: JSX.Element; tools?: JSX.Element; children?: JSX.Element }) {
+interface HeaderProps {
+  title?: string;
+  detail?: string;
+  corner?: JSX.Element;
+  tools?: JSX.Element;
+}
+
+/** A page's title and tools, clear of the title bar. They scroll away with what's under them. */
+export function PageHeader(props: HeaderProps) {
   return (
-    <View class="flex-1" style={{ paddingTop: "env(safe-area-inset-top)" }}>
+    <View style={{ paddingTop: barInset() }}>
       <If when={props.title}>
         {(title) => (
-          <View class="gap-4 pb-4 pt-4" style={{ paddingHorizontal: pageInset() }}>
+          <View class="gap-4 pb-4 pt-4">
             <View class="flex-row items-center gap-3">
               <View class="min-w-0 flex-1 flex-row items-baseline gap-3">
-              <Text role="header" class="text-2xl font-bold text-foreground-strong">
-                {title()}
-              </Text>
-              <If when={props.detail}>{(detail) => <Text class="text-sm text-muted-foreground">{detail()}</Text>}</If>
+                <Text role="header" class="text-2xl font-bold text-foreground-strong">
+                  {title()}
+                </Text>
+                <If when={props.detail}>{(detail) => <Text class="text-sm text-muted-foreground">{detail()}</Text>}</If>
               </View>
               {props.corner}
             </View>
@@ -21,7 +28,20 @@ export function Page(props: { title?: string; detail?: string; corner?: JSX.Elem
           </View>
         )}
       </If>
-      {props.children}
+    </View>
+  );
+}
+
+/** A page that scrolls as a whole, up to the window's top edge. A `MediaGrid` takes a `PageHeader` instead. */
+export function Page(props: HeaderProps & { children?: JSX.Element; testID?: string }) {
+  return (
+    <View class="flex-1" style={{ paddingTop: "env(safe-area-inset-top)" }}>
+      <Scroll testID={props.testID} class="flex-1" contentClass="min-h-full">
+        <View style={{ paddingHorizontal: pageInset() }}>
+          <PageHeader title={props.title} detail={props.detail} corner={props.corner} tools={props.tools} />
+        </View>
+        {props.children}
+      </Scroll>
     </View>
   );
 }

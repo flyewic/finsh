@@ -1,6 +1,7 @@
 // Layout numbers the screens compute with. Colors and radii are tokens in theme.json.
 import { isTv, type Layout, layout, scale } from "./layout";
 import theme from "./theme.json";
+import { platform } from "nsh";
 
 export const SIDEBAR_WIDTH = 216;
 export const NAV_RAIL_WIDTH = 84;
@@ -49,3 +50,6 @@ export function tvTheme() {
   }
   return { cssVars: { theme: { ...theme.cssVars.theme, ...sizes } } };
 }
+
+/** How far pages start below the window's top edge: they scroll behind the title bar. A TV's has its own row. */
+export const barInset = () => (platform.desktop && !isTv() ? TITLE_BAR_HEIGHT : 0);

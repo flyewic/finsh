@@ -73,7 +73,9 @@ export function Button(props: {
 
 export function IconButton(props: {
   icon: IconName;
+  /** Read by screen readers, and shown while the mouse rests on it. */
   label: string;
+  keys?: string;
   onPress: () => void;
   disabled?: boolean;
   class?: string;
@@ -81,6 +83,8 @@ export function IconButton(props: {
   return (
     <Press
       accessibilityLabel={props.label}
+      hint={props.label}
+      keys={props.keys}
       disabled={props.disabled}
       onPress={props.onPress}
       hitSlop={6}
