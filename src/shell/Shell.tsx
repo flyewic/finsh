@@ -18,7 +18,9 @@ import { bindArrows, FocusScope, moveFocus } from "../focus";
 import { isTv, layout } from "../layout";
 import { IconButton } from "../ui/Button";
 import { BottomBar } from "./BottomBar";
+import { MiniPlayer } from "./MiniPlayer";
 import { Palette, paletteOpen } from "./Palette";
+import { stopMusic } from "../player/music";
 import { home, settings, useLibraryLinks } from "./sections";
 import { Sidebar } from "./Sidebar";
 import { NavRail } from "./NavRail";
@@ -131,6 +133,7 @@ function Frame() {
           <View class="pointer-events-none absolute inset-x-0 top-0 h-16 bg-linear-to-b from-background/90 to-transparent" />
           <PageBar class="absolute inset-x-0 top-0" />
         </If>
+        <MiniPlayer />
         <If when={layout() === "phone"}>
           <BottomBar />
         </If>
@@ -147,7 +150,10 @@ export function Shell() {
 /** The open library: sidebar on wide windows, bottom tab bar on narrow ones. */
 function Open() {
   const library = source();
-  untracked(() => void loadIntegrations());
+  untracked(() => {
+    stopMusic();
+    void loadIntegrations();
+  });
   const hub = resource(dataVersion, () => library.home());
   return (
     <Hub.Provider value={hub}>

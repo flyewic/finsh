@@ -17,6 +17,7 @@ import { Slider } from "nsh/base";
 import { currentWindow, isAvailable as hasWindows } from "nsh/desktop";
 import { episodeCode, clock } from "../format";
 import { InfoPanel } from "../player/InfoPanel";
+import { pauseMusic } from "../player/music";
 import { createPlayback, QUALITY_OPTIONS } from "../player/playback";
 import { SeekPreview } from "../player/SeekPreview";
 import { TrackMenu } from "../player/TrackMenu";
@@ -214,6 +215,7 @@ export function Player(props: { request: PlayRequest }) {
   bind(["m"], () => muted.set(!muted()));
   bind(["shift+p"], () => goToEpisode(prevEpisode()));
   bind(["shift+n"], () => goToEpisode(nextEpisode()));
+  untracked(pauseMusic);
   const toggleInfo = () => infoShown.set(!infoShown());
   bind(["i"], toggleInfo);
   if (window) bind(["f"], toggleFullScreen);

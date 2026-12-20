@@ -235,5 +235,6 @@ export function demoSource(): Source {
     report: async () => {},
     previewSheet: () => "",
     subtitles: async () => SAMPLE_VTT,
+    audioUrl: () => sampleClip,
   };
 }

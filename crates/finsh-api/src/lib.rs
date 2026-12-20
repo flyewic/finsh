@@ -639,6 +639,19 @@ pub fn subtitle_url(
     url
 }
 
+/// Builds a Jellyfin universal audio stream URL (direct-plays supported formats, transcodes lossless if needed).
+pub fn audio_stream_url(server: &ServerProfile, item_id: &ItemId, api_key: Option<&str>) -> String {
+    let mut url = format!(
+        "{}/Audio/{}/universal?Container=mp3,aac,m4a,ogg,opus,flac&TranscodingContainer=mp3&TranscodingProtocol=http&AudioCodec=aac&MaxStreamingBitrate=320000",
+        server.base_url, item_id.0
+    );
+    if let Some(token) = api_key.filter(|t| !t.is_empty()) {
+        url.push_str("&api_key=");
+        url.push_str(&urlencoding::encode(token));
+    }
+    url
+}
+
 /// Builds a Jellyfin trickplay sprite tile URL for timeline scrubbing previews.
 pub fn trickplay_tile_url(
     server: &ServerProfile,

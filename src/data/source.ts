@@ -43,4 +43,6 @@ export interface Source {
   previewSheet(itemId: string, trickplay: Trickplay, sheet: number): string;
   /** A text subtitle track as WebVTT. */
   subtitles(plan: PlaybackPlan, trackIndex: number, signal?: AbortSignal): Promise<string>;
+  /** Direct/transcoded universal audio stream URL for a track. */
+  audioUrl(itemId: string): string;
 }

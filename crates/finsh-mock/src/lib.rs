@@ -616,6 +616,15 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                 is_head,
             );
         }
+        (Method::Get | Method::Head, ["Audio", _item_id, "universal"]) => {
+            respond_range_bytes(
+                req,
+                "video/mp4",
+                SAMPLE_MP4,
+                range_header.as_deref(),
+                is_head,
+            );
+        }
         (Method::Get, ["Videos", item_id, "master.m3u8"]) => {
             let playlist = format!(
                 "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=320x180\n/Videos/{item_id}/main.m3u8\n"

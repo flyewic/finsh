@@ -2368,6 +2368,25 @@ impl FinshSession {
         }
     }
 
+    /// Returns a universal audio stream URL for music playback (never blocks on HTTP).
+    pub fn audio_stream_url(&self, item_id: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Ok(meta) = self.meta.read() else {
+                return String::new();
+            };
+            let Some(server) = &meta.server else {
+                return String::new();
+            };
+            urls::audio_stream_url(server, &ItemId(item_id), meta.access_token.as_deref())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = item_id;
+            String::new()
+        }
+    }
+
     /// Returns a trickplay sprite tile URL for timeline scrubbing previews (never blocks on HTTP).
     pub fn trickplay_tile_url(&self, item_id: String, width: u32, tile_index: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
