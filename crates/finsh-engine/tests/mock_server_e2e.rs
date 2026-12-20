@@ -148,12 +148,16 @@ mod tests {
         assert!(web_plan.stream_url.contains("master.m3u8"));
         assert_ne!(web_plan.chapters.len(), 0);
 
-        // Verify HLS playlist is actually served by finsh-mock
+        // Verify HLS master + media playlist (with discontinuity markers for repeated segments)
         let mut hls_resp = ureq::get(&web_plan.stream_url)
             .call()
             .expect("fetch hls master");
         let hls_body = hls_resp.body_mut().read_to_string().expect("hls text");
         assert!(hls_body.starts_with("#EXTM3U"));
+        let main_url = web_plan.stream_url.replace("master.m3u8", "main.m3u8");
+        let mut main_resp = ureq::get(&main_url).call().expect("fetch hls main");
+        let main_body = main_resp.body_mut().read_to_string().expect("main m3u8");
+        assert!(main_body.contains("#EXT-X-DISCONTINUITY"));
 
         let mpv_plan = engine
             .resolve_playback(&PlaybackRequest {
@@ -165,6 +169,30 @@ mod tests {
             })
             .expect("mpv playback plan");
         assert_eq!(mpv_plan.play_method, PlayMethod::DirectPlay);
+
+        // Verify DirectPlay MP4 sends real Content-Length on GET and HEAD (not chunked)
+        let head_resp = ureq::head(&mpv_plan.stream_url)
+            .call()
+            .expect("head direct play mp4");
+        let head_len: usize = head_resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        assert!(head_len > 10_000, "HEAD must report real MP4 byte length");
+
+        let full_resp = ureq::get(&mpv_plan.stream_url)
+            .call()
+            .expect("get direct play mp4");
+        assert!(full_resp.headers().get("transfer-encoding").is_none());
+        assert_eq!(
+            full_resp
+                .headers()
+                .get("content-length")
+                .and_then(|v| v.to_str().ok()),
+            Some(head_len.to_string().as_str())
+        );
 
         // Verify DirectPlay MP4 supports HTTP Range 206 Partial Content
         let range_resp = ureq::get(&mpv_plan.stream_url)
