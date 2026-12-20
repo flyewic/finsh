@@ -1,4 +1,4 @@
-import type { MediaItem, WatchEntry } from "./types";
+import type { MediaItem } from "./types";
 
 /** `2h 33m`, `52m`. */
 export function runtime(ms: number): string {
@@ -7,10 +7,13 @@ export function runtime(ms: number): string {
   return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
 }
 
-/** `4:07`. */
-export function trackTime(ms: number): string {
-  const seconds = Math.round(ms / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+/** `4:07`, `1:04:07`. */
+export function clock(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const tail = `${String(seconds % 60).padStart(2, "0")}`;
+  return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${tail}` : `${minutes}:${tail}`;
 }
 
 export const percent = (resumeMs: number, runtimeMs: number): number =>
@@ -18,12 +21,16 @@ export const percent = (resumeMs: number, runtimeMs: number): number =>
 
 export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/** The second line of a poster card. */
-export const cardSubtitle = (item: MediaItem): string =>
-  item.kind === "album" ? item.subtitle : String(item.year);
+/** `S2 E2`. */
+export const episodeCode = (item: MediaItem): string => `S${item.seasonNumber ?? "?"} E${item.episodeNumber ?? "?"}`;
 
-/** `S2 E2 · Noise Floor` for an episode, else the year. */
-export const entrySubtitle = (entry: WatchEntry): string =>
-  entry.episode
-    ? `S${entry.season} E${entry.episode.number} · ${entry.episode.title}`
-    : String(entry.item.year);
+/** The main line of a card: an episode goes by its series. */
+export const cardTitle = (item: MediaItem): string =>
+  item.kind === "episode" ? (item.subtitle ?? item.title) : item.title;
+
+/** The second line of a card. */
+export function cardSubtitle(item: MediaItem): string {
+  if (item.kind === "episode") return `${episodeCode(item)} · ${item.title}`;
+  if (item.kind === "album") return item.subtitle ?? "";
+  return item.year ? String(item.year) : "";
+}

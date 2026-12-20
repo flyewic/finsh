@@ -1,0 +1,307 @@
+import {
+  batch,
+  cleanup,
+  effect,
+  keymap,
+  platform,
+  screenReaderEnabled,
+  signal,
+  Text,
+  untracked,
+  Video,
+  type VideoRef,
+  View,
+} from "nsh";
+import { Button as BaseButton, Slider } from "nsh/base";
+import { currentWindow, isAvailable as hasWindows } from "nsh/desktop";
+import { clock } from "../format";
+import { createPlayback } from "../player/playback";
+import { TrackMenu } from "../player/TrackMenu";
+import { WindowBar } from "../shell/WindowBar";
+import { type PlayRequest, rootNav } from "../store";
+import { isCompact } from "../theme";
+import { Button, focusRing } from "../ui/Button";
+import { Icon, type IconName } from "../ui/Icon";
+import { Spinner } from "../ui/Status";
+
+const HIDE_AFTER_MS = 3000;
+const SKIP_MS = 10_000;
+const NO_SUBTITLES = -1;
+
+function HudButton(props: { icon: IconName; label: string; onPress: () => void; large?: boolean; testID?: string }) {
+  return (
+    <BaseButton
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      onPress={props.onPress}
+      class={`items-center justify-center rounded-full hover:bg-white/15 active:bg-white/25 ${focusRing} ${props.large ? "size-16" : "size-11"}`}
+    >
+      <Icon name={props.icon} class={`tint-white ${props.large ? "size-8" : "size-5"}`} />
+    </BaseButton>
+  );
+}
+
+export function Player(props: { request: PlayRequest }) {
+  const { request } = props; // A route's request never changes.
+  let video: VideoRef | undefined;
+  const playback = createPlayback(request, (seconds) => video?.seek(seconds));
+  const muted = signal(false);
+  const scrub = signal<number | null>(null);
+  const menus = signal(0);
+  const awake = signal(true);
+  const window = hasWindows ? currentWindow() : undefined;
+  const fullScreen = () => window?.state()?.mode === "fullScreen";
+  const wasFullScreen = untracked(fullScreen);
+
+  // The controls stay while there's a reason to look at them, and leave a playing video alone.
+  let hideTimer: ReturnType<typeof setTimeout> | undefined;
+  function wake() {
+    clearTimeout(hideTimer);
+    awake.set(true);
+    hideTimer = setTimeout(() => awake.set(false), HIDE_AFTER_MS);
+  }
+  wake();
+  const shown = () =>
+    awake() ||
+    playback.paused() ||
+    playback.status() !== "ready" ||
+    scrub() !== null ||
+    menus() > 0 ||
+    screenReaderEnabled();
+  effect(() => {
+    if (!playback.paused() && playback.status() === "ready") untracked(wake);
+  });
+
+  const close = () => rootNav.pop();
+  const toggleFullScreen = () => window?.setMode(fullScreen() ? "normal" : "fullScreen");
+  cleanup(() => {
+    clearTimeout(hideTimer);
+    if (window && !wasFullScreen && fullScreen()) window.setMode("normal");
+  });
+
+  const bind = (keys: string[], run: () => void) => {
+    for (const key of keys) {
+      keymap.bind(
+        key,
+        () => {
+          wake();
+          run();
+        },
+        { when: "notEditing", overFocused: "pointer" },
+      );
+    }
+  };
+  bind(["space", "k"], playback.togglePaused);
+  bind(["left", "j"], () => playback.skip(-SKIP_MS));
+  bind(["right", "l"], () => playback.skip(SKIP_MS));
+  bind(["m"], () => muted.set(!muted()));
+  if (window) bind(["f"], toggleFullScreen);
+  bind(["escape"], () => (window && fullScreen() && !wasFullScreen ? toggleFullScreen() : close()));
+
+  const positionMs = () => scrub() ?? playback.positionMs();
+  const menuChange = (open: boolean) => {
+    wake();
+    menus.update((n) => Math.max(0, n + (open ? 1 : -1)));
+  };
+  const audioTracks = () => playback.plan()?.audioTracks ?? [];
+  const subtitleTracks = () => playback.plan()?.subtitleTracks ?? [];
+
+  return (
+    <View
+      testID="player"
+      class="flex-1 bg-black"
+      onMouseMove={wake}
+      onFocusIn={wake}
+      style={{ cursor: shown() ? "default" : "none" }}
+    >
+      <If when={playback.url()}>
+        {(url) => (
+          <Video
+            ref={(node) => (video = node)}
+            testID="player-video"
+            src={url()}
+            paused={playback.paused()}
+            muted={muted()}
+            class="absolute inset-0 object-contain"
+            onLoad={({ duration }) => playback.onLoad(duration)}
+            onProgress={({ currentTime }) => playback.onProgress(currentTime)}
+            onBuffer={({ isBuffering }) => playback.onBuffer(isBuffering)}
+            onError={({ message }) => playback.onError(message)}
+            onEnd={() => {
+              playback.onEnd();
+              close();
+            }}
+          />
+        )}
+      </If>
+
+      {/* The picture itself: a click pauses, a tap brings up the controls. */}
+      <View
+        testID="player-surface"
+        class="absolute inset-0"
+        onPress={() => {
+          if (platform.desktop) playback.togglePaused();
+          if (!platform.desktop && awake()) awake.set(false);
+          else wake();
+        }}
+      />
+
+      <If when={playback.caption()}>
+        {(caption) => (
+          <View
+            class="pointer-events-none absolute inset-x-0 items-center px-6"
+            style={{ bottom: shown() ? 136 : 48 }}
+          >
+            <Text
+              testID="caption"
+              class="rounded-sm bg-black/75 px-3 py-1 text-center text-lg font-medium leading-snug text-white md:text-2xl md:leading-snug"
+            >
+              {caption()}
+            </Text>
+          </View>
+        )}
+      </If>
+
+      <If when={playback.waiting() && playback.status() !== "error"}>
+        <View
+          role="progressbar"
+          accessibilityLabel="Loading video"
+          class="pointer-events-none absolute inset-0 items-center justify-center"
+        >
+          <Spinner class="size-10" />
+        </View>
+      </If>
+
+      <If when={playback.status() === "error"}>
+        <View class="absolute inset-0 items-center justify-center px-6">
+          <View role="alert" class="max-w-[440px] items-center gap-3 rounded-lg border border-border-strong bg-card p-6">
+            <Icon name="circleAlert" class="size-6 tint-destructive" />
+            <Text class="text-center text-base font-semibold text-foreground-strong">Playback stopped</Text>
+            <Text class="text-center text-sm text-foreground">{playback.error()}</Text>
+            <View class="mt-1 flex-row gap-2">
+              <Button label="Close" onPress={close} />
+              <Button variant="primary" label="Try Again" onPress={playback.retry} />
+            </View>
+          </View>
+        </View>
+      </If>
+
+      {/* Faded rather than removed, so keyboard focus stays where it was. */}
+      <View
+        testID="player-top"
+        class={`absolute inset-x-0 top-0 bg-linear-to-b from-black/80 to-transparent pb-10 transition-opacity duration-200 ${shown() ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        style={{ paddingTop: "env(safe-area-inset-top)" }}
+      >
+        <WindowBar />
+        <View class="flex-row items-center gap-3 px-3 md:px-5">
+          <HudButton icon="arrowLeft" label="Close player" onPress={close} />
+          <View class="flex-1">
+            <Text role="header" class="truncate text-base font-semibold text-white">
+              {request.title}
+            </Text>
+            <If when={request.subtitle}>
+              {(line) => <Text class="truncate text-sm text-white/75">{line()}</Text>}
+            </If>
+          </View>
+        </View>
+      </View>
+
+      <If when={playback.status() !== "error"}>
+        <View
+          testID="player-controls"
+          class={`absolute inset-x-0 bottom-0 gap-1 bg-linear-to-t from-black/85 to-transparent px-3 pt-12 transition-opacity duration-200 md:px-5 ${shown() ? "opacity-100" : "pointer-events-none opacity-0"}`}
+          style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 12px)" }}
+        >
+          <If when={playback.message()}>
+            {(text) => (
+              <View role="status" class="mb-2 self-center rounded-md bg-black/80 px-3 py-2">
+                <Text class="text-center text-sm text-white">{text()}</Text>
+              </View>
+            )}
+          </If>
+          <View class="flex-row items-center gap-3 px-2">
+            <Text testID="player-position" class="min-w-12 text-sm tabular-nums text-white">
+              {clock(positionMs())}
+            </Text>
+            <Slider
+              testID="seek-bar"
+              accessibilityLabel="Position"
+              value={positionMs()}
+              max={Math.max(1, playback.durationMs())}
+              step={1000}
+              disabled={playback.status() !== "ready"}
+              onChange={({ value }) => {
+                wake();
+                scrub.set(value as number);
+              }}
+              onChangeEnd={({ value }) =>
+                batch(() => {
+                  playback.seek(value as number);
+                  scrub.set(null);
+                })
+              }
+              class="flex-1"
+              trackClass="group h-11 justify-center pointer-fine:h-6"
+              indicatorClass="h-1 rounded-full bg-white/30 group-hover:h-1.5"
+              rangeClass="rounded-full bg-primary"
+              thumbClass={`size-4 rounded-full bg-white pointer-fine:size-3.5 ${focusRing}`}
+            />
+            <Text class="min-w-12 text-right text-sm tabular-nums text-white/75">{clock(playback.durationMs())}</Text>
+          </View>
+          <View class="flex-row items-center">
+            <View class="flex-1 flex-row">
+              <If when={platform.desktop && !isCompact()}>
+                <HudButton
+                  icon={muted() ? "volumeOff" : "volume"}
+                  label={muted() ? "Unmute" : "Mute"}
+                  onPress={() => muted.set(!muted())}
+                />
+              </If>
+            </View>
+            <HudButton icon="skipBack" label="Back 10 seconds" onPress={() => playback.skip(-SKIP_MS)} />
+            <HudButton
+              large
+              testID="player-toggle"
+              icon={playback.paused() ? "play" : "pause"}
+              label={playback.paused() ? "Play" : "Pause"}
+              onPress={playback.togglePaused}
+            />
+            <HudButton icon="skipForward" label="Forward 10 seconds" onPress={() => playback.skip(SKIP_MS)} />
+            <View class="flex-1 flex-row justify-end">
+              <If when={audioTracks().length > 0}>
+                <TrackMenu
+                  icon="audioLines"
+                  label="Audio"
+                  options={audioTracks().map((track) => ({ value: track.index, title: track.title }))}
+                  value={playback.audio() ?? audioTracks()[0]!.index}
+                  onChange={playback.setAudio}
+                  onOpenChange={menuChange}
+                />
+              </If>
+              <If when={subtitleTracks().length > 0}>
+                <TrackMenu
+                  icon="captions"
+                  label="Subtitles"
+                  options={[
+                    { value: NO_SUBTITLES, title: "Off" },
+                    ...subtitleTracks().map((track) => ({ value: track.index, title: track.title })),
+                  ]}
+                  value={playback.subtitle() ?? NO_SUBTITLES}
+                  onChange={(index) => playback.setSubtitle(index === NO_SUBTITLES ? null : index)}
+                  onOpenChange={menuChange}
+                />
+              </If>
+              <If when={window && !isCompact()}>
+                <HudButton
+                  icon={fullScreen() ? "minimize" : "maximize"}
+                  label={fullScreen() ? "Exit full screen" : "Full screen"}
+                  onPress={toggleFullScreen}
+                />
+              </If>
+            </View>
+          </View>
+        </View>
+      </If>
+    </View>
+  );
+}

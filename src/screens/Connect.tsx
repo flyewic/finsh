@@ -1,9 +1,12 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { FinshMeta } from "finsh-native";
-import { type AuthResult, serverUrl, signInWithPassword, startDemo, startQuickConnect } from "../store";
+import { Cancelled } from "../data/auth";
+import { errorText } from "../data/bridge";
+import { serverUrl, signInWithPassword, signInWithQuickConnect, startDemo } from "../store";
 import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Notice } from "../ui/Notice";
+import { Spinner } from "../ui/Status";
 import { Segmented } from "../ui/Segmented";
 
 type Method = "password" | "quick";
@@ -20,16 +23,29 @@ export function Connect() {
 
   const normalized = () => FinshMeta.normalizeServerUrl(url());
 
-  async function submit(authenticate: (url: string) => Promise<AuthResult>) {
+  const code = signal("");
+  let attempt: AbortController | undefined;
+
+  function cancel() {
+    attempt?.abort();
+    attempt = undefined;
+    code.set("");
+    busy.set(false);
+  }
+  cleanup(() => attempt?.abort());
+
+  async function submit(authenticate: (abort: AbortSignal) => Promise<void>) {
+    cancel();
+    const current = new AbortController();
+    attempt = current;
     notice.set("");
     busy.set(true);
     try {
-      const result = await authenticate(normalized());
-      if (!result.ok) notice.set(result.message);
-    } catch {
-      notice.set("Couldn't reach the server. Check the address and try again.");
+      await authenticate(current.signal);
+    } catch (error) {
+      if (!current.signal.aborted && !(error instanceof Cancelled)) notice.set(errorText(error));
     } finally {
-      busy.set(false);
+      if (attempt === current) cancel();
     }
   }
 
@@ -41,11 +57,11 @@ export function Connect() {
   function signIn() {
     const urlOk = checkUrl();
     userError.set(user().trim() ? "" : "Enter your username");
-    if (urlOk && !userError()) submit((server) => signInWithPassword(server, user().trim(), password()));
+    if (urlOk && !userError()) submit((abort) => signInWithPassword(normalized(), user().trim(), password(), abort));
   }
 
   function quickConnect() {
-    if (checkUrl()) submit(startQuickConnect);
+    if (checkUrl()) submit((abort) => signInWithQuickConnect(normalized(), (value) => code.set(value), abort));
   }
 
   return (
@@ -66,6 +82,7 @@ export function Connect() {
             placeholder="https://jellyfin.example.com"
             value={url()}
             onChange={(value) => {
+              if (busy()) cancel(); // That attempt was for another server.
               url.set(value);
               urlError.set("");
             }}
@@ -83,6 +100,7 @@ export function Connect() {
             ]}
             value={method()}
             onChange={(value) => {
+              cancel();
               method.set(value);
               notice.set("");
             }}
@@ -92,10 +110,33 @@ export function Connect() {
             when={method() === "password"}
             else={
               <View class="gap-4">
-                <Text class="text-sm leading-normal text-foreground">
-                  Get a code here, then enter it under Quick Connect in the settings of a device that's already signed in.
-                </Text>
-                <Button variant="primary" label="Get Code" busy={busy()} onPress={quickConnect} />
+                <If
+                  when={code()}
+                  else={
+                    <View class="gap-4">
+                      <Text class="text-sm leading-normal text-foreground">
+                        Get a code here, then enter it under Quick Connect in the settings of a device that's already signed in.
+                      </Text>
+                      <Button variant="primary" label="Get Code" busy={busy()} onPress={quickConnect} />
+                    </View>
+                  }
+                >
+                  <View class="items-center gap-3 rounded-lg border border-border-strong bg-card p-5">
+                    <Text class="text-center text-sm text-foreground">Enter this code on your other device</Text>
+                    <Text
+                      testID="quick-connect-code"
+                      accessibilityLabel={`Code ${[...code()].join(" ")}`}
+                      class="text-4xl font-bold leading-tight tabular-nums tracking-widest text-foreground-strong"
+                    >
+                      {code()}
+                    </Text>
+                    <View class="flex-row items-center gap-2">
+                      <Spinner class="size-4" />
+                      <Text class="text-sm text-muted-foreground">Waiting for approval</Text>
+                    </View>
+                    <Button label="Cancel" onPress={cancel} />
+                  </View>
+                </If>
               </View>
             }
           >

@@ -3,10 +3,9 @@ import { Tab, Tabs } from "nsh/base";
 import { currentSection, openSection } from "../store";
 import { focusRing } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import { sections } from "./sections";
+import { linkKey, tabs } from "./sections";
 
-// Five tabs fit a phone. Settings opens from Home.
-const tabs = sections.filter((section) => section.id !== "settings");
+const selectedTab = () => (currentSection().name === "library" ? "libraries" : currentSection().name);
 
 export function BottomBar() {
   return (
@@ -20,16 +19,16 @@ export function BottomBar() {
       }}
     >
       <Tabs orientation="horizontal" accessibilityLabel="Sections" class="h-14 flex-row">
-        <Each of={tabs}>
-          {(section) => (
+        <Each of={tabs} key={linkKey}>
+          {(link) => (
             <Tab
-              selected={currentSection() === section().id}
-              onPress={() => openSection(section().id)}
+              selected={selectedTab() === link().section.name}
+              onPress={() => openSection(link().section)}
               class={`group flex-1 items-center justify-center gap-1 rounded-md active:opacity-70 ${focusRing}`}
             >
-              <Icon name={section().icon} class="size-5 tint-sidebar-foreground group-selected:tint-sidebar-primary" />
+              <Icon name={link().icon} class="size-5 tint-sidebar-foreground group-selected:tint-sidebar-primary" />
               <Text class="text-xs font-medium text-sidebar-foreground group-selected:text-sidebar-accent-foreground">
-                {section().label}
+                {link().label}
               </Text>
             </Tab>
           )}

@@ -5,6 +5,13 @@
   "build": 1,
   "appearance": "dark",
   "theme": "src/theme.json",
+  "capabilities": {
+    "network": { "hosts": ["*"] },
+    "fs": { "read": ["${cacheDir}/streams"], "write": ["${cacheDir}/streams"] },
+    "windows": true,
+    "application": true,
+    "clipboard": true
+  },
   "dependencies": {
     "finsh-native": {
       "path": "ext/finsh-native"

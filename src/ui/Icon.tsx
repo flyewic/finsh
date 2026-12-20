@@ -16,11 +16,22 @@ import search from "../assets/icons/search.svg";
 import settings from "../assets/icons/settings.svg";
 import star from "../assets/icons/star.svg";
 import tv from "../assets/icons/tv.svg";
+import audioLines from "../assets/icons/audio-lines.svg";
+import captions from "../assets/icons/captions.svg";
+import library from "../assets/icons/library.svg";
+import maximize from "../assets/icons/maximize.svg";
+import minimize from "../assets/icons/minimize.svg";
+import pause from "../assets/icons/pause.svg";
+import skipBack from "../assets/icons/rotate-ccw.svg";
+import skipForward from "../assets/icons/rotate-cw.svg";
+import volume from "../assets/icons/volume-2.svg";
+import volumeOff from "../assets/icons/volume-x.svg";
 import close from "../assets/icons/x.svg";
 
 const icons = {
   arrowLeft, check, chevronDown, chevronLeft, chevronRight, circleAlert, close, eye, film,
   home, info, logOut, music, play, search, settings, star, tv,
+  audioLines, captions, library, maximize, minimize, pause, skipBack, skipForward, volume, volumeOff,
 };
 export type IconName = keyof typeof icons;
 

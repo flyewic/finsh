@@ -1,44 +1,53 @@
-import { keymap, View } from "nsh";
+import { keymap, resource, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
 import { Detail } from "../screens/Detail";
 import { Home } from "../screens/Home";
+import { Libraries } from "../screens/Libraries";
 import { Library } from "../screens/Library";
 import { Search } from "../screens/Search";
 import { Settings } from "../screens/Settings";
-import { nav, openSection, type Route, type Section } from "../store";
+import { dataVersion, Hub, nav, openSection, type Route, source } from "../store";
 import { isCompact } from "../theme";
 import { IconButton } from "../ui/Button";
 import { BottomBar } from "./BottomBar";
-import { sections } from "./sections";
+import { useSidebarLinks } from "./sections";
 import { Sidebar } from "./Sidebar";
 import { WindowBar } from "./WindowBar";
 
-function SectionScreen(props: { section: Section }) {
-  switch (props.section) {
+function Screen(props: { route: Route }) {
+  const { route } = props; // A page's route never changes.
+  switch (route.name) {
     case "home":
       return <Home />;
+    case "libraries":
+      return <Libraries />;
+    case "library":
+      return <Library id={route.id} />;
     case "search":
       return <Search />;
     case "settings":
       return <Settings />;
-    case "movies":
-    case "shows":
-    case "music":
-      return <Library section={props.section} />;
+    case "item":
+      return <Detail id={route.id} />;
   }
 }
 
 const renderRoute = (route: Route) => (
   <NavPage headerVisible={false} class="flex-1 bg-background" animation={route.name === "item" ? "default" : "none"}>
-    {route.name === "item" ? <Detail id={route.id} /> : <SectionScreen section={route.section} />}
+    <Screen route={route} />
   </NavPage>
 );
 
-/** The signed-in app: sidebar on wide windows, bottom tab bar on narrow ones. */
-export function Shell() {
-  keymap.bind("mod+k", () => openSection("search"));
-  keymap.bind("mod+,", () => openSection("settings"));
-  sections.slice(0, 5).forEach((section, i) => keymap.bind(`mod+${i + 1}`, () => openSection(section.id)));
+function Frame() {
+  const links = useSidebarLinks();
+  keymap.bind("mod+k", () => openSection({ name: "search" }));
+  keymap.bind("mod+,", () => openSection({ name: "settings" }));
+  for (let i = 0; i < 9; i++) {
+    keymap.bind(`mod+${i + 1}`, () => {
+      const link = links()[i];
+      if (link) openSection(link.section);
+    });
+  }
 
   return (
     <View class="flex-1 flex-row bg-background">
@@ -59,5 +68,16 @@ export function Shell() {
         </If>
       </View>
     </View>
+  );
+}
+
+/** The open library: sidebar on wide windows, bottom tab bar on narrow ones. */
+export function Shell() {
+  const library = source();
+  const hub = resource(dataVersion, () => library.home());
+  return (
+    <Hub.Provider value={hub}>
+      <Frame />
+    </Hub.Provider>
   );
 }
