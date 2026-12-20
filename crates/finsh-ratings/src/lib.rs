@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
-use finsh_core::{ExternalRatings, MediaKind};
+use finsh_core::{ExternalRatings, MediaKind, RatingsStatus};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -47,6 +47,22 @@ impl HttpRatingsClient {
         Self {
             agent: ureq::Agent::new_with_config(cfg),
             config,
+        }
+    }
+
+    /// Returns which external ratings providers currently have API keys configured.
+    pub fn status(&self) -> RatingsStatus {
+        RatingsStatus {
+            tvdb: self
+                .config
+                .tvdb_api_key
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty()),
+            mdblist: self
+                .config
+                .mdblist_api_key
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty()),
         }
     }
 

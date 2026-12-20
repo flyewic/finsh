@@ -13,8 +13,8 @@ use finsh_core::{
     AccountProfile, ClientIdentity, ExternalRatings, FavoriteMark, HomeHub, ItemDetail, ItemId,
     LibraryLatest, LibraryQuery, LibraryView, MediaItem, MediaKind, MediaSegment, PagedResult,
     PlaybackPlan, PlaybackReport, PlaybackRequest, PlaybackState, PlayedMark, PublicUser,
-    QuickConnectState, SeerrItem, SeerrMediaType, SeerrRequest, ServerId, ServerInfo,
-    ServerProfile, SessionSummary, UserId, account_vault_key,
+    QuickConnectState, RatingsStatus, SeerrAccountStatus, SeerrItem, SeerrMediaType, SeerrRequest,
+    SeerrSeason, ServerId, ServerInfo, ServerProfile, SessionSummary, UserId, account_vault_key,
 };
 use finsh_player::{MediaPlayer, MockPlayer, PlaybackSource, PlayerError};
 use finsh_ratings::RatingsError;
@@ -37,6 +37,16 @@ use thiserror::Error;
 const SEERR_VAULT_KEY: &str = "__finsh_seerr_config__";
 #[cfg(not(target_arch = "wasm32"))]
 const RATINGS_VAULT_KEY: &str = "__finsh_ratings_config__";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn seerr_account_vault_key(server_id: &ServerId, user_id: &UserId) -> String {
+    format!("seerr:{}:{}", server_id.0, user_id.0)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ratings_account_vault_key(server_id: &ServerId, user_id: &UserId) -> String {
+    format!("ratings:{}:{}", server_id.0, user_id.0)
+}
 
 /// Errors returned by [`Engine`] operations.
 #[derive(Debug, Error)]
@@ -236,6 +246,8 @@ where
         self.store.save_active_session(Some(&summary))?;
         self.session = Some(summary.clone());
         self.player.stop();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.restore_integrations();
         Ok(summary)
     }
 
@@ -251,6 +263,13 @@ where
     ) -> Result<(), EngineError> {
         let key = account_vault_key(server_id, user_id);
         self.vault.delete(&key)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.vault
+                .delete(&seerr_account_vault_key(server_id, user_id))?;
+            self.vault
+                .delete(&ratings_account_vault_key(server_id, user_id))?;
+        }
         self.store.remove_account(server_id, user_id)?;
         if self
             .session
@@ -260,6 +279,8 @@ where
             self.session = None;
             self.store.save_active_session(None)?;
             self.player.stop();
+            #[cfg(not(target_arch = "wasm32"))]
+            self.clear_integrations_in_memory();
         }
         Ok(())
     }
@@ -279,6 +300,8 @@ where
             return Ok(None);
         }
         self.session = Some(summary.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.restore_integrations();
         Ok(Some(summary))
     }
 
@@ -293,6 +316,7 @@ where
         username: &str,
         password: &str,
     ) -> Result<SessionSummary, EngineError> {
+        let server = self.resolve_server_profile(server);
         let auth = self.api.authenticate_by_name(&server, username, password)?;
         let summary = SessionSummary {
             server: server.clone(),
@@ -305,10 +329,12 @@ where
             server: summary.server.clone(),
             user_id: summary.user_id.clone(),
             username: summary.username.clone(),
-            avatar_tag: None,
+            avatar_tag: auth.primary_image_tag,
         })?;
         self.store.save_active_session(Some(&summary))?;
         self.session = Some(summary.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.restore_integrations();
         Ok(summary)
     }
 
@@ -347,6 +373,7 @@ where
         server: ServerProfile,
         secret: &str,
     ) -> Result<SessionSummary, EngineError> {
+        let server = self.resolve_server_profile(server);
         let auth = self.api.authenticate_quick_connect(&server, secret)?;
         let summary = SessionSummary {
             server: server.clone(),
@@ -359,14 +386,16 @@ where
             server: summary.server.clone(),
             user_id: summary.user_id.clone(),
             username: summary.username.clone(),
-            avatar_tag: None,
+            avatar_tag: auth.primary_image_tag,
         })?;
         self.store.save_active_session(Some(&summary))?;
         self.session = Some(summary.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.restore_integrations();
         Ok(summary)
     }
 
-    /// Signs out of the active session and clears its stored access token.
+    /// Signs out of the active session and clears its stored access token and integration secrets.
     ///
     /// # Errors
     ///
@@ -375,12 +404,41 @@ where
         if let Some(session) = self.session.take() {
             self.vault.delete(&session.vault_key())?;
             self.vault.delete(&session.server.id.0)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.vault.delete(&seerr_account_vault_key(
+                    &session.server.id,
+                    &session.user_id,
+                ))?;
+                self.vault.delete(&ratings_account_vault_key(
+                    &session.server.id,
+                    &session.user_id,
+                ))?;
+            }
             self.store
                 .remove_account(&session.server.id, &session.user_id)?;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.clear_integrations_in_memory();
         self.store.save_active_session(None)?;
         self.player.stop();
         Ok(())
+    }
+
+    fn resolve_server_profile(&self, mut server: ServerProfile) -> ServerProfile {
+        let needs_id = server.id.0.is_empty() || server.id.0 == "active";
+        let needs_name = server.name.is_empty() || server.name == "Server";
+        if (needs_id || needs_name)
+            && let Ok(info) = self.api.get_public_info(&server)
+        {
+            if needs_id && !info.id.0.is_empty() {
+                server.id = info.id;
+            }
+            if needs_name && !info.name.is_empty() {
+                server.name = info.name;
+            }
+        }
+        server
     }
 
     /// Refreshes and caches top-level library views for the active session.
@@ -741,6 +799,54 @@ where
         Ok(client.list_requests(take)?)
     }
 
+    /// Lists seasons for a TV series (`GET /api/v1/tv/{tmdb_id}`) for the Seerr season picker.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if Seerr is unconfigured or the request fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_tv_seasons(&self, tmdb_id: u64) -> Result<Vec<SeerrSeason>, EngineError> {
+        let client = self.seerr.as_ref().ok_or(EngineError::SeerrNotConfigured)?;
+        Ok(client.get_tv_seasons(tmdb_id)?)
+    }
+
+    /// Returns whether Seerr is configured for the active account, along with base URL and user name.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_status(&self) -> SeerrAccountStatus {
+        let Some(client) = self.seerr.as_ref() else {
+            return SeerrAccountStatus::default();
+        };
+        let display_name = client
+            .config()
+            .display_name
+            .clone()
+            .or_else(|| client.fetch_me_display_name().ok().flatten());
+        SeerrAccountStatus {
+            configured: true,
+            base_url: Some(client.config().base_url.clone()),
+            display_name,
+        }
+    }
+
+    /// Clears Seerr credentials for the active account from memory and the encrypted vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Vault`] if deleting from the vault fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn seerr_sign_out(&mut self) -> Result<(), EngineError> {
+        self.seerr = None;
+        let key = self.active_seerr_vault_key();
+        self.vault.delete(&key)?;
+        Ok(())
+    }
+
+    /// Returns which external ratings providers currently have API keys saved.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn ratings_status(&self) -> RatingsStatus {
+        self.ratings.status()
+    }
+
     /// Configures optional external ratings keys (TVDB v4 and MDBList) and persists them in the vault.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn configure_ratings(
@@ -753,27 +859,54 @@ where
             mdblist_api_key,
         };
         if let Ok(json) = serde_json::to_string(&cfg) {
-            drop(self.vault.put(RATINGS_VAULT_KEY, &json));
+            let key = self.active_ratings_vault_key();
+            drop(self.vault.put(&key, &json));
         }
         self.ratings = HttpRatingsClient::new(cfg);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn active_seerr_vault_key(&self) -> String {
+        self.session.as_ref().map_or_else(
+            || SEERR_VAULT_KEY.to_owned(),
+            |s| seerr_account_vault_key(&s.server.id, &s.user_id),
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn active_ratings_vault_key(&self) -> String {
+        self.session.as_ref().map_or_else(
+            || RATINGS_VAULT_KEY.to_owned(),
+            |s| ratings_account_vault_key(&s.server.id, &s.user_id),
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn persist_seerr_config(&mut self, cfg: &SeerrConfig) -> Result<(), EngineError> {
         if let Ok(json) = serde_json::to_string(cfg) {
-            self.vault.put(SEERR_VAULT_KEY, &json)?;
+            let key = self.active_seerr_vault_key();
+            self.vault.put(&key, &json)?;
         }
         Ok(())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn clear_integrations_in_memory(&mut self) {
+        self.seerr = None;
+        self.ratings = HttpRatingsClient::new(RatingsConfig::default());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn restore_integrations(&mut self) {
-        if let Ok(Some(raw)) = self.vault.get(SEERR_VAULT_KEY)
+        self.clear_integrations_in_memory();
+        let seerr_key = self.active_seerr_vault_key();
+        if let Ok(Some(raw)) = self.vault.get(&seerr_key)
             && let Ok(cfg) = serde_json::from_str::<SeerrConfig>(&raw)
         {
             self.seerr = Some(HttpSeerrClient::new(cfg));
         }
-        if let Ok(Some(raw)) = self.vault.get(RATINGS_VAULT_KEY)
+        let ratings_key = self.active_ratings_vault_key();
+        if let Ok(Some(raw)) = self.vault.get(&ratings_key)
             && let Ok(cfg) = serde_json::from_str::<RatingsConfig>(&raw)
         {
             self.ratings = HttpRatingsClient::new(cfg);
@@ -920,6 +1053,7 @@ mod tests {
                 user_id: UserId("u-1".to_owned()),
                 username: username.to_owned(),
                 access_token: "secret-token".to_owned(),
+                primary_image_tag: Some("avatar-1".to_owned()),
             })
         }
 
@@ -955,6 +1089,7 @@ mod tests {
                 user_id: UserId("u-qc".to_owned()),
                 username: "bob".to_owned(),
                 access_token: "qc-token".to_owned(),
+                primary_image_tag: None,
             })
         }
 

@@ -770,10 +770,45 @@ pub struct SeerrRequest {
     pub tmdb_id: u64,
     /// Movie or TV series.
     pub media_type: SeerrMediaType,
+    /// Display title of the requested media, if known.
+    pub title: Option<String>,
+    /// Full poster URL of the requested media, if available.
+    pub poster_url: Option<String>,
     /// Current request status.
     pub status: SeerrStatus,
     /// Display name of requester, if present.
     pub requested_by: Option<String>,
+}
+
+/// TV season metadata returned by Seerr (`GET /api/v1/tv/{tmdbId}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeerrSeason {
+    /// 1-based season number.
+    pub season_number: u32,
+    /// Human-readable season title (e.g. `Season 1`).
+    pub name: Option<String>,
+    /// Episode count in this season, if known.
+    pub episode_count: Option<u32>,
+}
+
+/// Summary of whether Seerr is configured for the active Finsh account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeerrAccountStatus {
+    /// Whether Seerr credentials are active for this account.
+    pub configured: bool,
+    /// Configured Seerr base URL, if any.
+    pub base_url: Option<String>,
+    /// Signed-in Seerr user's display name, if known.
+    pub display_name: Option<String>,
+}
+
+/// Summary of which external ratings providers have API keys saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RatingsStatus {
+    /// Whether a TVDB v4 API key is saved.
+    pub tvdb: bool,
+    /// Whether an MDBList API key is saved.
+    pub mdblist: bool,
 }
 
 /// External multi-source ratings (TVDB, IMDb, Rotten Tomatoes, Metacritic, TMDB, AniList).

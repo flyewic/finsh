@@ -58,6 +58,8 @@ pub(crate) struct AuthenticationResultDto {
 pub(crate) struct AuthUserDto {
     pub(crate) id: String,
     pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) primary_image_tag: Option<String>,
 }
 
 impl From<AuthenticationResultDto> for AuthResult {
@@ -66,6 +68,7 @@ impl From<AuthenticationResultDto> for AuthResult {
             user_id: UserId(dto.user.id),
             username: dto.user.name,
             access_token: dto.access_token,
+            primary_image_tag: dto.user.primary_image_tag,
         }
     }
 }
