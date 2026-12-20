@@ -404,7 +404,10 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
             let mut playlist = String::from(
                 "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n",
             );
-            for _ in 0..30 {
+            for idx in 0..30 {
+                if idx > 0 {
+                    playlist.push_str("#EXT-X-DISCONTINUITY\n");
+                }
                 playlist.push_str("#EXTINF:4.0,\n/Videos/");
                 playlist.push_str(item_id);
                 playlist.push_str("/seg0.ts\n");
@@ -864,25 +867,36 @@ fn respond_range_bytes(
         None => (200, data, None),
     };
 
-    let body = if head_only {
-        Vec::new()
-    } else {
-        slice.to_vec()
-    };
-    let mut resp = Response::from_data(body).with_status_code(StatusCode(status));
+    let mut headers = cors_headers();
     if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes()) {
-        resp = resp.with_header(h);
+        headers.push(h);
     }
     if let Ok(h) = Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]) {
-        resp = resp.with_header(h);
+        headers.push(h);
     }
     if let Some(cr) = content_range
         && let Ok(h) = Header::from_bytes(&b"Content-Range"[..], cr.as_bytes())
     {
-        resp = resp.with_header(h);
+        headers.push(h);
     }
-    for h in cors_headers() {
-        resp = resp.with_header(h);
+
+    if head_only {
+        let resp = Response::new(
+            StatusCode(status),
+            headers,
+            std::io::empty(),
+            Some(slice.len()),
+            None,
+        )
+        .with_chunked_threshold(usize::MAX);
+        drop(req.respond(resp));
+    } else {
+        let mut resp = Response::from_data(slice.to_vec())
+            .with_status_code(StatusCode(status))
+            .with_chunked_threshold(usize::MAX);
+        for h in headers {
+            resp = resp.with_header(h);
+        }
+        drop(req.respond(resp));
     }
-    drop(req.respond(resp));
 }
