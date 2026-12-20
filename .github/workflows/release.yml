@@ -220,6 +220,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install wasm32 C/LLVM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm
+
       - name: Install Rust + wasm32 target
         uses: dtolnay/rust-toolchain@1.99.1
         with:
