@@ -15,17 +15,25 @@ use std::path::{Path, PathBuf};
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::process::{Command, Stdio};
 
+#[cfg(not(target_arch = "wasm32"))]
 use base64::Engine as _;
+#[cfg(not(target_arch = "wasm32"))]
 use base64::engine::general_purpose::STANDARD as BASE64;
+#[cfg(not(target_arch = "wasm32"))]
 use chacha20poly1305::aead::{Aead as _, KeyInit as _, OsRng, Payload, rand_core::RngCore as _};
+#[cfg(not(target_arch = "wasm32"))]
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroize as _;
 
+#[cfg(not(target_arch = "wasm32"))]
 const VAULT_MAGIC: &[u8; 5] = b"FNSH1";
+#[cfg(not(target_arch = "wasm32"))]
 const KEY_LEN: usize = 32;
+#[cfg(not(target_arch = "wasm32"))]
 const NONCE_LEN: usize = 24;
+#[cfg(not(target_arch = "wasm32"))]
 const VAULT_AAD: &[u8] = b"finsh secrets vault v1";
 
 /// Maximum accepted secret value length in bytes (16 KiB).
@@ -354,6 +362,7 @@ fn validate_entry(key: &str, secret: &str) -> Result<(), VaultError> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn seal_with_aad(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, VaultError> {
     let cipher = XChaCha20Poly1305::new(key.into());
     let mut nonce_bytes = [0_u8; NONCE_LEN];
@@ -374,6 +383,7 @@ fn seal_with_aad(key: &[u8; KEY_LEN], aad: &[u8], plaintext: &[u8]) -> Result<Ve
     Ok(out)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn open_with_aad(key: &[u8; KEY_LEN], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, VaultError> {
     let Some((nonce_bytes, ciphertext)) = sealed.split_at_checked(NONCE_LEN) else {
         return Err(VaultError::Crypto("sealed payload is truncated".to_owned()));
@@ -395,6 +405,7 @@ fn open_with_aad(key: &[u8; KEY_LEN], aad: &[u8], sealed: &[u8]) -> Result<Vec<u
         })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn encrypt_payload(key: &[u8; KEY_LEN], payload: &VaultPayload) -> Result<Vec<u8>, VaultError> {
     let mut plaintext = serde_json::to_vec(payload)
         .map_err(|err| VaultError::Backend(format!("serialize vault: {err}")))?;
@@ -407,6 +418,7 @@ fn encrypt_payload(key: &[u8; KEY_LEN], payload: &VaultPayload) -> Result<Vec<u8
     Ok(out)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn decrypt_payload(key: &[u8; KEY_LEN], bytes: &[u8]) -> Result<VaultPayload, VaultError> {
     let Some((header, rest)) = bytes.split_at_checked(VAULT_MAGIC.len()) else {
         return Err(VaultError::Crypto("vault file is truncated".to_owned()));
@@ -471,6 +483,7 @@ fn load_or_create_master_key(
 }
 
 /// Accepts either 64 hex digits or standard base64 encoding 32 key bytes.
+#[cfg(not(target_arch = "wasm32"))]
 fn decode_key_str(encoded: &str) -> Result<[u8; KEY_LEN], VaultError> {
     if encoded.len() == KEY_LEN * 2
         && let Some(key) = decode_hex_key(encoded)
@@ -484,6 +497,7 @@ fn decode_key_str(encoded: &str) -> Result<[u8; KEY_LEN], VaultError> {
         .map_err(|_raw| VaultError::InvalidKey(format!("expected {KEY_LEN} key bytes")))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn encode_hex(bytes: &[u8]) -> String {
     let digit = |nibble: u8| char::from_digit(u32::from(nibble), 16).unwrap_or('0');
     let mut hex = String::with_capacity(bytes.len() * 2);
@@ -494,6 +508,7 @@ fn encode_hex(bytes: &[u8]) -> String {
     hex
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn decode_hex_key(hex: &str) -> Option<[u8; KEY_LEN]> {
     let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
     if !rest.is_empty() || pairs.len() != KEY_LEN {
