@@ -119,6 +119,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            desktop-file-utils \
+            file \
             libgtk-4-dev \
             libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev \
@@ -142,6 +144,7 @@ jobs:
       - name: Package Linux release
         env:
           APP_VERSION: ${{ needs.meta.outputs.version }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           mkdir -p dist
           nsh package --target linux --format appimage \
@@ -156,6 +159,14 @@ jobs:
           for f in .nsh/out/linux/*.tar.gz; do
             [ -f "$f" ] && cp "$f" "dist/finsh-${APP_VERSION}-linux-x86_64.tar.gz"
           done
+
+          nsh package --target linux --format deb \
+            --app-version "$APP_VERSION" \
+            --out .nsh/out/linux-deb
+          DEB=$(find .nsh/out/linux-deb -maxdepth 1 -name '*.deb' | head -n 1)
+          if [ -n "$DEB" ]; then
+            cp "$DEB" "dist/finsh-${APP_VERSION}-linux-x86_64.deb"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -282,6 +293,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [meta, android, linux, macos, windows, web]
+    if: always() && needs.meta.result == 'success' && needs.linux.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
