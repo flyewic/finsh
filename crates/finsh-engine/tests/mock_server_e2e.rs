@@ -3,7 +3,35 @@
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use finsh_api::HttpJellyfinClient;
+
+    static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
+            if path.exists() {
+                drop(std::fs::remove_dir_all(&path));
+            }
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            drop(std::fs::remove_dir_all(&self.0));
+        }
+    }
     use finsh_core::{
         ClientIdentity, DeviceProfile, ItemId, LibraryQuery, LibrarySort, MediaKind, PlayMethod,
         PlaybackReport, PlaybackRequest, ServerProfile, SortOrder, SubtitleSelection,
@@ -239,10 +267,8 @@ mod tests {
             quick_connect_auto_approve_polls: 0,
         })
         .expect("spawn mock");
-        let dir = std::env::temp_dir().join(format!("finsh-e2e-restore-{}", std::process::id()));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).expect("clean prior dir");
-        }
+        let temp = TempDir::new("finsh-e2e-restore");
+        let dir = temp.path();
         let identity = ClientIdentity {
             client: "Finsh".to_owned(),
             device: "Test".to_owned(),
@@ -252,14 +278,15 @@ mod tests {
         let server = ServerProfile::new("mock", "Mock", mock.base_url()).expect("valid url");
 
         {
-            let mut engine = finsh_engine::NativeEngine::open_native(identity.clone(), &dir)
-                .expect("open native");
+            let mut engine =
+                finsh_engine::NativeEngine::open_native_with_file_key(identity.clone(), dir)
+                    .expect("open native");
             assert!(engine.session().is_none());
             engine.sign_in(server, "alice", "pass").expect("sign in");
         }
         {
-            let mut restored =
-                finsh_engine::NativeEngine::open_native(identity, &dir).expect("reopen native");
+            let mut restored = finsh_engine::NativeEngine::open_native_with_file_key(identity, dir)
+                .expect("reopen native");
             let session = restored.session().expect("session restored on launch");
             assert_eq!(session.username, "alice");
             let restored_server = session.server.clone();
@@ -329,8 +356,6 @@ mod tests {
                 .expect("seerr request");
             assert_eq!(req.tmdb_id, 912_649);
         }
-
-        std::fs::remove_dir_all(&dir).expect("clean test dir");
     }
 
     #[test]
@@ -341,10 +366,8 @@ mod tests {
             quick_connect_auto_approve_polls: 0,
         })
         .expect("spawn mock");
-        let dir = std::env::temp_dir().join(format!("finsh-e2e-vault-{}", std::process::id()));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).expect("clean prior dir");
-        }
+        let temp = TempDir::new("finsh-e2e-vault");
+        let dir = temp.path();
         let identity = ClientIdentity {
             client: "Finsh".to_owned(),
             device: "Test".to_owned(),
@@ -353,8 +376,9 @@ mod tests {
         };
 
         {
-            let mut engine = finsh_engine::NativeEngine::open_native(identity.clone(), &dir)
-                .expect("open native");
+            let mut engine =
+                finsh_engine::NativeEngine::open_native_with_file_key(identity.clone(), dir)
+                    .expect("open native");
             let placeholder =
                 ServerProfile::new("active", "Server", mock.base_url()).expect("valid url");
             let alice_session = engine
@@ -427,8 +451,9 @@ mod tests {
 
         // Reopen NativeEngine and confirm Alice's Seerr session cookie survived restart
         {
-            let mut restarted = finsh_engine::NativeEngine::open_native(identity, &dir)
-                .expect("reopen native engine for seerr restore");
+            let mut restarted =
+                finsh_engine::NativeEngine::open_native_with_file_key(identity, dir)
+                    .expect("reopen native engine for seerr restore");
             assert!(restarted.seerr_status().configured);
             let discover = restarted
                 .seerr_discover(finsh_engine::SeerrDiscoverKind::Movies, 1)
@@ -438,8 +463,6 @@ mod tests {
             restarted.seerr_sign_out().expect("seerr sign out");
             assert!(!restarted.seerr_status().configured);
         }
-
-        std::fs::remove_dir_all(&dir).expect("clean test dir");
     }
 
     #[test]
@@ -564,7 +587,7 @@ mod tests {
             .expect("admin log content");
         assert!(log_body.contains("Finsh Mock Server started"));
         let users = engine.admin_users().expect("admin users");
-        assert_eq!(users.len(), 2);
+        assert_eq!(users.len(), 3);
         let created = engine
             .admin_create_user("Charlie", "secret123")
             .expect("create user");
@@ -580,7 +603,7 @@ mod tests {
             )
             .expect("promote user");
         let after_create = engine.admin_users().expect("users after create");
-        assert_eq!(after_create.len(), 3);
+        assert_eq!(after_create.len(), 4);
         assert!(
             after_create
                 .iter()
@@ -592,7 +615,7 @@ mod tests {
         engine
             .admin_delete_user(&finsh_core::UserId(created.id))
             .expect("delete user");
-        assert_eq!(engine.admin_users().expect("users after delete").len(), 2);
+        assert_eq!(engine.admin_users().expect("users after delete").len(), 3);
         engine.admin_restart_server().expect("restart server");
         engine.admin_shutdown_server().expect("shutdown server");
         let devices = engine.admin_devices().expect("admin devices");
@@ -633,5 +656,102 @@ mod tests {
             })
             .expect("query playlist members");
         assert_eq!(pl_items.total_count, 2);
+    }
+
+    #[test]
+    fn e2e_local_cache_persists_home_detail_fts5_and_images_across_restart() {
+        let mock = MockJellyfinServer::spawn(MockConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            latency_ms: 0,
+            quick_connect_auto_approve_polls: 0,
+        })
+        .expect("spawn mock server");
+        let dir = TempDir::new("finsh-e2e-cache");
+        let identity = ClientIdentity {
+            client: "Finsh".to_owned(),
+            device: "Test".to_owned(),
+            device_id: "finsh-e2e-cache".to_owned(),
+            version: "0.1.0".to_owned(),
+        };
+        let server = ServerProfile::new("mock-cache", "Mock", mock.base_url()).expect("valid url");
+
+        {
+            let mut engine =
+                finsh_engine::NativeEngine::open_native_with_file_key(identity.clone(), dir.path())
+                    .expect("open native engine");
+            let session = engine.sign_in(server, "alice", "pass").expect("sign in");
+            let hub = engine.load_home_hub(10).expect("load home hub");
+            assert_ne!(hub.libraries.len(), 0);
+
+            let detail = engine
+                .get_item_detail(&ItemId("mov-dune-part-two".to_owned()))
+                .expect("detail");
+            engine
+                .save_item_detail_cache(&session.server.id, &session.user_id, &detail)
+                .expect("save detail cache");
+
+            let img_url = engine
+                .primary_image_url(
+                    &detail.item.id,
+                    detail.item.primary_image_tag.as_deref(),
+                    Some(240),
+                )
+                .expect("image url");
+            let (bytes, ext) = engine
+                .clone_http_client()
+                .fetch_image_bytes(&img_url)
+                .expect("fetch image bytes");
+            assert_ne!(bytes.len(), 0);
+            let uri = engine
+                .save_image_bytes("e2e:dune:primary", ext, &bytes)
+                .expect("save image")
+                .expect("file uri");
+            assert!(uri.starts_with("file://"));
+        }
+
+        // Reopen engine on the same directory and read everything from SQLite/disk with zero HTTP.
+        let mut reopened =
+            finsh_engine::NativeEngine::open_native_with_file_key(identity, dir.path())
+                .expect("reopen native engine");
+        assert!(reopened.session().is_some());
+
+        let cached_hub = reopened
+            .load_cached_home_hub()
+            .expect("load cached hub")
+            .expect("hub cached");
+        assert_ne!(cached_hub.libraries.len(), 0);
+        assert_ne!(cached_hub.latest_by_library.len(), 0);
+
+        let cached_detail = reopened
+            .load_cached_item_detail(&ItemId("mov-dune-part-two".to_owned()))
+            .expect("load cached detail")
+            .expect("detail cached");
+        assert_eq!(cached_detail.item.title, "Dune: Part Two");
+
+        let hits = reopened
+            .search_cached_items("Dune", 10)
+            .expect("fts5 search");
+        assert!(
+            hits.iter()
+                .any(|i| i.id == ItemId("mov-dune-part-two".to_owned()))
+        );
+
+        let cached_img = reopened
+            .lookup_image_uri("e2e:dune:primary")
+            .expect("lookup image")
+            .expect("image cached on disk");
+        assert!(cached_img.starts_with("file://"));
+
+        let stats = reopened.cache_stats().expect("cache stats");
+        assert!(stats.item_count >= 1);
+        assert!(stats.detail_count >= 1);
+        assert_eq!(stats.image_count, 1);
+        assert!(stats.image_bytes > 0);
+
+        reopened.clear_cache().expect("clear cache");
+        let after = reopened.cache_stats().expect("stats after clear");
+        assert_eq!(after.item_count, 0);
+        assert_eq!(after.image_count, 0);
+        assert!(reopened.session().is_some());
     }
 }

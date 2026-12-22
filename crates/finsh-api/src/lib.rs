@@ -5,6 +5,8 @@ mod dto;
 #[cfg(not(target_arch = "wasm32"))]
 mod http;
 
+use std::fmt;
+
 use finsh_core::{
     AdminActivityEntry, AdminCapabilities, AdminDevice, AdminLogFile, AdminPlugin,
     AdminScheduledTask, AdminSession, AdminUser, AdminUserPolicyUpdate, AdminVirtualFolder,
@@ -20,9 +22,17 @@ pub use http::HttpJellyfinClient;
 /// Errors returned by Jellyfin API operations.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ApiError {
-    /// Server rejected credentials or access token.
+    /// Server rejected credentials or access token (HTTP 401).
     #[error("authentication failed")]
     Unauthorized,
+    /// Non-2xx HTTP response from the server (e.g. HTTP 403, 404, 500).
+    #[error("HTTP {status}: {body}")]
+    Http {
+        /// HTTP status code.
+        status: u16,
+        /// Bounded response body snippet.
+        body: String,
+    },
     /// Network transport or server connectivity failure.
     #[error("network error: {0}")]
     Network(String),
@@ -32,7 +42,7 @@ pub enum ApiError {
 }
 
 /// Authenticated login result returned by a Jellyfin server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AuthResult {
     /// Authenticated user ID.
     pub user_id: UserId,
@@ -42,6 +52,17 @@ pub struct AuthResult {
     pub access_token: String,
     /// Optional primary avatar image tag (`User.PrimaryImageTag`).
     pub primary_image_tag: Option<String>,
+}
+
+impl fmt::Debug for AuthResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthResult")
+            .field("user_id", &self.user_id)
+            .field("username", &self.username)
+            .field("access_token", &"[REDACTED]")
+            .field("primary_image_tag", &self.primary_image_tag)
+            .finish()
+    }
 }
 
 /// Synchronous protocol trait implemented by real HTTP clients and test mocks.
@@ -601,7 +622,7 @@ pub trait JellyfinClient {
         Ok(())
     }
 
-    /// Resets or changes a user's password (`POST /Users/{id}/Password`).
+    /// Resets or changes a user's password (`POST /Users/Password?userId={id}`).
     ///
     /// # Errors
     ///
@@ -706,10 +727,11 @@ pub fn subtitle_url(
     api_key: Option<&str>,
 ) -> String {
     let mut url = format!(
-        "{}/Videos/{}/{}/Subtitles/{stream_index}/0/Stream.{format}",
+        "{}/Videos/{}/{}/Subtitles/{stream_index}/0/Stream.{}",
         server.base_url,
-        item_id.0,
-        urlencoding::encode(media_source_id)
+        urlencoding::encode(&item_id.0),
+        urlencoding::encode(media_source_id),
+        urlencoding::encode(format)
     );
     if let Some(token) = api_key.filter(|t| !t.is_empty()) {
         url.push_str("?api_key=");
@@ -743,7 +765,8 @@ pub fn trickplay_tile_url(
 ) -> String {
     let mut url = format!(
         "{}/Videos/{}/Trickplay/{width}/{tile_index}.jpg",
-        server.base_url, item_id.0
+        server.base_url,
+        urlencoding::encode(&item_id.0)
     );
     let mut has_query = false;
     if let Some(ms_id) = media_source_id.filter(|s| !s.is_empty()) {
@@ -766,7 +789,11 @@ fn image_url(
     tag: Option<&str>,
     max_width: Option<u32>,
 ) -> String {
-    let mut url = format!("{}/Items/{}/Images/{kind}", server.base_url, item_id.0);
+    let mut url = format!(
+        "{}/Items/{}/Images/{kind}",
+        server.base_url,
+        urlencoding::encode(&item_id.0)
+    );
     let mut has_query = false;
     if let Some(tag_value) = tag {
         url.push_str("?tag=");
@@ -798,5 +825,37 @@ mod tests {
             backdrop,
             "https://jf.local/Items/abc/Images/Backdrop/0?maxWidth=1280"
         );
+    }
+
+    #[test]
+    fn encodes_item_ids_and_subtitle_format() {
+        let server = ServerProfile::new("s1", "Home", "https://jf.local").expect("valid");
+        let url = subtitle_url(
+            &server,
+            &ItemId("id/1?x".to_owned()),
+            "ms/1",
+            2,
+            "vtt?evil=1",
+            Some("tok"),
+        );
+        assert_eq!(
+            url,
+            "https://jf.local/Videos/id%2F1%3Fx/ms%2F1/Subtitles/2/0/Stream.vtt%3Fevil%3D1?api_key=tok"
+        );
+        let tile = trickplay_tile_url(&server, &ItemId("a/b".to_owned()), None, 320, 0, None);
+        assert_eq!(tile, "https://jf.local/Videos/a%2Fb/Trickplay/320/0.jpg");
+    }
+
+    #[test]
+    fn redacts_access_token_in_auth_result_debug() {
+        let auth = AuthResult {
+            user_id: UserId("u1".to_owned()),
+            username: "alice".to_owned(),
+            access_token: "super-secret-token".to_owned(),
+            primary_image_tag: None,
+        };
+        let dbg = format!("{auth:?}");
+        assert!(!dbg.contains("super-secret-token"));
+        assert!(dbg.contains("[REDACTED]"));
     }
 }

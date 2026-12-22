@@ -1,15 +1,14 @@
 // Seerr: finds and requests what the library doesn't have yet. Its sign-in belongs to the open account.
 import type { FinshSession } from "finsh-native";
-import type { Ratings, SeerrKind, SeerrSeason, SeerrStatus, SeerrTitle } from "../types";
-import { pause } from "./auth";
+import { isSafeHttpUrl } from "../format";
+import type { Maybe, Ratings, SeerrKind, SeerrSeason, SeerrStatus, SeerrTitle } from "../types";
 import { artFor, BridgeError, call } from "./bridge";
+import { pollUntil } from "./poll";
 
 const POLL_MS = 2000;
 /** Plex drops an unused code after about this long. */
 const PIN_LIFETIME_MS = 15 * 60_000;
 const POLL_RETRIES = 3;
-
-type Maybe<T> = T | null | undefined;
 
 interface WireTitle {
   tmdb_id: number;
@@ -69,7 +68,11 @@ export async function seerrSignIn(session: FinshSession, url: string, login: See
     try {
       await call(session.seerrDiscoverJson("trending", 1));
     } catch (error) {
-      await call(session.seerrSignOutJson());
+      try {
+        await call(session.seerrSignOutJson());
+      } catch {
+        // Don't mask the original error.
+      }
       throw error;
     }
     return;
@@ -94,22 +97,32 @@ export async function seerrPlexSignIn(
 ) {
   let pin = await call<WirePin>(session.seerrInitiatePlexPinJson());
   if (signal.aborted) return;
-  onUrl(pin.auth_url);
-  const deadline = Date.now() + PIN_LIFETIME_MS;
-  let failures = 0;
-  while (!pin.auth_token) {
-    await pause(POLL_MS, signal);
-    if (signal.aborted) return;
-    if (Date.now() > deadline) throw new BridgeError("Plex didn't hear from you in time. Try again.", "pin expired");
-    try {
-      pin = await call<WirePin>(session.seerrPollPlexPinJson(pin.id));
-      failures = 0;
-    } catch (error) {
-      if (++failures > POLL_RETRIES) throw error;
-    }
-    if (signal.aborted) return;
+  if (!isSafeHttpUrl(pin.auth_url, { httpsOnly: true })) {
+    throw new BridgeError("Plex sent an invalid sign-in address.", "invalid plex auth url");
   }
+  onUrl(pin.auth_url);
+  if (!pin.auth_token) {
+    const resolved = await pollUntil({
+      intervalMs: POLL_MS,
+      lifetimeMs: PIN_LIFETIME_MS,
+      maxRetries: POLL_RETRIES,
+      signal,
+      poll: () => call<WirePin>(session.seerrPollPlexPinJson(pin.id)),
+      isDone: (next) => Boolean(next.auth_token),
+      onTimeout: () => new BridgeError("Plex didn't hear from you in time. Try again.", "pin expired"),
+    });
+    if (!resolved || !resolved.auth_token) return;
+    pin = resolved;
+  }
+  if (!pin.auth_token) return;
   await call(session.seerrAuthPlexJson(url, pin.auth_token));
+  if (signal.aborted) {
+    try {
+      await call(session.seerrSignOutJson());
+    } catch {
+      // Best-effort cleanup on abort.
+    }
+  }
 }
 
 export const seerrApi = (session: FinshSession) => ({
@@ -143,7 +156,6 @@ const REQUESTS = 20;
 interface WireRatings {
   tvdb_score: Maybe<number>;
   imdb_score: Maybe<number>;
-  imdb_votes: Maybe<number>;
   rotten_tomatoes_critics: Maybe<number>;
   rotten_tomatoes_audience: Maybe<number>;
   metacritic: Maybe<number>;

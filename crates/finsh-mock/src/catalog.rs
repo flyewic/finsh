@@ -24,6 +24,7 @@ pub(crate) struct MockAdminUser {
     pub(crate) name: String,
     pub(crate) is_admin: bool,
     pub(crate) is_disabled: bool,
+    pub(crate) has_password: bool,
     pub(crate) last_activity_date: Option<String>,
     pub(crate) primary_image_tag: Option<String>,
 }
@@ -396,6 +397,7 @@ impl MockCatalog {
                     name: "Alice".to_owned(),
                     is_admin: true,
                     is_disabled: false,
+                    has_password: true,
                     last_activity_date: Some("2026-12-20T16:10:00Z".to_owned()),
                     primary_image_tag: Some("avatar-alice".to_owned()),
                 },
@@ -404,8 +406,18 @@ impl MockCatalog {
                     name: "Bob".to_owned(),
                     is_admin: false,
                     is_disabled: false,
+                    has_password: true,
                     last_activity_date: Some("2026-12-20T15:18:00Z".to_owned()),
                     primary_image_tag: Some("avatar-bob".to_owned()),
+                },
+                MockAdminUser {
+                    id: "user-kids".to_owned(),
+                    name: "Kids".to_owned(),
+                    is_admin: false,
+                    is_disabled: false,
+                    has_password: false,
+                    last_activity_date: None,
+                    primary_image_tag: Some("avatar-kids".to_owned()),
                 },
             ],
             next_user_seq: 1,
@@ -413,42 +425,53 @@ impl MockCatalog {
     }
 }
 
+impl MockItem {
+    fn base(id: &str, parent_library_id: &str, name: &str, item_type: &str) -> Self {
+        let mut image_tags = BTreeMap::new();
+        image_tags.insert("Primary".to_owned(), format!("tag-{id}"));
+        Self {
+            id: id.to_owned(),
+            parent_library_id: parent_library_id.to_owned(),
+            series_id: None,
+            season_id: None,
+            container: "mp4".to_owned(),
+            date_created_order: 1,
+            name: name.to_owned(),
+            item_type: item_type.to_owned(),
+            series_name: None,
+            parent_index_number: None,
+            index_number: None,
+            production_year: None,
+            run_time_ticks: None,
+            overview: None,
+            taglines: Vec::new(),
+            official_rating: None,
+            community_rating: None,
+            critic_rating: None,
+            genres: Vec::new(),
+            studios: Vec::new(),
+            people: Vec::new(),
+            user_data: MockUserData {
+                playback_position_ticks: 0,
+                played: false,
+                is_favorite: false,
+                unplayed_item_count: None,
+            },
+            image_tags,
+            backdrop_image_tags: Vec::new(),
+            media_streams: Vec::new(),
+            chapters: Vec::new(),
+            provider_ids: BTreeMap::new(),
+        }
+    }
+}
+
 pub(crate) fn collection_item(id: &str, name: &str, item_type: &str, overview: &str) -> MockItem {
-    let mut image_tags = BTreeMap::new();
-    image_tags.insert("Primary".to_owned(), format!("tag-{id}"));
     MockItem {
-        id: id.to_owned(),
-        parent_library_id: "lib-collections".to_owned(),
-        series_id: None,
-        season_id: None,
-        container: "mp4".to_owned(),
         date_created_order: 100,
-        name: name.to_owned(),
-        item_type: item_type.to_owned(),
-        series_name: None,
-        parent_index_number: None,
-        index_number: None,
-        production_year: None,
-        run_time_ticks: None,
         overview: Some(overview.to_owned()),
-        taglines: Vec::new(),
-        official_rating: None,
-        community_rating: None,
-        critic_rating: None,
-        genres: Vec::new(),
-        studios: Vec::new(),
-        people: Vec::new(),
-        user_data: MockUserData {
-            playback_position_ticks: 0,
-            played: false,
-            is_favorite: false,
-            unplayed_item_count: None,
-        },
-        image_tags,
         backdrop_image_tags: vec![format!("bd-{id}")],
-        media_streams: Vec::new(),
-        chapters: Vec::new(),
-        provider_ids: BTreeMap::new(),
+        ..MockItem::base(id, "lib-collections", name, item_type)
     }
 }
 
@@ -587,20 +610,9 @@ fn movie(
     container: &str,
     date_created_order: u32,
 ) -> MockItem {
-    let mut image_tags = BTreeMap::new();
-    image_tags.insert("Primary".to_owned(), format!("tag-{id}"));
     MockItem {
-        id: id.to_owned(),
-        parent_library_id: "lib-movies".to_owned(),
-        series_id: None,
-        season_id: None,
         container: container.to_owned(),
         date_created_order,
-        name: name.to_owned(),
-        item_type: "Movie".to_owned(),
-        series_name: None,
-        parent_index_number: None,
-        index_number: None,
         production_year: Some(year),
         run_time_ticks: Some(ms_to_ticks(runtime_min * 60_000)),
         overview: Some(overview.to_owned()),
@@ -622,11 +634,11 @@ fn movie(
             is_favorite: id == "mov-blade-runner-2049",
             unplayed_item_count: None,
         },
-        image_tags,
         backdrop_image_tags: vec![format!("bd-{id}")],
         media_streams: default_streams(StreamPreset::Standard),
-        chapters: default_chapters(runtime_min),
+        chapters: default_chapters(),
         provider_ids: default_provider_ids(id),
+        ..MockItem::base(id, "lib-movies", name, "Movie")
     }
 }
 
@@ -654,7 +666,7 @@ fn default_provider_ids(id: &str) -> BTreeMap<String, String> {
     }
 }
 
-fn default_chapters(_runtime_min: u64) -> Vec<MockChapter> {
+fn default_chapters() -> Vec<MockChapter> {
     // Spaced across the 120-second mock stream so chapter jumps and resume can be tested live.
     vec![
         MockChapter {
@@ -692,24 +704,11 @@ fn series(
     unplayed_count: u32,
     date_created_order: u32,
 ) -> MockItem {
-    let mut image_tags = BTreeMap::new();
-    image_tags.insert("Primary".to_owned(), format!("tag-{id}"));
     MockItem {
-        id: id.to_owned(),
-        parent_library_id: library_id.to_owned(),
-        series_id: None,
-        season_id: None,
         container: "mkv".to_owned(),
         date_created_order,
-        name: name.to_owned(),
-        item_type: "Series".to_owned(),
-        series_name: None,
-        parent_index_number: None,
-        index_number: None,
         production_year: Some(year),
-        run_time_ticks: None,
         overview: Some(overview.to_owned()),
-        taglines: vec![],
         official_rating: Some(official_rating.to_owned()),
         community_rating: Some(community_rating),
         critic_rating: Some(critic_rating),
@@ -727,11 +726,9 @@ fn series(
             is_favorite: id == "ser-severance",
             unplayed_item_count: Some(unplayed_count),
         },
-        image_tags,
         backdrop_image_tags: vec![format!("bd-{id}")],
-        media_streams: vec![],
-        chapters: vec![],
         provider_ids: default_provider_ids(id),
+        ..MockItem::base(id, library_id, name, "Series")
     }
 }
 
@@ -743,41 +740,17 @@ fn season(
     season_num: u32,
     unplayed_count: u32,
 ) -> MockItem {
-    let mut image_tags = BTreeMap::new();
-    image_tags.insert("Primary".to_owned(), format!("tag-{id}"));
     MockItem {
-        id: id.to_owned(),
-        parent_library_id: library_id.to_owned(),
         series_id: Some(series_id.to_owned()),
-        season_id: None,
         container: "mkv".to_owned(),
-        date_created_order: 1,
-        name: name.to_owned(),
-        item_type: "Season".to_owned(),
-        series_name: None,
-        parent_index_number: None,
         index_number: Some(season_num),
-        production_year: None,
-        run_time_ticks: None,
-        overview: None,
-        taglines: vec![],
-        official_rating: None,
-        community_rating: None,
-        critic_rating: None,
-        genres: vec![],
-        studios: vec![],
-        people: vec![],
         user_data: MockUserData {
             playback_position_ticks: 0,
             played: false,
-            is_favorite: id == "ser-severance",
+            is_favorite: false,
             unplayed_item_count: Some(unplayed_count),
         },
-        image_tags,
-        backdrop_image_tags: vec![],
-        media_streams: vec![],
-        chapters: vec![],
-        provider_ids: BTreeMap::new(),
+        ..MockItem::base(id, library_id, name, "Season")
     }
 }
 
@@ -797,46 +770,32 @@ fn episode(
     overview: &str,
     container: &str,
 ) -> MockItem {
-    let mut image_tags = BTreeMap::new();
-    image_tags.insert("Primary".to_owned(), format!("tag-{id}"));
     let preset = if library_id == "lib-anime" {
         StreamPreset::Anime
     } else {
         StreamPreset::Standard
     };
     MockItem {
-        id: id.to_owned(),
-        parent_library_id: library_id.to_owned(),
         series_id: Some(series_id.to_owned()),
         season_id: Some(season_id.to_owned()),
         container: container.to_owned(),
         date_created_order: 20 + episode_num,
-        name: title.to_owned(),
-        item_type: "Episode".to_owned(),
         series_name: Some(series_name.to_owned()),
         parent_index_number: Some(season_num),
         index_number: Some(episode_num),
-        production_year: None,
         run_time_ticks: Some(ms_to_ticks(runtime_min * 60_000)),
         overview: Some(overview.to_owned()),
-        taglines: vec![],
-        official_rating: None,
         community_rating: Some(8.8),
-        critic_rating: None,
-        genres: vec![],
-        studios: vec![],
-        people: vec![],
         user_data: MockUserData {
             playback_position_ticks: ms_to_ticks(resume_min * 60_000),
             played: matches!(watch_state, WatchState::Played),
             is_favorite: false,
             unplayed_item_count: None,
         },
-        image_tags,
         backdrop_image_tags: vec![format!("bd-{id}")],
         media_streams: default_streams(preset),
-        chapters: default_chapters(runtime_min),
-        provider_ids: BTreeMap::new(),
+        chapters: default_chapters(),
+        ..MockItem::base(id, library_id, title, "Episode")
     }
 }
 
@@ -851,25 +810,13 @@ fn album(
     studios: &[&str],
     date_created_order: u32,
 ) -> MockItem {
-    let mut image_tags = BTreeMap::new();
-    image_tags.insert("Primary".to_owned(), format!("tag-{id}"));
     MockItem {
-        id: id.to_owned(),
-        parent_library_id: "lib-music".to_owned(),
-        series_id: None,
-        season_id: None,
         container: "flac".to_owned(),
         date_created_order,
-        name: name.to_owned(),
-        item_type: "MusicAlbum".to_owned(),
         series_name: Some(artist.to_owned()),
-        parent_index_number: None,
-        index_number: None,
         production_year: Some(year),
         run_time_ticks: Some(ms_to_ticks(runtime_min * 60_000)),
         overview: Some("Classic French house album.".to_owned()),
-        taglines: vec![],
-        official_rating: None,
         community_rating: Some(9.2),
         critic_rating: Some(95.0),
         genres: genres.iter().map(|g| (*g).to_owned()).collect(),
@@ -879,17 +826,8 @@ fn album(
                 name: (*s).to_owned(),
             })
             .collect(),
-        people: vec![],
-        user_data: MockUserData {
-            playback_position_ticks: 0,
-            played: false,
-            is_favorite: false,
-            unplayed_item_count: None,
-        },
-        image_tags,
         backdrop_image_tags: vec![format!("bd-{id}")],
-        media_streams: vec![],
-        chapters: vec![],
         provider_ids: default_provider_ids(id),
+        ..MockItem::base(id, "lib-music", name, "MusicAlbum")
     }
 }

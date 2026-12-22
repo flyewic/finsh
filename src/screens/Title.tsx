@@ -1,5 +1,5 @@
-import { platform, resource, safeArea, Scroll, signal, Text, View } from "nsh";
-import { errorText } from "../data/bridge";
+import { computed, platform, resource, safeArea, Scroll, signal, Text, View } from "nsh";
+import { createAction } from "../data/async";
 import { plural } from "../format";
 import { requestTitle, seerr, seerrStatusOf } from "../integrations";
 import { isCompact, scale } from "../layout";
@@ -20,7 +20,9 @@ function Seasons(props: { title: SeerrTitle; busy: boolean; onRequest: (seasons:
   const { tmdbId } = props.title;
   const seasons = resource(() => seerr.seasons(tmdbId));
   const left = signal<number[]>([]);
-  const chosen = () => (seasons() ?? []).map((season) => season.number).filter((number) => !left().includes(number));
+  const chosen = computed(() =>
+    (seasons() ?? []).map((season) => season.number).filter((number) => !left().includes(number)),
+  );
   const toggle = (number: number) =>
     left.set(left().includes(number) ? left().filter((other) => other !== number) : [...left(), number]);
   return (
@@ -67,7 +69,8 @@ function Seasons(props: { title: SeerrTitle; busy: boolean; onRequest: (seasons:
           size="lg"
           icon="plus"
           label={chosen().length ? `Request ${plural(chosen().length, "Season")}` : "Choose a Season"}
-          busy={props.busy || !chosen().length}
+          busy={props.busy}
+          disabled={!chosen().length}
           onPress={() => props.onRequest(chosen())}
           class="self-start"
           primary
@@ -80,23 +83,13 @@ function Seasons(props: { title: SeerrTitle; busy: boolean; onRequest: (seasons:
 /** A title on Seerr, and the way to ask for it. */
 export function Title(props: { title: SeerrTitle }) {
   const { title } = props; // A route's title never changes.
-  const busy = signal(false);
-  const notice = signal("");
+  const action = createAction();
   const status = () => seerrStatusOf(title);
   const here = () => status() === "available" || status() === "partially_available";
   const open = () => status() === "unknown" || status() === "declined" || (title.kind === "tv" && status() === "partially_available");
 
   async function request(seasons?: number[]) {
-    if (busy()) return;
-    busy.set(true);
-    notice.set("");
-    try {
-      await requestTitle(title, seasons);
-    } catch (error) {
-      notice.set(errorText(error));
-    } finally {
-      busy.set(false);
-    }
+    await action.run(() => requestTitle(title, seasons));
   }
 
   return (
@@ -143,17 +136,17 @@ export function Title(props: { title: SeerrTitle }) {
                     size="lg"
                     icon="plus"
                     label="Request"
-                    busy={busy()}
+                    busy={action.busy()}
                     onPress={() => void request()}
                     class="self-start"
                     primary
                   />
                 }
               >
-                <Seasons title={title} busy={busy()} onRequest={(seasons) => void request(seasons)} />
+                <Seasons title={title} busy={action.busy()} onRequest={(seasons) => void request(seasons)} />
               </If>
             </If>
-            <If when={notice()}>{(text) => <Notice text={text()} />}</If>
+            <If when={action.notice()}>{(text) => <Notice text={text()} />}</If>
           </View>
         </View>
       </Scroll>

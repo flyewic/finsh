@@ -95,6 +95,19 @@ export function demoSource(): Source {
     art: item.art,
   });
 
+  const toTrack = (album: DemoItem, track: { number: number; title: string; runtimeMs: number }): MediaItem => ({
+    id: `${album.id}-${track.number}`,
+    kind: "audio",
+    title: track.title,
+    subtitle: album.subtitle,
+    year: album.year,
+    runtimeMs: track.runtimeMs,
+    resumeMs: 0,
+    played: marked.get(`${album.id}-${track.number}`) ?? false,
+    isFavorite: favorites.has(`${album.id}-${track.number}`),
+    art: album.art,
+  });
+
   const episodesOf = (item: DemoItem) =>
     (item.seasons ?? []).flatMap((season) =>
       season.episodes.map((episode) => ({ item, season, view: toEpisode(item, season, episode) })),
@@ -102,7 +115,13 @@ export function demoSource(): Source {
   const find = (id: string) => {
     const item = allItems.find((candidate) => candidate.id === id);
     if (item) return { item, view: toItem(item) };
-    return shows.flatMap(episodesOf).find((entry) => entry.view.id === id);
+    const episode = shows.flatMap(episodesOf).find((entry) => entry.view.id === id);
+    if (episode) return episode;
+    for (const album of albums) {
+      const track = album.tracks?.find((candidate) => `${album.id}-${candidate.number}` === id);
+      if (track) return { item: album, view: toTrack(album, track) };
+    }
+    return undefined;
   };
   const series = (id: string) => {
     const item = shows.find((show) => show.id === id);
@@ -126,18 +145,7 @@ export function demoSource(): Source {
     async items({ parentId, kinds = [], search = "", genre, watched = "all", favorites: onlyFavorites, sort, start, limit }): Promise<ItemPage> {
       const parent = allItems.find((item) => item.id === parentId);
       if (parent?.tracks) {
-        const tracks = parent.tracks.map(
-          (track): MediaItem => ({
-            id: `${parent.id}-${track.number}`,
-            kind: "audio",
-            title: track.title,
-            runtimeMs: track.runtimeMs,
-            resumeMs: 0,
-            played: false,
-            isFavorite: false,
-            art: parent.art,
-          }),
-        );
+        const tracks = parent.tracks.map((track) => toTrack(parent, track));
         return { items: tracks.slice(start, start + limit), total: tracks.length };
       }
       const words = search.toLowerCase().split(/\s+/).filter(Boolean);
@@ -171,8 +179,19 @@ export function demoSource(): Source {
       };
     },
     async setPlayed(id, played) {
-      const item = shows.find((show) => show.id === id);
-      for (const target of item ? episodesOf(item).map((entry) => entry.view.id) : [id]) marked.set(target, played);
+      const show = shows.find((candidate) => candidate.id === id);
+      if (show) {
+        for (const entry of episodesOf(show)) marked.set(entry.view.id, played);
+        return;
+      }
+      for (const candidate of shows) {
+        const season = candidate.seasons?.find((s) => `${candidate.id}-s${s.number}` === id);
+        if (season) {
+          for (const episode of season.episodes) marked.set(episode.id, played);
+          return;
+        }
+      }
+      marked.set(id, played);
     },
     async setFavorite(id, favorite) {
       if (favorite) favorites.add(id);

@@ -1,4 +1,4 @@
-import { computed, type JSX, platform, Scroll, type ScrollRef, signal, Text, View } from "nsh";
+import { computed, type JSX, linkedSignal, platform, Scroll, type ScrollRef, signal, Text, untracked, View } from "nsh";
 import { isTv, scale } from "../layout";
 import { cardGap, type CardShape, pageInset, railCardWidth } from "../theme";
 import { focusRing, IconButton } from "./Button";
@@ -13,8 +13,8 @@ function RailTitle(props: { title: string }) {
   );
 }
 
-const INITIAL_RENDER_LIMIT = 24;
-const RENDER_STEP = 24;
+const INITIAL_RENDER_LIMIT = 10;
+const RENDER_STEP = 12;
 
 /** A titled row of cards that scrolls sideways. A mouse also gets paging buttons. */
 export function Rail<T extends { id: string }>(props: {
@@ -28,14 +28,29 @@ export function Rail<T extends { id: string }>(props: {
   children: (item: () => T) => JSX.Element;
 }) {
   let scroll: ScrollRef | undefined;
-  const offset = signal(0);
+  let offset = 0;
+  const scrolledRight = signal(false);
+  const atEnd = signal(false);
   const viewport = signal(0);
   const content = signal(0);
-  const renderLimit = signal(props.limit ?? INITIAL_RENDER_LIMIT);
+  const renderLimit = linkedSignal(() => {
+    void props.items;
+    return props.limit ?? INITIAL_RENDER_LIMIT;
+  });
   const visibleItems = computed(() => props.items.slice(0, renderLimit()));
+  const hasMore = () => renderLimit() < props.items.length;
   /** Room for the focus ring, and on a TV for the card that grows, which the row would cut off. */
   const bleed = () => (isTv() ? 14 * scale() : 4);
   const end = () => Math.max(0, content() - viewport());
+  const canBack = () => scrolledRight();
+  const canForward = () => !atEnd() || hasMore();
+  const syncButtons = () => {
+    if (!platform.desktop || isTv()) return;
+    const nextBack = offset > 1;
+    const nextAtEnd = offset >= end() - 1;
+    if (untracked(scrolledRight) !== nextBack) scrolledRight.set(nextBack);
+    if (untracked(atEnd) !== nextAtEnd) atEnd.set(nextAtEnd);
+  };
   const maybeGrow = (x: number) => {
     const view = viewport();
     const total = content();
@@ -44,7 +59,7 @@ export function Rail<T extends { id: string }>(props: {
     }
   };
   const page = (direction: 1 | -1) => {
-    const target = Math.min(end(), Math.max(0, offset() + direction * viewport() * 0.8));
+    const target = Math.min(end(), Math.max(0, offset + direction * viewport() * 0.8));
     if (direction > 0) maybeGrow(target);
     scroll?.scrollTo({ x: target, animated: true });
   };
@@ -63,18 +78,18 @@ export function Rail<T extends { id: string }>(props: {
             <Icon name="chevronRight" class="transition-transform duration-150 group-hover:translate-x-0.5 group-hover:tint-foreground-strong" />
           </Press>
         </If>
-        <If when={platform.desktop && !isTv() && end() > 1}>
+        <If when={platform.desktop && !isTv() && (end() > 1 || hasMore())}>
           <View class="flex-row gap-1">
             <IconButton
               icon="chevronLeft"
               label={`Scroll ${props.title} back`}
-              disabled={offset() <= 1}
+              disabled={!canBack()}
               onPress={() => page(-1)}
             />
             <IconButton
               icon="chevronRight"
               label={`Scroll ${props.title} forward`}
-              disabled={offset() >= end() - 1}
+              disabled={!canForward()}
               onPress={() => page(1)}
             />
           </View>
@@ -83,18 +98,28 @@ export function Rail<T extends { id: string }>(props: {
       <Scroll
         ref={(node) => (scroll = node)}
         horizontal
+        bounces={!platform.desktop}
         scrollbar={false}
         style={{ marginVertical: 4 - bleed() }}
-        onLayout={({ bounds }) => viewport.set(bounds.size.width)}
+        onLayout={({ bounds }) => {
+          viewport.set(bounds.size.width);
+          if (content() > 0 && content() <= bounds.size.width) maybeGrow(offset);
+          syncButtons();
+        }}
         onScroll={(e) => {
-          offset.set(e.offset.x);
-          maybeGrow(e.offset.x);
+          offset = e.offset.x;
+          maybeGrow(offset);
+          syncButtons();
         }}
       >
         <View
           class="flex-row"
           style={{ paddingHorizontal: pageInset(), paddingVertical: bleed(), gap: cardGap() }}
-          onLayout={({ bounds }) => content.set(bounds.size.width)}
+          onLayout={({ bounds }) => {
+            content.set(bounds.size.width);
+            if (viewport() > 0 && bounds.size.width <= viewport()) maybeGrow(offset);
+            syncButtons();
+          }}
         >
           <Each of={visibleItems()} key={(item) => item.id}>
             {(item) => <View style={{ width: railCardWidth(props.shape) }}>{props.children(item)}</View>}

@@ -1,9 +1,11 @@
 //! Deterministic procedural PNG artwork generator for mock posters, backdrops, and cast portraits.
 
+use std::collections::HashMap;
 use std::io::Cursor;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Aspect-ratio presets for generated mock images.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ArtworkKind {
     /// 2:3 movie/series poster.
     Poster,
@@ -23,8 +25,28 @@ impl ArtworkKind {
     }
 }
 
-/// Generates a deterministic RGB PNG derived from `seed` and `kind`.
-pub(crate) fn render_png(seed: &str, kind: ArtworkKind) -> Vec<u8> {
+type ArtworkCache = Mutex<HashMap<(String, ArtworkKind), Arc<[u8]>>>;
+
+static PNG_CACHE: OnceLock<ArtworkCache> = OnceLock::new();
+
+/// Generates (or retrieves from cache) a deterministic RGB PNG derived from `seed` and `kind`.
+pub(crate) fn render_png(seed: &str, kind: ArtworkKind) -> Arc<[u8]> {
+    let cache = PNG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (seed.to_owned(), kind);
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(&key)
+    {
+        return Arc::clone(cached);
+    }
+
+    let rendered: Arc<[u8]> = Arc::from(encode_png(seed, kind));
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, Arc::clone(&rendered));
+    }
+    rendered
+}
+
+fn encode_png(seed: &str, kind: ArtworkKind) -> Vec<u8> {
     let (width, height) = kind.dimensions();
     let hash = fnv1a_64(seed.as_bytes());
     let (r1, g1, b1) = palette_primary(hash);
@@ -85,6 +107,7 @@ pub(crate) fn render_png(seed: &str, kind: ArtworkKind) -> Vec<u8> {
     let mut encoder = png::Encoder::new(&mut out, width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
     if let Ok(mut writer) = encoder.write_header() {
         drop(writer.write_image_data(&rgb));
     }

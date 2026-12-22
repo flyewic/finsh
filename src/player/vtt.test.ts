@@ -31,3 +31,32 @@ test("shows every cue that covers the position", () => {
   expect(cueAt(cues, 3500)).toBe("Fish & chips\nfor two\nOverlap");
   expect(cueAt(cues, 4000)).toBe("Overlap");
 });
+
+test("decodes apostrophe and numeric entities, short ms, and leading whitespace", () => {
+  const vtt = `WEBVTT
+
+   00:01.5 --> 00:02.25
+It&apos;s &#39;quoted&#x27; &#8212; &#x2605;
+`;
+  const cues = parseVtt(vtt);
+  expect(cues).toEqual([{ startMs: 1500, endMs: 2250, text: "It's 'quoted' \u2014 \u2605" }]);
+  expect(cueAt(cues, 2000)).toBe("It's 'quoted' \u2014 \u2605");
+});
+
+test("cueAt finds earlier long-running cues behind shorter ones", () => {
+  const vtt = `WEBVTT
+
+00:01.000 --> 00:10.000
+Long banner
+
+00:02.000 --> 00:03.000
+Short 1
+
+00:05.000 --> 00:06.000
+Short 2
+`;
+  const cues = parseVtt(vtt);
+  expect(cueAt(cues, 5500)).toBe("Long banner\nShort 2");
+  expect(cueAt(cues, 8000)).toBe("Long banner");
+  expect(cueAt(cues, 10000)).toBe("");
+});

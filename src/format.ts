@@ -37,3 +37,21 @@ export function cardSubtitle(item: MediaItem): string {
 
 /** `jellyfin.example.com` out of a server's address. */
 export const host = (url: string): string => url.replace(/^https?:\/\//, "");
+
+/** `512 B`, `12.4 KB`, `3.1 MB`. */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** True when `raw` parses as an `http:` or `https:` URL (or `https:` only when `httpsOnly` is set). */
+export function isSafeHttpUrl(raw: string | null | undefined, opts?: { httpsOnly?: boolean }): boolean {
+  if (!raw) return false;
+  try {
+    const { protocol } = new URL(raw);
+    return opts?.httpsOnly ? protocol === "https:" : protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}

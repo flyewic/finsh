@@ -1,9 +1,9 @@
-import { signal } from "nsh";
+import { cleanup, signal } from "nsh";
 import { invalidateData, source } from "../store";
 import type { MediaItem } from "../types";
 import { focusRing } from "./Button";
 import { Icon } from "./Icon";
-import { Press } from "./Press";
+import { Press, pressTransition } from "./Press";
 
 /**
  * A mark the user sets on an item. It shows at once, and goes back when the
@@ -11,11 +11,21 @@ import { Press } from "./Press";
  */
 function createMark(saved: () => boolean, save: (next: boolean) => Promise<void>, onError: (error: unknown) => void) {
   const wanted = signal<boolean | null>(null);
+  let inFlight = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  cleanup(() => {
+    disposed = true;
+    clearTimeout(timer);
+  });
   return {
     on: () => wanted() ?? saved(),
     async toggle() {
-      if (wanted() !== null) return;
-      const next = !saved();
+      if (inFlight) return;
+      clearTimeout(timer);
+      timer = undefined;
+      inFlight = true;
+      const next = !(wanted() ?? saved());
       wanted.set(next);
       try {
         await save(next);
@@ -23,17 +33,24 @@ function createMark(saved: () => boolean, save: (next: boolean) => Promise<void>
         invalidateData();
       } catch (error) {
         onError(error);
-        wanted.set(null);
+        if (!disposed) wanted.set(null);
         return;
+      } finally {
+        inFlight = false;
       }
-      setTimeout(() => wanted.set(null), SETTLE_MS);
+      if (!disposed) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          wanted.set(null);
+        }, SETTLE_MS);
+      }
     },
   };
 }
 /** How long a saved mark outlives its request, so the reload doesn't show the old one first. */
 const SETTLE_MS = 800;
 
-const round = `items-center justify-center rounded-full border border-border-strong bg-secondary transition duration-150 hover:bg-border-strong active:scale-[0.97] motion-reduce:active:scale-100 ${focusRing}`;
+const round = `items-center justify-center rounded-full border border-border-strong bg-secondary hover:bg-border-strong ${pressTransition} ${focusRing}`;
 
 export function WatchedButton(props: { item: MediaItem; onError: (error: unknown) => void; class: string; name?: string }) {
   const library = source();

@@ -1,12 +1,11 @@
 import { safeArea, Scroll, Text, View } from "nsh";
-import { currentSection, openSection, otherAccounts, sameSection, swapTo } from "../store";
+import { currentSection, openSection, sameSection } from "../store";
 import { NAV_RAIL_WIDTH } from "../theme";
-import { Avatar } from "../ui/Avatar";
 import { focusRing } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Press } from "../ui/Press";
-import { AccountButton } from "./AccountButton";
-import { adminLinks, collections, discoverLinks, favorites, home, linkKey, search, type SectionLink, settings, useLibraryLinks } from "./sections";
+import { AccountButton, QuickAccounts } from "./AccountButton";
+import { linkKey, type SectionLink, settings, useNavSections } from "./sections";
 import { WindowBar } from "./WindowBar";
 
 function RailButton(props: { link: SectionLink }) {
@@ -30,7 +29,7 @@ function RailButton(props: { link: SectionLink }) {
 
 /** A tablet's navigation: every library under a thumb, without a sidebar's width. */
 export function NavRail() {
-  const libraries = useLibraryLinks();
+  const sections = useNavSections({ includeSearch: true });
   return (
     <View
       testID="nav-rail"
@@ -45,27 +44,12 @@ export function NavRail() {
     >
       <WindowBar />
       <Scroll class="flex-1" contentClass="gap-1 px-2 py-2">
-        <Each of={[home, search, favorites, collections, ...discoverLinks(), ...libraries(), ...adminLinks()]} key={linkKey}>
+        <Each of={sections()} key={linkKey}>
           {(link) => <RailButton link={link()} />}
         </Each>
       </Scroll>
       <View class="items-stretch gap-1 p-2">
-        <Each of={otherAccounts().slice(0, 1)} key={(saved) => saved.id}>
-          {(saved) => (
-            <Press
-              nav
-              hint={`Switch to ${saved().name}`}
-              keys="mod+shift+p"
-              hintSide="right"
-              accessibilityLabel={`Switch to ${saved().name}`}
-              onPress={() => void swapTo(saved())}
-              class={`min-h-14 items-center justify-center gap-1 rounded-lg px-1 hover:bg-sidebar-accent/60 active:bg-sidebar-accent ${focusRing}`}
-            >
-              <Avatar name={saved().name} url={saved().avatarUrl} size={24} class="opacity-70" />
-              <Text class="w-full truncate text-center text-xs font-medium text-sidebar-foreground">{saved().name}</Text>
-            </Press>
-          )}
-        </Each>
+        <QuickAccounts max={1} compact />
         <AccountButton nav hintSide="right" size={32} class="h-12" />
         <RailButton link={settings} />
       </View>

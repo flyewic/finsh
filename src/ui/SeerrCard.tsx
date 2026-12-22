@@ -1,14 +1,10 @@
 import { Text, View } from "nsh";
 import { seerrStatusOf } from "../integrations";
-import { isTv } from "../layout";
 import { openTitle } from "../store";
-import { ASPECT } from "../theme";
 import type { SeerrStatus, SeerrTitle } from "../types";
-import { Artwork } from "./Artwork";
-import { focusLift, focusRing } from "./Button";
-import { Press } from "./Press";
+import { CardFrame } from "./Cards";
 
-export const statusLabel: Record<SeerrStatus, string> = {
+const statusLabel: Record<SeerrStatus, string> = {
   unknown: "",
   pending: "Waiting for approval",
   processing: "Requested",
@@ -40,24 +36,16 @@ export function SeerrCard(props: { title: SeerrTitle }) {
   const status = () => seerrStatusOf(props.title);
   const detail = () => [props.title.kind === "movie" ? "Movie" : "Show", props.title.year].filter(Boolean).join(" · ");
   return (
-    <Press
+    <CardFrame
+      title={props.title.title}
+      subtitle={detail()}
       accessibilityLabel={[props.title.title, detail(), statusLabel[status()]].filter(Boolean).join(", ")}
+      shape="poster"
+      art={props.title.art}
+      url={props.title.posterUrl}
       onPress={() => openTitle(props.title)}
-      class={`group gap-2 rounded-lg transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 ${focusRing} ${isTv() ? focusLift : ""}`}
     >
-      <View style={{ aspectRatio: ASPECT.poster }}>
-        <Artwork
-          art={props.title.art}
-          url={props.title.posterUrl}
-          class="flex-1 rounded-lg border border-white/10 group-hover:border-white/40"
-        >
-          <StatusBadge status={status()} class="absolute bottom-2 left-2" />
-        </Artwork>
-      </View>
-      <View class="gap-0.5">
-        <Text class="truncate text-sm font-medium text-foreground-strong">{props.title.title}</Text>
-        <Text class="truncate text-xs text-muted-foreground">{detail()}</Text>
-      </View>
-    </Press>
+      <StatusBadge status={status()} class="absolute bottom-2 left-2" />
+    </CardFrame>
   );
 }

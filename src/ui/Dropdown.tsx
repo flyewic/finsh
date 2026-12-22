@@ -1,8 +1,9 @@
-import { cleanup, effect, type JSX, keymap, Overlay, platform, Scroll, signal, Text, untracked, View, type ViewRef, windowSize } from "nsh";
+import { cleanup, effect, type JSX, keymap, linkedSignal, Overlay, platform, Scroll, signal, Text, untracked, View, type ViewRef, windowSize } from "nsh";
 import { Select as BaseSelect } from "nsh/base";
 import { type Box, useFocusStop, usePopup } from "../focus";
 import { isTv, scale } from "../layout";
 import { Floating, drawsPopups } from "./Floating";
+import { useHint } from "./Hint";
 import { Press } from "./Press";
 import type { Edge, Side } from "./place";
 
@@ -28,7 +29,7 @@ interface Props {
 }
 
 const listLook = "rounded-lg border border-border-strong bg-popover p-1 shadow-lg";
-const rowLook = "justify-center rounded-sm px-3";
+const rowLook = "cursor-pointer justify-center rounded-sm px-3";
 /** A finger's row, a mouse's, or one with room for a TV's text. */
 const rowHeight = () => (isTv() ? 36 * scale() : platform.desktop ? 32 : 44);
 const MAX_ROWS = 10;
@@ -37,15 +38,25 @@ const MIN_WIDTH = 160;
 
 function Choices(props: { list: Props; anchor: Box; close: () => void }) {
   const items = () => props.list.items;
-  const at = signal(Math.max(0, untracked(items).findIndex((item) => item.value === props.list.value)));
+  const at = linkedSignal(() => {
+    const list = items();
+    return Math.max(0, list.findIndex((item) => item.value === props.list.value));
+  });
   const rows: ViewRef[] = [];
+  let revealTimer: ReturnType<typeof setTimeout> | undefined;
+  effect(() => {
+    const len = items().length;
+    if (rows.length > len) rows.length = len;
+  });
   const choose = (index: number) => {
     const item = items()[index];
     props.close();
     if (item && item.value !== props.list.value) props.list.onChange(item.value);
   };
   const go = (index: number) => {
-    at.set(Math.max(0, Math.min(items().length - 1, index)));
+    const len = items().length;
+    if (len === 0) return;
+    at.set(Math.max(0, Math.min(len - 1, index)));
     rows[at()]?.reveal({ vertical: "nearest" });
   };
   const unbind = [
@@ -58,7 +69,10 @@ function Choices(props: { list: Props; anchor: Box; close: () => void }) {
       { when: "always", overFocused: true },
     ),
   ];
-  cleanup(() => unbind.forEach((remove) => remove()));
+  cleanup(() => {
+    clearTimeout(revealTimer);
+    unbind.forEach((remove) => remove());
+  });
   // The button it belongs to moves with the window's size.
   const opened = untracked(windowSize);
   effect(() => {
@@ -86,7 +100,10 @@ function Choices(props: { list: Props; anchor: Box; close: () => void }) {
                 accessibilityState={{ selected: item().value === props.list.value }}
                 ref={(node) => {
                   rows[index()] = node;
-                  if (index() === untracked(at)) setTimeout(() => node.reveal({ vertical: "center" }), 0);
+                  if (index() === untracked(at)) {
+                    clearTimeout(revealTimer);
+                    revealTimer = setTimeout(() => node.reveal({ vertical: "center" }), 0);
+                  }
                 }}
                 onMouseEnter={() => at.set(index())}
                 onPress={() => choose(index())}
@@ -111,18 +128,30 @@ function OwnDropdown(props: Props) {
   const popup = usePopup();
   const anchor = signal<Box | null>(null);
   let node: ViewRef | undefined;
-  const open = async () => {
-    const found = await node?.measure();
-    if (!found) return;
-    anchor.set({ ...found.pagePosition, ...found.bounds.size });
-    popup(true);
-    props.onOpenChange?.(true);
-  };
+  let disposed = false;
+  let opening = false;
   const close = () => {
-    if (!anchor()) return;
+    if (!untracked(anchor)) return;
     anchor.set(null);
     popup(false);
     props.onOpenChange?.(false);
+  };
+  cleanup(() => {
+    disposed = true;
+    close();
+  });
+  const open = async () => {
+    if (opening || untracked(anchor) || disposed) return;
+    opening = true;
+    try {
+      const found = await node?.measure();
+      if (!found || disposed) return;
+      anchor.set({ ...found.pagePosition, ...found.bounds.size });
+      popup(true);
+      props.onOpenChange?.(true);
+    } finally {
+      opening = false;
+    }
   };
   return (
     <View
@@ -145,6 +174,7 @@ function OwnDropdown(props: Props) {
 
 function SystemDropdown(props: Props) {
   const popup = usePopup();
+  const hint = useHint(() => (props.hint ? { text: props.label } : undefined));
   return (
     <BaseSelect
       accessibilityLabel={props.label}
@@ -160,7 +190,7 @@ function SystemDropdown(props: Props) {
       offset={props.gap ?? 4}
       cover={false}
       trigger={
-        <View ref={useFocusStop()} class={props.triggerClass}>
+        <View ref={useFocusStop()} {...hint.props()} class={`cursor-pointer ${props.triggerClass}`}>
           {props.children}
         </View>
       }

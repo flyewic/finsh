@@ -1,5 +1,6 @@
-import { cleanup, resource, Scroll, signal, Text, type InputRef, View } from "nsh";
+import { cleanup, resource, Scroll, signal, Text, type InputRef, untracked, View } from "nsh";
 import { FinshMeta } from "finsh-native";
+import { createDebouncedSignal } from "../data/async";
 import { Cancelled } from "../data/auth";
 import { errorText } from "../data/bridge";
 import { type ConnectPrefill, publicUsers, serverUrl, signInWithPassword, signInWithQuickConnect, startDemo } from "../store";
@@ -14,23 +15,23 @@ import { Segmented } from "../ui/Segmented";
 
 type Method = "password" | "quick";
 const TYPING_PAUSE_MS = 400;
+const SIGN_IN_METHODS: { value: Method; label: string }[] = [
+  { value: "password", label: "Password" },
+  { value: "quick", label: "Quick Connect" },
+];
 
 /** The people the server shows on its sign-in page. `null` while there's no server to ask. */
-function useUsers(url: () => string) {
-  const asked = signal("");
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const ask = (wait = TYPING_PAUSE_MS) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => asked.set(url()), wait);
-  };
-  ask(0);
-  cleanup(() => clearTimeout(timer));
+function useUsers(initial: string) {
+  const asked = createDebouncedSignal(initial, TYPING_PAUSE_MS);
   // Servers can hide their users, and half an address has none. The form works either way.
   const users = resource(
-    () => asked() || null,
+    () => asked.value() || null,
     async (server) => ({ server, list: await publicUsers(server).catch(() => []) }),
   );
-  return { ask, list: () => (users()?.server === url() ? users()!.list : []) };
+  return {
+    ask: (server: string) => asked.set(server),
+    list: (server: string) => (users()?.server === server ? users()!.list : []),
+  };
 }
 
 /** Signs in to a server. `onBack` leaves without doing so. */
@@ -45,7 +46,7 @@ export function Connect(props: { prefill?: ConnectPrefill; onBack?: () => void }
   const busy = signal(false);
 
   const normalized = () => FinshMeta.normalizeServerUrl(url());
-  const users = useUsers(normalized);
+  const users = useUsers(untracked(normalized));
   let passwordField: InputRef | undefined;
 
   function pick(person: PublicUser) {
@@ -58,14 +59,20 @@ export function Connect(props: { prefill?: ConnectPrefill; onBack?: () => void }
 
   const code = signal("");
   let attempt: AbortController | undefined;
+  let disposed = false;
 
   function cancel() {
     attempt?.abort();
     attempt = undefined;
-    code.set("");
-    busy.set(false);
+    if (!disposed) {
+      code.set("");
+      busy.set(false);
+    }
   }
-  cleanup(() => attempt?.abort());
+  cleanup(() => {
+    disposed = true;
+    attempt?.abort();
+  });
 
   async function submit(authenticate: (abort: AbortSignal) => Promise<void>) {
     cancel();
@@ -76,7 +83,7 @@ export function Connect(props: { prefill?: ConnectPrefill; onBack?: () => void }
     try {
       await authenticate(current.signal);
     } catch (error) {
-      if (!current.signal.aborted && !(error instanceof Cancelled)) notice.set(errorText(error));
+      if (!disposed && !current.signal.aborted && !(error instanceof Cancelled)) notice.set(errorText(error));
     } finally {
       if (attempt === current) cancel();
     }
@@ -117,7 +124,8 @@ export function Connect(props: { prefill?: ConnectPrefill; onBack?: () => void }
             onChange={(value) => {
               if (busy()) cancel(); // That attempt was for another server.
               url.set(value);
-              users.ask();
+              password.set("");
+              users.ask(normalized());
               urlError.set("");
             }}
             hint={normalized() && normalized() !== url() ? `Connects to ${normalized()}` : undefined}
@@ -128,13 +136,11 @@ export function Connect(props: { prefill?: ConnectPrefill; onBack?: () => void }
           <Segmented
             label="Sign-in method"
             fill
-            options={[
-              { value: "password", label: "Password" },
-              { value: "quick", label: "Quick Connect" },
-            ]}
+            options={SIGN_IN_METHODS}
             value={method()}
             onChange={(value) => {
               cancel();
+              password.set("");
               method.set(value);
               notice.set("");
             }}
@@ -175,9 +181,9 @@ export function Connect(props: { prefill?: ConnectPrefill; onBack?: () => void }
             }
           >
             <View class="gap-4">
-              <If when={users.list().length > 0}>
+              <If when={users.list(normalized()).length > 0}>
                 <View role="group" accessibilityLabel="People on this server" class="flex-row flex-wrap gap-2">
-                  <Each of={users.list()} key={(person) => person.id}>
+                  <Each of={users.list(normalized())} key={(person) => person.id}>
                     {(person) => (
                       <Press
                         selected={user() === person().name}

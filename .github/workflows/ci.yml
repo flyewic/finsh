@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -29,7 +32,6 @@ jobs:
             libgtk-4-dev \
             libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev \
-            libmpv-dev \
             libssl-dev \
             pkg-config
 
@@ -37,14 +39,31 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.1
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Check Cargo advisories & licenses
+        uses: EmbarkStudios/cargo-deny-action@v2
+
+      - name: Cache NSH CLI
+        id: cache-nsh
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/nsh
+          key: nsh-${{ runner.os }}-${{ env.NSH_VERSION }}
+
       - name: Install NSH CLI
+        if: steps.cache-nsh.outputs.cache-hit != 'true'
         run: |
           curl -fsSL "https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}/install.sh" | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Add NSH CLI to PATH
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Run xtask check
         run: cargo run -p xtask -- check
+
+      - name: Check wasm32 portability
+        run: cargo check -p finsh-core -p finsh-engine --target wasm32-unknown-unknown

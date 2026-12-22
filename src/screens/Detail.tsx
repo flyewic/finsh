@@ -1,7 +1,8 @@
 import { computed, type JSX, openUrl, platform, resource, safeArea, Scroll, signal, Text, untracked, View } from "nsh";
 import { Avatar } from "nsh/base";
+import { createAction, createCachedResource } from "../data/async";
 import { errorText } from "../data/bridge";
-import { clock, episodeCode, percent, plural, runtime } from "../format";
+import { clock, episodeCode, isSafeHttpUrl, percent, plural, runtime } from "../format";
 import { dataVersion, mode, nav, openGenre, openItem, openPerson, play, source } from "../store";
 import { currentTrack, playTracks } from "../player/music";
 import { admin, isAdmin, ratingsFor, savedRatingKeys } from "../integrations";
@@ -14,11 +15,10 @@ import { PosterCard } from "../ui/Cards";
 import { Icon } from "../ui/Icon";
 import { FavoriteButton, WatchedButton } from "../ui/Marks";
 import { Notice } from "../ui/Notice";
+import { OptionSwitch } from "../ui/OptionSwitch";
 import { Pill } from "../ui/Pill";
 import { ProgressBar } from "../ui/ProgressBar";
 import { Rail } from "../ui/Rail";
-import { Segmented } from "../ui/Segmented";
-import { Select } from "../ui/Select";
 import { ErrorState, LoadingState } from "../ui/Status";
 import { Press } from "../ui/Press";
 
@@ -45,17 +45,22 @@ function createSeasons(seriesId: string) {
   const library = source();
   const selected = signal("");
   const next = signal<MediaItem | undefined>(undefined);
-  let home = "";
 
-  const seasons = resource(dataVersion, async () => {
+  const seasonsRes = resource(dataVersion, async (version) => {
     const list = await library.seasons(seriesId);
-    home = (list.find((season) => !season.played && season.unplayedCount !== 0) ?? list[0])?.id ?? "";
-    if (!untracked(selected)) selected.set(home);
-    return list;
+    const home = (list.find((season) => !season.played && season.unplayedCount !== 0) ?? list[0])?.id ?? "";
+    const current = untracked(selected);
+    if (!current || !list.some((season) => season.id === current)) selected.set(home);
+    if (!home) next.set(undefined);
+    return { list, home, version };
   });
   const episodes = resource(
-    () => (selected() ? { id: selected(), version: dataVersion() } : null),
-    async ({ id }) => {
+    () => {
+      const data = seasonsRes();
+      const id = selected();
+      return data && id ? { id, home: data.home, version: data.version } : null;
+    },
+    async ({ id, home }) => {
       const list = await library.episodes(seriesId, id);
       if (id === home) {
         next.set(list.find((item) => item.resumeMs > 0) ?? list.find((item) => !item.played) ?? list[0]);
@@ -63,6 +68,10 @@ function createSeasons(seriesId: string) {
       return { id, list };
     },
   );
+  const seasons = Object.assign(() => seasonsRes()?.list, {
+    error: () => seasonsRes.error(),
+    refetch: () => seasonsRes.refetch(),
+  });
 
   return {
     seasons,
@@ -77,10 +86,15 @@ function createSeasons(seriesId: string) {
 type Seasons = ReturnType<typeof createSeasons>;
 
 function EpisodeRow(props: { episode: MediaItem; onError: (error: unknown) => void }) {
+  const prefix = () => (props.episode.episodeNumber != null ? `${props.episode.episodeNumber}. ` : "");
+  const accessible = () =>
+    props.episode.episodeNumber != null
+      ? `Play episode ${props.episode.episodeNumber}, ${props.episode.title}`
+      : `Play ${props.episode.title}`;
   return (
     <View class="flex-row items-center gap-2">
       <Press
-        accessibilityLabel={`Play episode ${props.episode.episodeNumber}, ${props.episode.title}`}
+        accessibilityLabel={accessible()}
         onPress={() => play(props.episode)}
         class={`-ml-2 min-w-0 flex-1 flex-row items-center gap-4 rounded-lg p-2 hover:bg-accent active:bg-secondary ${focusRing}`}
       >
@@ -102,7 +116,7 @@ function EpisodeRow(props: { episode: MediaItem; onError: (error: unknown) => vo
         <View class="flex-1 gap-1">
           <View class="flex-row items-center gap-2">
             <Text class="shrink truncate text-sm font-semibold text-foreground-strong">
-              {`${props.episode.episodeNumber}. ${props.episode.title}`}
+              {`${prefix()}${props.episode.title}`}
             </Text>
             <If when={props.episode.played}>
               <Icon name="check" class="tint-primary" />
@@ -118,7 +132,7 @@ function EpisodeRow(props: { episode: MediaItem; onError: (error: unknown) => vo
       </Press>
       <WatchedButton
         item={props.episode}
-        name={`episode ${props.episode.episodeNumber}`}
+        name={props.episode.episodeNumber != null ? `episode ${props.episode.episodeNumber}` : props.episode.title}
         onError={props.onError}
         class="size-11 shrink-0 pointer-fine:size-9"
       />
@@ -140,16 +154,15 @@ function Episodes(props: { model: Seasons; onError: (error: unknown) => void }) 
   return (
     <Section title="Episodes">
       <If when={options().length > 1}>
-        <If
-          when={options().length <= MAX_SEASON_TABS && !isCompact()}
-          else={
-            <View class="flex-row">
-              <Select label="Season" options={options()} value={model.selected()} onChange={selectSeason} />
-            </View>
-          }
-        >
-          <Segmented label="Season" options={options()} value={model.selected()} onChange={selectSeason} />
-        </If>
+        <View class="flex-row">
+          <OptionSwitch
+            label="Season"
+            options={options()}
+            value={model.selected()}
+            onChange={selectSeason}
+            maxSegmented={MAX_SEASON_TABS}
+          />
+        </View>
       </If>
       <If
         when={model.current()}
@@ -193,7 +206,7 @@ function Episodes(props: { model: Seasons; onError: (error: unknown) => void }) 
 function AlbumTracks(props: { id: string }) {
   const { id } = props;
   const library = source();
-  const tracks = resource(async () => {
+  const tracks = resource(dataVersion, async () => {
     const page = await library.items({ parentId: id, kinds: ["audio"], sort: "title", start: 0, limit: 200 });
     return page.items;
   });
@@ -297,7 +310,7 @@ function Cast(props: { people: Person[] }) {
 function Similar(props: { id: string }) {
   const { id } = props;
   const library = source();
-  const similar = resource(() => library.similar(id));
+  const similar = resource(dataVersion, () => library.similar(id));
   return (
     <If when={similar()?.length}>
       <Rail title="More Like This" items={similar()!} shape="poster">
@@ -321,20 +334,29 @@ function Fact(props: { label: string; value: string }) {
 const trackList = (tracks: Track[]) => tracks.map((track) => track.title).join(", ");
 
 function Info(props: { item: ItemDetail }) {
-  const directors = () =>
-    props.item.people.filter((person) => person.kind === "Director").map((person) => person.name).join(", ");
+  const directors = computed(() =>
+    props.item.people.filter((person) => person.kind === "Director").map((person) => person.name).join(", "),
+  );
+  const safeLinks = computed(() => props.item.links.filter((link) => isSafeHttpUrl(link.url)));
   return (
-    <If when={directors() || props.item.studios.length || props.item.audioTracks.length || props.item.subtitleTracks.length || props.item.links.length}>
+    <If when={directors() || props.item.studios.length || props.item.audioTracks.length || props.item.subtitleTracks.length || safeLinks().length}>
       <Section title="Details">
         <View class="gap-2" style={{ maxWidth: 680 * scale() }}>
           <Fact label="Director" value={directors()} />
           <Fact label="Studio" value={props.item.studios.join(", ")} />
           <Fact label="Audio" value={trackList(props.item.audioTracks)} />
           <Fact label="Subtitles" value={trackList(props.item.subtitleTracks)} />
-          <If when={props.item.links.length > 0}>
+          <If when={safeLinks().length > 0}>
             <View class="mt-2 flex-row flex-wrap gap-2">
-              <Each of={props.item.links} key={(link) => link.label}>
-                {(link) => <Pill label={link().label} onPress={() => void openUrl(link().url).catch(() => {})} />}
+              <Each of={safeLinks()} key={(link) => link.label}>
+                {(link) => (
+                  <Pill
+                    label={link().label}
+                    onPress={() => {
+                      if (isSafeHttpUrl(link().url)) void openUrl(link().url).catch(() => {});
+                    }}
+                  />
+                )}
               </Each>
             </View>
           </If>
@@ -407,18 +429,17 @@ function PlaylistPicker(props: { itemId: string; onDone: (msg: string) => void; 
       .items({ kinds: ["playlist"], sort: "title", start: 0, limit: 50 })
       .then((page) => page.items),
   );
-  const busy = signal(false);
+  const action = createAction();
 
   async function add(playlistId: string, name: string) {
-    busy.set(true);
-    try {
-      await source().addToPlaylist(playlistId, [props.itemId]);
-      props.onDone(`Added to "${name}".`);
-    } catch (err) {
-      props.onError(err);
-    } finally {
-      busy.set(false);
-    }
+    await action.run(async () => {
+      try {
+        await source().addToPlaylist(playlistId, [props.itemId]);
+        if (!action.disposed()) props.onDone(`Added to "${name}".`);
+      } catch (err) {
+        if (!action.disposed()) props.onError(err);
+      }
+    });
   }
 
   return (
@@ -441,7 +462,7 @@ function PlaylistPicker(props: { itemId: string; onDone: (msg: string) => void; 
                 {(pl) => (
                   <Button
                     label={pl().title}
-                    busy={busy()}
+                    busy={action.busy()}
                     onPress={() => void add(pl().id, pl().title)}
                   />
                 )}
@@ -465,16 +486,16 @@ function Loaded(props: { item: ItemDetail }) {
     if (series) return series.seasons() ? plural(series.seasons()!.length, "season") : "";
     return props.item.runtimeMs ? runtime(props.item.runtimeMs) : "";
   };
-  const notice = signal("");
+  const action = createAction();
   const playlistOpen = signal(false);
-  const failed = (error: unknown) => notice.set(errorText(error));
+  const failed = (error: unknown) => action.setNotice(errorText(error));
   const markSize = "size-12 pointer-fine:size-11";
   const pictureHeight = () =>
     isTv() ? 260 * scale() : (isCompact() ? 320 : 400) + barInset();
   const poster = () => (kind === "episode" ? undefined : props.item.posterUrl);
 
   return (
-    <Scroll testID="detail" class="flex-1">
+    <Scroll testID="detail" bounces={!platform.desktop} class="flex-1">
       <Artwork art={props.item.art} url={props.item.wideUrl}>
         <View
           class="flex-row items-end gap-6 bg-linear-to-t from-background to-transparent pb-6"
@@ -574,12 +595,12 @@ function Loaded(props: { item: ItemDetail }) {
                 <IconButton
                   icon="refresh"
                   label="Refresh metadata"
+                  disabled={action.busy()}
                   onPress={() => {
-                    notice.set("");
-                    void admin
-                      .refreshItem(props.item.id)
-                      .then(() => notice.set("Metadata refresh queued."))
-                      .catch(failed);
+                    void action.run(async () => {
+                      await admin.refreshItem(props.item.id);
+                      action.setNotice("Metadata refresh queued.");
+                    });
                   }}
                   class={`rounded-md border border-border-strong bg-card hover:bg-accent ${markSize}`}
                 />
@@ -590,12 +611,12 @@ function Loaded(props: { item: ItemDetail }) {
                 itemId={props.item.id}
                 onDone={(msg) => {
                   playlistOpen.set(false);
-                  notice.set(msg);
+                  action.setNotice(msg);
                 }}
                 onError={failed}
               />
             </If>
-            <If when={notice()}>{(text) => <Notice text={text()} />}</If>
+            <If when={action.notice()}>{(text) => <Notice text={text()} />}</If>
             <Scores item={props.item} />
             <If when={props.item.tagline}>
               {(tagline) => <Text class="text-base font-semibold text-foreground-strong">{tagline()}</Text>}
@@ -624,7 +645,11 @@ function Loaded(props: { item: ItemDetail }) {
 export function Detail(props: { id: string }) {
   const { id } = props; // A route's item never changes.
   const library = source();
-  const item = resource(dataVersion, () => library.detail(id));
+  const item = createCachedResource(
+    dataVersion,
+    library.cachedDetail ? () => library.cachedDetail!(id) : undefined,
+    () => library.detail(id),
+  );
   return (
     <View class="flex-1">
       <If

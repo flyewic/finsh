@@ -19,7 +19,7 @@
   },
   "capabilities": {
     "network": { "hosts": ["*"] },
-    "fs": { "read": ["${cacheDir}/streams"], "write": ["${cacheDir}/streams"] },
+    "fs": { "read": ["${cacheDir}/streams", "${cacheDir}/images"], "write": ["${cacheDir}/streams"] },
     "windows": true,
     "application": true,
     "clipboard": true,

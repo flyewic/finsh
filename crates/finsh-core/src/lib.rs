@@ -62,14 +62,35 @@ impl ServerProfile {
         name: impl Into<String>,
         base_url: impl AsRef<str>,
     ) -> Result<Self, CoreError> {
-        let trimmed = base_url.as_ref().trim().trim_end_matches('/');
-        let has_valid_scheme = trimmed.starts_with("https://") || trimmed.starts_with("http://");
-        let after_scheme = trimmed
+        let raw = base_url.as_ref();
+        if raw.chars().any(char::is_control) {
+            return Err(CoreError::InvalidServerUrl(raw.to_owned()));
+        }
+        let trimmed = raw.trim().trim_end_matches('/');
+        let Some(after_scheme) = trimmed
             .strip_prefix("https://")
             .or_else(|| trimmed.strip_prefix("http://"))
-            .unwrap_or("");
-        if !has_valid_scheme || after_scheme.is_empty() {
-            return Err(CoreError::InvalidServerUrl(base_url.as_ref().to_owned()));
+        else {
+            return Err(CoreError::InvalidServerUrl(raw.to_owned()));
+        };
+        if after_scheme.is_empty()
+            || trimmed
+                .chars()
+                .any(|ch| ch.is_whitespace() || matches!(ch, '?' | '#'))
+        {
+            return Err(CoreError::InvalidServerUrl(raw.to_owned()));
+        }
+        let authority = after_scheme.split('/').next().unwrap_or("");
+        let host = if let Some(rest) = authority.strip_prefix('[') {
+            let Some((ipv6, _)) = rest.split_once(']') else {
+                return Err(CoreError::InvalidServerUrl(raw.to_owned()));
+            };
+            ipv6
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        if host.is_empty() {
+            return Err(CoreError::InvalidServerUrl(raw.to_owned()));
         }
         Ok(Self {
             id: ServerId(id.into()),
@@ -93,7 +114,7 @@ pub struct ServerInfo {
 }
 
 /// Active Quick Connect authorization challenge.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuickConnectState {
     /// Opaque polling secret returned by `POST /QuickConnect/Initiate`.
     pub secret: String,
@@ -101,6 +122,16 @@ pub struct QuickConnectState {
     pub code: String,
     /// Whether the user has approved this challenge on another device.
     pub authenticated: bool,
+}
+
+impl std::fmt::Debug for QuickConnectState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QuickConnectState")
+            .field("secret", &"[REDACTED]")
+            .field("code", &self.code)
+            .field("authenticated", &self.authenticated)
+            .finish()
+    }
 }
 
 /// Client identity metadata formatted into Jellyfin's `Authorization` header.
@@ -140,11 +171,17 @@ impl ClientIdentity {
 }
 
 fn escape_header_value(raw: &str) -> Cow<'_, str> {
-    if !raw.contains(['\\', '"']) {
+    if !raw
+        .chars()
+        .any(|ch| ch == '\\' || ch == '"' || ch.is_control())
+    {
         return Cow::Borrowed(raw);
     }
     let mut out = String::with_capacity(raw.len() + 4);
     for ch in raw.chars() {
+        if ch.is_control() {
+            continue;
+        }
         if ch == '\\' || ch == '"' {
             out.push('\\');
         }
@@ -213,9 +250,43 @@ pub struct PublicUser {
     pub has_password: bool,
 }
 
-/// Formats the per-account vault key isolating tokens across servers and users.
+/// Percent-encodes `%` and `:` so vault key segments cannot collide across namespaces.
+pub fn encode_vault_key_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for ch in segment.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            ':' => out.push_str("%3A"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Formats the per-account vault key (`jf:<server_id>:<user_id>`) isolating tokens across
+/// servers, users, and integration namespaces.
 pub fn account_vault_key(server_id: &ServerId, user_id: &UserId) -> String {
-    format!("{}:{}", server_id.0, user_id.0)
+    format!(
+        "jf:{}:{}",
+        encode_vault_key_segment(&server_id.0),
+        encode_vault_key_segment(&user_id.0),
+    )
+}
+
+/// Clamps and rounds a finite floating-point percentage score into `0..=100`.
+///
+/// Returns `None` for non-finite inputs (`NaN`, `±inf`).
+pub fn clamp_score_0_100(score: f32) -> Option<u8> {
+    if !score.is_finite() {
+        return None;
+    }
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "value is finite and clamped to 0.0..=100.0 before rounding"
+    )]
+    Some(score.clamp(0.0, 100.0).round() as u8)
 }
 
 /// Top-level Jellyfin library collection type.
@@ -1123,6 +1194,30 @@ pub struct ExternalRatings {
     pub anilist_score: Option<u8>,
 }
 
+/// Summary statistics for the local metadata and image cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheStats {
+    /// Number of cached media items (indexed for FTS5 search).
+    pub item_count: u64,
+    /// Number of cached full item detail records.
+    pub detail_count: u64,
+    /// Number of cached artwork files on disk.
+    pub image_count: u64,
+    /// Total bytes occupied by cached artwork files on disk.
+    pub image_bytes: u64,
+}
+
+/// Partial update applied optimistically to cached user-specific item state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CachedUserDataPatch {
+    /// Updated watched/played flag, if changed.
+    pub played: Option<bool>,
+    /// Updated favorite flag, if changed.
+    pub is_favorite: Option<bool>,
+    /// Updated playback resume position in milliseconds, if changed.
+    pub resume_ms: Option<u64>,
+}
+
 /// Subtitle track selection mode for `PlaybackInfo` negotiation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1152,7 +1247,7 @@ pub struct PlaybackRequest {
 }
 
 /// Negotiated playback plan returned by Jellyfin `PlaybackInfo`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybackPlan {
     /// Item ID being played.
     pub item_id: ItemId,
@@ -1172,6 +1267,29 @@ pub struct PlaybackPlan {
     pub subtitle_tracks: Vec<TrackInfo>,
     /// Chapter markers, if available.
     pub chapters: Vec<ChapterInfo>,
+}
+
+fn redact_url_query(url: &str) -> Cow<'_, str> {
+    match url.split_once('?') {
+        Some((base, _query)) => Cow::Owned(format!("{base}?[REDACTED]")),
+        None => Cow::Borrowed(url),
+    }
+}
+
+impl std::fmt::Debug for PlaybackPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlaybackPlan")
+            .field("item_id", &self.item_id)
+            .field("play_session_id", &self.play_session_id)
+            .field("media_source_id", &self.media_source_id)
+            .field("play_method", &self.play_method)
+            .field("stream_url", &redact_url_query(&self.stream_url))
+            .field("duration_ms", &self.duration_ms)
+            .field("audio_tracks", &self.audio_tracks)
+            .field("subtitle_tracks", &self.subtitle_tracks)
+            .field("chapters", &self.chapters)
+            .finish()
+    }
 }
 
 /// Playback progress payload posted to `/Sessions/Playing*` endpoints.
@@ -1235,5 +1353,93 @@ mod tests {
             id.authorization_header(Some("tok123")),
             "MediaBrowser Client=\"Finsh\", Device=\"Linux\", DeviceId=\"dev-1\", Version=\"0.1.0\", Token=\"tok123\""
         );
+    }
+
+    #[test]
+    fn server_profile_rejects_malformed_urls() {
+        for bad in [
+            "http://:8096",
+            "https://",
+            "https://?x=1",
+            "https://example.com?foo=bar",
+            "https://example.com#frag",
+            "https://example.com/bad path",
+            "https://example.com\r\nX-Injected: 1",
+            "http:///only-path",
+            "http://[]:8096",
+            "http://[::1",
+        ] {
+            assert!(
+                ServerProfile::new("srv", "Name", bad).is_err(),
+                "expected invalid url for {bad:?}"
+            );
+        }
+        assert!(ServerProfile::new("srv", "IPv6", "http://[::1]:8096").is_ok());
+    }
+
+    #[test]
+    fn vault_keys_namespace_and_escape_colons() {
+        let k1 = account_vault_key(&ServerId("a:b".to_owned()), &UserId("c".to_owned()));
+        let k2 = account_vault_key(&ServerId("a".to_owned()), &UserId("b:c".to_owned()));
+        assert_ne!(k1, k2);
+        assert!(k1.starts_with("jf:"));
+        assert_eq!(encode_vault_key_segment("seerr:100%"), "seerr%3A100%25");
+    }
+
+    #[test]
+    fn escape_header_value_strips_control_chars_and_escapes_quotes() {
+        let id = ClientIdentity {
+            client: "Finsh\r\nEvil: 1".to_owned(),
+            device: "My \"Box\"\\1\x00".to_owned(),
+            device_id: "dev\t1".to_owned(),
+            version: "0.1.0".to_owned(),
+        };
+        let header = id.authorization_header(Some("tok\n123"));
+        assert!(!header.contains('\r'));
+        assert!(!header.contains('\n'));
+        assert!(!header.contains('\0'));
+        assert!(!header.contains('\t'));
+        assert!(header.contains("Client=\"FinshEvil: 1\""));
+        assert!(header.contains("Device=\"My \\\"Box\\\"\\\\1\""));
+        assert!(header.contains("Token=\"tok123\""));
+    }
+
+    #[test]
+    fn debug_redacts_quick_connect_secret_and_playback_plan_query() {
+        let qc = QuickConnectState {
+            secret: "super-secret-qc".to_owned(),
+            code: "482913".to_owned(),
+            authenticated: false,
+        };
+        let qc_dbg = format!("{qc:?}");
+        assert!(!qc_dbg.contains("super-secret-qc"));
+        assert!(qc_dbg.contains("[REDACTED]"));
+        assert!(qc_dbg.contains("482913"));
+
+        let plan = PlaybackPlan {
+            item_id: ItemId("item-1".to_owned()),
+            play_session_id: "ps-1".to_owned(),
+            media_source_id: "ms-1".to_owned(),
+            play_method: PlayMethod::DirectPlay,
+            stream_url: "https://jf.local/Videos/1/stream.mp4?api_key=secret-tok&Static=true"
+                .to_owned(),
+            duration_ms: 1000,
+            audio_tracks: vec![],
+            subtitle_tracks: vec![],
+            chapters: vec![],
+        };
+        let plan_dbg = format!("{plan:?}");
+        assert!(!plan_dbg.contains("secret-tok"));
+        assert!(plan_dbg.contains("https://jf.local/Videos/1/stream.mp4?[REDACTED]"));
+    }
+
+    #[test]
+    fn clamp_score_0_100_handles_bounds_and_non_finite() {
+        assert_eq!(clamp_score_0_100(87.6), Some(88));
+        assert_eq!(clamp_score_0_100(-5.0), Some(0));
+        assert_eq!(clamp_score_0_100(140.0), Some(100));
+        assert_eq!(clamp_score_0_100(f32::NAN), None);
+        assert_eq!(clamp_score_0_100(f32::INFINITY), None);
+        assert_eq!(clamp_score_0_100(f32::NEG_INFINITY), None);
     }
 }

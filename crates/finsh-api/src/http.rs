@@ -12,35 +12,34 @@ use finsh_core::{
 };
 
 use crate::admin_dto::{
-    ActivityLogEnvelopeDto, AdminUserDto, ConfigPageDto, CurrentUserDto, DevicesEnvelopeDto,
-    LogFileDto, PluginInfoDto, ScheduledTaskDto, SessionInfoDto, SessionMessageRequest,
-    SystemInfoDto, VirtualFolderDto,
+    ActivityLogEnvelopeDto, AdminUserDto, ClearPasswordReq, ConfigPageDto, CreateUserReq,
+    CurrentUserDto, DevicesEnvelopeDto, LogFileDto, PluginInfoDto, ScheduledTaskDto,
+    SessionInfoDto, SessionMessageRequest, SetPasswordReq, SystemInfoDto, VirtualFolderDto,
 };
 use serde::de::DeserializeOwned;
 
 use crate::dto::{
     AuthenticateByNameRequest, AuthenticateQuickConnectRequest, AuthenticationResultDto,
-    BaseItemDto, ItemsEnvelopeDto, MediaSegmentsEnvelopeDto, PlaybackInfoRequestDto,
-    PlaybackInfoResponseDto, PlaybackReportDto, PublicSystemInfoDto, PublicUserDto,
-    QuickConnectDto,
+    BaseItemDto, CreatePlaylistReq, CreatePlaylistResp, ItemsEnvelopeDto, MediaSegmentsEnvelopeDto,
+    PlaybackInfoRequestDto, PlaybackInfoResponseDto, PlaybackReportDto, PublicSystemInfoDto,
+    PublicUserDto, QuickConnectDto,
 };
 use crate::{ApiError, AuthResult, JellyfinClient};
 
 const MAX_ERROR_BODY_BYTES: u64 = 16 * 1024;
+const MAX_EMPTY_DRAIN_BYTES: u64 = 64 * 1024;
+const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Native HTTP Jellyfin client using `ureq` + `rustls`.
 #[derive(Debug, Clone)]
 pub struct HttpJellyfinClient {
     agent: ureq::Agent,
+    identity: ClientIdentity,
     auth_prefix: String,
 }
 
 impl HttpJellyfinClient {
     /// Creates an [`HttpJellyfinClient`] with sensible default timeouts.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "preserve public constructor signature taking ClientIdentity by value"
-    )]
     pub fn new(identity: ClientIdentity) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
@@ -49,6 +48,7 @@ impl HttpJellyfinClient {
         let auth_prefix = identity.authorization_header(None);
         Self {
             agent: ureq::Agent::new_with_config(config),
+            identity,
             auth_prefix,
         }
     }
@@ -56,24 +56,19 @@ impl HttpJellyfinClient {
     fn auth_header(&self, token: Option<&str>) -> Cow<'_, str> {
         match token {
             Some(tok) if !tok.is_empty() => {
-                let mut out = String::with_capacity(self.auth_prefix.len() + tok.len() + 12);
-                out.push_str(&self.auth_prefix);
-                out.push_str(", Token=\"");
-                if tok.contains(['\\', '"']) {
-                    for ch in tok.chars() {
-                        if ch == '\\' || ch == '"' {
-                            out.push('\\');
-                        }
-                        out.push(ch);
-                    }
-                } else {
-                    out.push_str(tok);
-                }
-                out.push('"');
-                Cow::Owned(out)
+                Cow::Owned(self.identity.authorization_header(Some(tok)))
             }
             Some(_) | None => Cow::Borrowed(&self.auth_prefix),
         }
+    }
+
+    fn get_media_items(&self, url: &str, access_token: &str) -> Result<Vec<MediaItem>, ApiError> {
+        let envelope: ItemsEnvelopeDto = self.get_json(url, Some(access_token))?;
+        Ok(envelope
+            .items
+            .into_iter()
+            .map(BaseItemDto::into_media_item)
+            .collect())
     }
 
     fn get_json<T: DeserializeOwned>(&self, url: &str, token: Option<&str>) -> Result<T, ApiError> {
@@ -166,28 +161,16 @@ impl HttpJellyfinClient {
     }
 }
 
-fn check_empty_status(response: &mut ureq::http::Response<ureq::Body>) -> Result<(), ApiError> {
+fn check_status(response: &mut ureq::http::Response<ureq::Body>) -> Result<(), ApiError> {
     let status = response.status().as_u16();
-    if status == 401 || status == 403 {
-        return Err(ApiError::Unauthorized);
-    }
-    if !(200..300).contains(&status) {
-        let body_text = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_ERROR_BODY_BYTES)
-            .read_to_string()
-            .unwrap_or_default();
-        return Err(ApiError::Protocol(format!("HTTP {status}: {body_text}")));
-    }
-    Ok(())
-}
-
-fn decode_response<T: DeserializeOwned>(
-    response: &mut ureq::http::Response<ureq::Body>,
-) -> Result<T, ApiError> {
-    let status = response.status().as_u16();
-    if status == 401 || status == 403 {
+    if status == 401 {
+        drop(
+            response
+                .body_mut()
+                .with_config()
+                .limit(MAX_ERROR_BODY_BYTES)
+                .read_to_vec(),
+        );
         return Err(ApiError::Unauthorized);
     }
     if !(200..300).contains(&status) {
@@ -197,10 +180,81 @@ fn decode_response<T: DeserializeOwned>(
             .limit(MAX_ERROR_BODY_BYTES)
             .read_to_string()
             .unwrap_or_default();
-        return Err(ApiError::Protocol(format!("HTTP {status}: {body}")));
+        return Err(ApiError::Http { status, body });
     }
-    serde_json::from_reader(response.body_mut().as_reader())
-        .map_err(|err| ApiError::Protocol(err.to_string()))
+    Ok(())
+}
+
+fn check_empty_status(response: &mut ureq::http::Response<ureq::Body>) -> Result<(), ApiError> {
+    check_status(response)?;
+    drop(
+        response
+            .body_mut()
+            .with_config()
+            .limit(MAX_EMPTY_DRAIN_BYTES)
+            .read_to_vec(),
+    );
+    Ok(())
+}
+
+fn decode_response<T: DeserializeOwned>(
+    response: &mut ureq::http::Response<ureq::Body>,
+) -> Result<T, ApiError> {
+    check_status(response)?;
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_JSON_BYTES)
+        .read_to_vec()
+        .map_err(|err| ApiError::Network(err.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|err| ApiError::Protocol(err.to_string()))
+}
+
+const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+
+impl HttpJellyfinClient {
+    /// Downloads raw image bytes from `url` with a hard byte cap and returns `(bytes, file_ext)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError`] if the URL is invalid, the server returns a non-2xx status,
+    /// or the payload exceeds the image size limit.
+    pub fn fetch_image_bytes(&self, url: &str) -> Result<(Vec<u8>, &'static str), ApiError> {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err(ApiError::Protocol(format!("unsupported image URL: {url}")));
+        }
+        let mut response = self
+            .agent
+            .get(url)
+            .call()
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        check_status(&mut response)?;
+        let ext = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map_or("img", |ct| {
+                let lower = ct.to_ascii_lowercase();
+                if lower.contains("webp") {
+                    "webp"
+                } else if lower.contains("png") {
+                    "png"
+                } else if lower.contains("jpeg") || lower.contains("jpg") {
+                    "jpg"
+                } else if lower.contains("avif") {
+                    "avif"
+                } else {
+                    "img"
+                }
+            });
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_IMAGE_BYTES)
+            .read_to_vec()
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        Ok((bytes, ext))
+    }
 }
 
 impl JellyfinClient for HttpJellyfinClient {
@@ -247,7 +301,13 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<QuickConnectState, ApiError> {
         let encoded = urlencoding::encode(secret);
         let url = format!("{}/QuickConnect/Connect?secret={encoded}", server.base_url);
-        let dto: QuickConnectDto = self.get_json(&url, None)?;
+        let dto: QuickConnectDto = self.get_json(&url, None).map_err(|err| match err {
+            ApiError::Network(msg) => {
+                let sanitized = msg.split('?').next().unwrap_or("request failed").to_owned();
+                ApiError::Network(sanitized)
+            }
+            err @ (ApiError::Unauthorized | ApiError::Http { .. } | ApiError::Protocol(_)) => err,
+        })?;
         Ok(dto.into())
     }
 
@@ -268,7 +328,11 @@ impl JellyfinClient for HttpJellyfinClient {
         access_token: &str,
         user_id: &UserId,
     ) -> Result<Vec<LibraryView>, ApiError> {
-        let url = format!("{}/Users/{}/Views", server.base_url, user_id.0);
+        let url = format!(
+            "{}/Users/{}/Views",
+            server.base_url,
+            urlencoding::encode(&user_id.0)
+        );
         let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
         Ok(envelope
             .items
@@ -286,14 +350,10 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<Vec<MediaItem>, ApiError> {
         let url = format!(
             "{}/Users/{}/Items/Resume?Limit={limit}&Recursive=true&Fields=PrimaryImageAspectRatio,BasicSyncInfo&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb&MediaTypes=Video",
-            server.base_url, user_id.0
+            server.base_url,
+            urlencoding::encode(&user_id.0)
         );
-        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
-        Ok(envelope
-            .items
-            .into_iter()
-            .map(BaseItemDto::into_media_item)
-            .collect())
+        self.get_media_items(&url, access_token)
     }
 
     fn get_next_up(
@@ -305,14 +365,10 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<Vec<MediaItem>, ApiError> {
         let url = format!(
             "{}/Shows/NextUp?UserId={}&Limit={limit}&Fields=PrimaryImageAspectRatio&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
-            server.base_url, user_id.0
+            server.base_url,
+            urlencoding::encode(&user_id.0)
         );
-        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
-        Ok(envelope
-            .items
-            .into_iter()
-            .map(BaseItemDto::into_media_item)
-            .collect())
+        self.get_media_items(&url, access_token)
     }
 
     fn get_latest_items(
@@ -325,7 +381,8 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<Vec<MediaItem>, ApiError> {
         let mut url = format!(
             "{}/Users/{}/Items/Latest?Limit={limit}&Fields=PrimaryImageAspectRatio,Overview&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
-            server.base_url, user_id.0
+            server.base_url,
+            urlencoding::encode(&user_id.0)
         );
         if let Some(pid) = parent_id {
             url.push_str("&ParentId=");
@@ -357,7 +414,10 @@ impl JellyfinClient for HttpJellyfinClient {
         };
         let mut url = format!(
             "{}/Users/{}/Items?Recursive=true&StartIndex={}&Limit={}&SortBy={sort_by}&SortOrder={sort_order}&Fields=Overview&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
-            server.base_url, user_id.0, query.start_index, query.limit
+            server.base_url,
+            urlencoding::encode(&user_id.0),
+            query.start_index,
+            query.limit
         );
         if !query.include_item_types.is_empty() {
             let mut first = true;
@@ -424,7 +484,9 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<ItemDetail, ApiError> {
         let url = format!(
             "{}/Users/{}/Items/{}",
-            server.base_url, user_id.0, item_id.0
+            server.base_url,
+            urlencoding::encode(&user_id.0),
+            urlencoding::encode(&item_id.0)
         );
         let dto: BaseItemDto = self.get_json(&url, Some(access_token))?;
         Ok(dto.into_item_detail())
@@ -439,14 +501,11 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<Vec<MediaItem>, ApiError> {
         let url = format!(
             "{}/Shows/{}/Seasons?UserId={}&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
-            server.base_url, series_id.0, user_id.0
+            server.base_url,
+            urlencoding::encode(&series_id.0),
+            urlencoding::encode(&user_id.0)
         );
-        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
-        Ok(envelope
-            .items
-            .into_iter()
-            .map(BaseItemDto::into_media_item)
-            .collect())
+        self.get_media_items(&url, access_token)
     }
 
     fn get_episodes(
@@ -459,18 +518,15 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<Vec<MediaItem>, ApiError> {
         let mut url = format!(
             "{}/Shows/{}/Episodes?UserId={}&Fields=Overview&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
-            server.base_url, series_id.0, user_id.0
+            server.base_url,
+            urlencoding::encode(&series_id.0),
+            urlencoding::encode(&user_id.0)
         );
         if let Some(season) = season_id {
             url.push_str("&SeasonId=");
             url.push_str(&urlencoding::encode(&season.0));
         }
-        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
-        Ok(envelope
-            .items
-            .into_iter()
-            .map(BaseItemDto::into_media_item)
-            .collect())
+        self.get_media_items(&url, access_token)
     }
 
     fn resolve_playback(
@@ -482,7 +538,8 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<PlaybackPlan, ApiError> {
         let url = format!(
             "{}/Items/{}/PlaybackInfo",
-            server.base_url, request.item_id.0
+            server.base_url,
+            urlencoding::encode(&request.item_id.0)
         );
         let probe_mode = if request.device_profile.strip_embedded_subtitles {
             crate::dto::LiveStreamMode::Probe
@@ -504,14 +561,25 @@ impl JellyfinClient for HttpJellyfinClient {
                 crate::dto::DirectPlayMode::RemuxOnly,
                 crate::dto::LiveStreamMode::AutoOpen,
             );
-            if let Ok(remux_resp) =
-                self.post_json::<_, PlaybackInfoResponseDto>(&url, Some(access_token), &remux_req)
-                && !remux_resp.media_sources.is_empty()
-            {
+            let remux_resp: PlaybackInfoResponseDto =
+                self.post_json(&url, Some(access_token), &remux_req)?;
+            if !remux_resp.media_sources.is_empty() {
                 resp = remux_resp;
             }
+        } else if probe_mode == crate::dto::LiveStreamMode::Probe && resp.needs_live_stream_open() {
+            let open_req = PlaybackInfoRequestDto::from_request(
+                user_id,
+                request,
+                crate::dto::DirectPlayMode::Allow,
+                crate::dto::LiveStreamMode::AutoOpen,
+            );
+            let open_resp: PlaybackInfoResponseDto =
+                self.post_json(&url, Some(access_token), &open_req)?;
+            if !open_resp.media_sources.is_empty() {
+                resp = open_resp;
+            }
         }
-        resp.into_plan(server, access_token, &request.item_id, Vec::new())
+        resp.into_plan(server, access_token, &request.item_id)
             .ok_or_else(|| {
                 ApiError::Protocol("PlaybackInfo returned no playable media sources".to_owned())
             })
@@ -560,7 +628,9 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<(), ApiError> {
         let url = format!(
             "{}/Users/{}/PlayedItems/{}",
-            server.base_url, user_id.0, item_id.0
+            server.base_url,
+            urlencoding::encode(&user_id.0),
+            urlencoding::encode(&item_id.0)
         );
         match mark {
             PlayedMark::Played => self.post_empty_status(&url, access_token),
@@ -578,7 +648,9 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<(), ApiError> {
         let url = format!(
             "{}/Users/{}/FavoriteItems/{}",
-            server.base_url, user_id.0, item_id.0
+            server.base_url,
+            urlencoding::encode(&user_id.0),
+            urlencoding::encode(&item_id.0)
         );
         match mark {
             FavoriteMark::Favorite => self.post_empty_status(&url, access_token),
@@ -596,14 +668,11 @@ impl JellyfinClient for HttpJellyfinClient {
     ) -> Result<Vec<MediaItem>, ApiError> {
         let url = format!(
             "{}/Items/{}/Similar?UserId={}&Limit={limit}&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
-            server.base_url, item_id.0, user_id.0
+            server.base_url,
+            urlencoding::encode(&item_id.0),
+            urlencoding::encode(&user_id.0)
         );
-        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
-        Ok(envelope
-            .items
-            .into_iter()
-            .map(BaseItemDto::into_media_item)
-            .collect())
+        self.get_media_items(&url, access_token)
     }
 
     fn get_person_items(
@@ -617,15 +686,10 @@ impl JellyfinClient for HttpJellyfinClient {
         let url = format!(
             "{}/Users/{}/Items?PersonIds={}&Recursive=true&IncludeItemTypes=Movie,Series&Limit={limit}&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
             server.base_url,
-            user_id.0,
+            urlencoding::encode(&user_id.0),
             urlencoding::encode(&person_id.0)
         );
-        let envelope: ItemsEnvelopeDto = self.get_json(&url, Some(access_token))?;
-        Ok(envelope
-            .items
-            .into_iter()
-            .map(BaseItemDto::into_media_item)
-            .collect())
+        self.get_media_items(&url, access_token)
     }
 
     fn get_media_segments(
@@ -634,7 +698,11 @@ impl JellyfinClient for HttpJellyfinClient {
         access_token: &str,
         item_id: &ItemId,
     ) -> Result<Vec<MediaSegment>, ApiError> {
-        let url = format!("{}/MediaSegments/{}", server.base_url, item_id.0);
+        let url = format!(
+            "{}/MediaSegments/{}",
+            server.base_url,
+            urlencoding::encode(&item_id.0)
+        );
         let envelope: MediaSegmentsEnvelopeDto = self.get_json(&url, Some(access_token))?;
         Ok(envelope.items.into_iter().map(MediaSegment::from).collect())
     }
@@ -832,7 +900,8 @@ impl JellyfinClient for HttpJellyfinClient {
         access_token: &str,
         name: &str,
     ) -> Result<String, ApiError> {
-        const MAX_LOG_BYTES: usize = 256 * 1024;
+        const TAIL_LOG_BYTES: usize = 256 * 1024;
+        const MAX_LOG_DOWNLOAD_BYTES: usize = 8 * 1024 * 1024;
         let url = format!(
             "{}/System/Logs/Log?name={}",
             server.base_url,
@@ -845,16 +914,21 @@ impl JellyfinClient for HttpJellyfinClient {
             .header("Authorization", auth.as_ref())
             .call()
             .map_err(|err| ApiError::Network(err.to_string()))?;
-        let status = resp.status().as_u16();
-        if status == 401 || status == 403 {
-            return Err(ApiError::Unauthorized);
-        }
+        check_status(&mut resp)?;
         let mut ring = Vec::new();
         let mut buf = [0_u8; 8192];
         let mut total_bytes: usize = 0;
         let mut reader = resp.body_mut().as_reader();
         loop {
-            let n = std::io::Read::read(&mut reader, &mut buf)
+            let remaining = MAX_LOG_DOWNLOAD_BYTES.saturating_sub(total_bytes);
+            if remaining == 0 {
+                break;
+            }
+            let max_read = buf.len().min(remaining);
+            let Some(read_buf) = buf.get_mut(..max_read) else {
+                break;
+            };
+            let n = std::io::Read::read(&mut reader, read_buf)
                 .map_err(|err| ApiError::Network(err.to_string()))?;
             if n == 0 {
                 break;
@@ -863,20 +937,19 @@ impl JellyfinClient for HttpJellyfinClient {
             if let Some(chunk) = buf.get(..n) {
                 ring.extend_from_slice(chunk);
             }
-            if ring.len() > MAX_LOG_BYTES.saturating_mul(2) {
-                let drop_n = ring.len().saturating_sub(MAX_LOG_BYTES);
+            if ring.len() > TAIL_LOG_BYTES.saturating_mul(2) {
+                let drop_n = ring.len().saturating_sub(TAIL_LOG_BYTES);
                 ring.drain(..drop_n);
             }
         }
-        if ring.len() > MAX_LOG_BYTES {
-            let drop_n = ring.len().saturating_sub(MAX_LOG_BYTES);
-            ring.drain(..drop_n);
-        }
-        let text = String::from_utf8_lossy(&ring).into_owned();
-        if !(200..300).contains(&status) {
-            return Err(ApiError::Protocol(format!("HTTP {status}: {text}")));
-        }
-        if total_bytes <= MAX_LOG_BYTES {
+        let tail_mode = if total_bytes > TAIL_LOG_BYTES {
+            TailMode::Truncated
+        } else {
+            TailMode::Full
+        };
+        let tail = trim_utf8_tail(&ring, TAIL_LOG_BYTES, tail_mode);
+        let text = String::from_utf8_lossy(tail).into_owned();
+        if tail_mode == TailMode::Full {
             return Ok(text);
         }
         Ok(format!("... (showing last 256 KB)\n{text}"))
@@ -923,12 +996,6 @@ impl JellyfinClient for HttpJellyfinClient {
         name: &str,
         password: &str,
     ) -> Result<AdminUser, ApiError> {
-        #[derive(serde::Serialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct CreateUserReq<'a> {
-            name: &'a str,
-            password: &'a str,
-        }
         let url = format!("{}/Users/New", server.base_url);
         let dto: AdminUserDto =
             self.post_json(&url, Some(access_token), &CreateUserReq { name, password })?;
@@ -992,18 +1059,6 @@ impl JellyfinClient for HttpJellyfinClient {
         user_id: &UserId,
         new_password: &str,
     ) -> Result<(), ApiError> {
-        #[derive(serde::Serialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct ClearPasswordReq {
-            reset_password: bool,
-        }
-        #[derive(serde::Serialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct SetPasswordReq<'a> {
-            current_pw: &'a str,
-            new_pw: &'a str,
-            reset_password: bool,
-        }
         let url = format!(
             "{}/Users/Password?userId={}",
             server.base_url,
@@ -1057,18 +1112,6 @@ impl JellyfinClient for HttpJellyfinClient {
         name: &str,
         item_ids: &[ItemId],
     ) -> Result<ItemId, ApiError> {
-        #[derive(serde::Serialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct CreatePlaylistReq<'a> {
-            name: &'a str,
-            ids: Vec<&'a str>,
-            user_id: &'a str,
-        }
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct CreatePlaylistResp {
-            id: String,
-        }
         let url = format!("{}/Playlists", server.base_url);
         let body = CreatePlaylistReq {
             name,
@@ -1087,17 +1130,60 @@ impl JellyfinClient for HttpJellyfinClient {
         playlist_id: &ItemId,
         item_ids: &[ItemId],
     ) -> Result<(), ApiError> {
-        let ids_csv: String = item_ids
-            .iter()
-            .map(|i| urlencoding::encode(&i.0).into_owned())
-            .collect::<Vec<_>>()
-            .join(",");
-        let url = format!(
-            "{}/Playlists/{}/Items?ids={ids_csv}&userId={}",
+        if item_ids.is_empty() {
+            return Ok(());
+        }
+        let mut url = format!(
+            "{}/Playlists/{}/Items?ids=",
             server.base_url,
-            urlencoding::encode(&playlist_id.0),
-            urlencoding::encode(&user_id.0)
+            urlencoding::encode(&playlist_id.0)
         );
+        for (idx, item_id) in item_ids.iter().enumerate() {
+            if idx > 0 {
+                url.push(',');
+            }
+            url.push_str(&urlencoding::encode(&item_id.0));
+        }
+        url.push_str("&userId=");
+        url.push_str(&urlencoding::encode(&user_id.0));
         self.post_empty_status(&url, access_token)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TailMode {
+    Full,
+    Truncated,
+}
+
+fn trim_utf8_tail(bytes: &[u8], max_bytes: usize, mode: TailMode) -> &[u8] {
+    let mut start = bytes.len().saturating_sub(max_bytes);
+    if mode == TailMode::Truncated || start > 0 {
+        while let Some(&b) = bytes.get(start) {
+            if (b & 0b1100_0000) == 0b1000_0000 {
+                start += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    bytes.get(start..).unwrap_or(&[])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trims_utf8_tail_without_splitting_multibyte_chars() {
+        let s = "a🎉b"; // 'a' (1) + '🎉' (4) + 'b' (1) = 6 bytes
+        let tail = trim_utf8_tail(s.as_bytes(), 3, TailMode::Truncated);
+        assert_eq!(std::str::from_utf8(tail).expect("valid utf8"), "b");
+
+        let exact = trim_utf8_tail(s.as_bytes(), 5, TailMode::Truncated);
+        assert_eq!(std::str::from_utf8(exact).expect("valid utf8"), "🎉b");
+
+        let full = trim_utf8_tail(s.as_bytes(), 10, TailMode::Full);
+        assert_eq!(std::str::from_utf8(full).expect("valid utf8"), s);
     }
 }

@@ -3,7 +3,7 @@ import { artFor } from "../data/bridge";
 import { libraryIcon, useLibraries } from "../shell/sections";
 import { Hub, openItem, openLibrary } from "../store";
 import { isCompact, isTv, scale } from "../layout";
-import { pageInset, railCardWidth } from "../theme";
+import { railCardWidth } from "../theme";
 import type { LibraryView, MediaItem } from "../types";
 import { Artwork } from "../ui/Artwork";
 import { focusLift, focusRing } from "../ui/Button";
@@ -20,7 +20,7 @@ function LibraryCard(props: { library: LibraryView; newest?: MediaItem }) {
   return (
     <Press
       onPress={() => openLibrary(props.library.id)}
-      class={`group rounded-lg transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 ${focusRing} ${isTv() ? focusLift : ""}`}
+      class={`group rounded-lg ${focusRing} ${isTv() ? focusLift : ""}`}
     >
       <Artwork
         art={props.newest?.art ?? artFor(props.library.id)}
@@ -28,7 +28,7 @@ function LibraryCard(props: { library: LibraryView; newest?: MediaItem }) {
         class="rounded-lg border border-white/10 group-hover:border-white/40"
         style={{ height: 80 * scale() }}
       >
-        <View class="flex-1 flex-row items-end gap-2 bg-black/55 p-3 transition-colors duration-150 group-hover:bg-black/35">
+        <View class="flex-1 flex-row items-end gap-2 bg-black/55 p-3 group-hover:bg-black/35">
           <Icon name={libraryIcon[props.library.kind]} class="tint-white" />
           <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-white">{props.library.name}</Text>
         </View>
@@ -78,7 +78,11 @@ export function Home() {
   const newest = (id: string) => newestByLibrary().get(id);
 
   return (
-    <Page testID="home" title={isCompact() ? "Home" : undefined} corner={<AccountButton size={32} class="size-11" />}>
+    <Page
+      testID="home"
+      title={isCompact() ? "Home" : undefined}
+      corner={isCompact() ? <AccountButton size={32} class="size-11" /> : undefined}
+    >
       <If
         when={hub()}
         else={

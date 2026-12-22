@@ -22,7 +22,7 @@ export function SeekPreview(props: {
       class="pointer-events-none absolute bottom-full mb-1 items-center gap-1 rounded-lg bg-black/80 p-1.5"
       style={{ left: left(), opacity: own() ? 1 : 0 }}
     >
-      <If when={props.trickplay}>
+      <If when={props.trickplay && props.trickplay.width > 0 ? props.trickplay : undefined}>
         {(trickplay) => {
           const width = () => (isCompact() ? 160 : 240) * scale();
           const height = () => (width() * trickplay().height) / trickplay().width;

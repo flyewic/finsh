@@ -1,43 +1,31 @@
-import { type JSX, openUrl, resource, Scroll, signal, Text, View } from "nsh";
-import type { AdminDashboard, AdminScheduledTask } from "../data/admin";
+import { cleanup, computed, openUrl, type Resource, resource, Scroll, signal, Text, View } from "nsh";
+import type { AdminDashboard, AdminDevice, AdminLogFile, AdminScheduledTask, AdminUser } from "../data/admin";
+import { createAction } from "../data/async";
 import { errorText } from "../data/bridge";
-import { clock } from "../format";
+import { clock, formatBytes, isSafeHttpUrl } from "../format";
 import { admin } from "../integrations";
-import { isCompact, scale } from "../layout";
+import { scale } from "../layout";
 import { accounts, isActive, username } from "../store";
 import { pageInset } from "../theme";
 import { Button } from "../ui/Button";
+import { ConfirmButton } from "../ui/ConfirmButton";
 import { Field } from "../ui/Field";
+import { CardGroup, KeyValueRow } from "../ui/Group";
 import { Notice } from "../ui/Notice";
+import { OptionSwitch } from "../ui/OptionSwitch";
 import { Empty, Page } from "../ui/Page";
-import { Segmented } from "../ui/Segmented";
-import { Select } from "../ui/Select";
 import { ErrorState, LoadingState } from "../ui/Status";
 
 type AdminTab = "overview" | "tasks" | "libraries" | "users" | "logs" | "plugins";
 
-function Group(props: { title: string; detail?: string; children?: JSX.Element }) {
-  return (
-    <View class="gap-2">
-      <View class="flex-row items-baseline justify-between gap-2">
-        <Text role="header" class="text-sm font-semibold text-muted-foreground">
-          {props.title}
-        </Text>
-        <If when={props.detail}>{(detail) => <Text class="text-xs text-muted-foreground">{detail()}</Text>}</If>
-      </View>
-      <View class="rounded-lg border border-border-strong bg-card px-4">{props.children}</View>
-    </View>
-  );
-}
-
-function StatRow(props: { label: string; value: string }) {
-  return (
-    <View class="min-h-11 flex-row items-center justify-between gap-4 py-2">
-      <Text class="text-sm text-foreground">{props.label}</Text>
-      <Text class="shrink text-right text-sm text-muted-foreground">{props.value}</Text>
-    </View>
-  );
-}
+const ADMIN_TABS: { value: AdminTab; label: string }[] = [
+  { value: "overview", label: "Overview" },
+  { value: "tasks", label: "Tasks" },
+  { value: "libraries", label: "Libraries" },
+  { value: "users", label: "Users & Devices" },
+  { value: "logs", label: "Logs" },
+  { value: "plugins", label: "Plugins" },
+];
 
 function Badge(props: { label: string; tone?: "default" | "primary" | "success" | "warning" | "destructive" }) {
   const toneClass = () =>
@@ -75,20 +63,18 @@ function OverviewTab(props: {
   onShutdown: () => void;
   onStopSession: (id: string) => void;
 }) {
-  const confirmRestart = signal(false);
-  const confirmShutdown = signal(false);
   const playing = () => props.data.sessions.filter((s) => s.nowPlayingTitle);
   return (
     <View class="gap-6">
-      <Group title="Server">
-        <StatRow label="Name" value={props.data.capabilities.serverName} />
+      <CardGroup title="Server">
+        <KeyValueRow label="Name" value={props.data.capabilities.serverName} />
         <View class="h-px bg-border-strong" />
-        <StatRow label="Version" value={props.data.capabilities.serverVersion || "Unknown"} />
+        <KeyValueRow label="Version" value={props.data.capabilities.serverVersion || "Unknown"} />
         <If when={props.data.capabilities.operatingSystem}>
           {(os) => (
             <View>
               <View class="h-px bg-border-strong" />
-              <StatRow label="Host OS" value={os()} />
+              <KeyValueRow label="Host OS" value={os()} />
             </View>
           )}
         </If>
@@ -102,59 +88,27 @@ function OverviewTab(props: {
             onPress={props.onScanAll}
           />
           <If when={props.data.capabilities.canRestart}>
-            <If
-              when={confirmRestart()}
-              else={
-                <Button
-                  variant="ghost"
-                  label="Restart Server"
-                  busy={props.busy}
-                  onPress={() => confirmRestart.set(true)}
-                />
-              }
-            >
-              <View class="flex-row items-center gap-2">
-                <Button
-                  label="Confirm Restart"
-                  busy={props.busy}
-                  onPress={() => {
-                    confirmRestart.set(false);
-                    props.onRestart();
-                  }}
-                />
-                <Button variant="ghost" label="Cancel" onPress={() => confirmRestart.set(false)} />
-              </View>
-            </If>
+            <ConfirmButton
+              variant="ghost"
+              label="Restart Server"
+              confirmLabel="Confirm Restart"
+              busy={props.busy}
+              onConfirm={props.onRestart}
+            />
           </If>
           <If when={props.data.capabilities.canShutdown}>
-            <If
-              when={confirmShutdown()}
-              else={
-                <Button
-                  variant="ghost"
-                  label="Shut Down Server"
-                  busy={props.busy}
-                  onPress={() => confirmShutdown.set(true)}
-                />
-              }
-            >
-              <View class="flex-row items-center gap-2">
-                <Button
-                  label="Confirm Shut Down"
-                  busy={props.busy}
-                  onPress={() => {
-                    confirmShutdown.set(false);
-                    props.onShutdown();
-                  }}
-                />
-                <Button variant="ghost" label="Cancel" onPress={() => confirmShutdown.set(false)} />
-              </View>
-            </If>
+            <ConfirmButton
+              variant="ghost"
+              label="Shut Down Server"
+              confirmLabel="Confirm Shut Down"
+              busy={props.busy}
+              onConfirm={props.onShutdown}
+            />
           </If>
         </View>
-      </Group>
+      </CardGroup>
 
-      <Group title="Active Sessions" detail={`${playing().length} playing · ${props.data.sessions.length} connected`}>
+      <CardGroup title="Active Sessions" detail={`${playing().length} playing · ${props.data.sessions.length} connected`}>
         <If
           when={props.data.sessions.length > 0}
           else={
@@ -220,9 +174,9 @@ function OverviewTab(props: {
             )}
           </Each>
         </If>
-      </Group>
+      </CardGroup>
 
-      <Group title="Recent Activity" detail={`${props.data.activity.length} entries`}>
+      <CardGroup title="Recent Activity" detail={`${props.data.activity.length} entries`}>
         <If
           when={props.data.activity.length > 0}
           else={
@@ -259,7 +213,7 @@ function OverviewTab(props: {
             )}
           </Each>
         </If>
-      </Group>
+      </CardGroup>
     </View>
   );
 }
@@ -270,7 +224,7 @@ function TasksTab(props: {
   onStart: (id: string) => void;
   onStop: (id: string) => void;
 }) {
-  const groups = () => groupTasksByCategory(props.tasks);
+  const groups = computed(() => groupTasksByCategory(props.tasks));
   return (
     <If
       when={groups().length > 0}
@@ -279,7 +233,7 @@ function TasksTab(props: {
       <View class="gap-6">
         <Each of={groups()} key={([category]) => category}>
           {(group) => (
-            <Group title={group()[0]} detail={`${group()[1].length} tasks`}>
+            <CardGroup title={group()[0]} detail={`${group()[1].length} tasks`}>
               <Each of={group()[1]} key={(task) => task.id}>
                 {(task, index) => (
                   <View>
@@ -331,7 +285,7 @@ function TasksTab(props: {
                   </View>
                 )}
               </Each>
-            </Group>
+            </CardGroup>
           )}
         </Each>
       </View>
@@ -342,7 +296,7 @@ function TasksTab(props: {
 function LibrariesTab(props: { data: AdminDashboard; busy: boolean; onScanAll: () => void }) {
   return (
     <View class="gap-6">
-      <Group title="Configured Libraries" detail={`${props.data.libraries.length} libraries`}>
+      <CardGroup title="Configured Libraries" detail={`${props.data.libraries.length} libraries`}>
         <If
           when={props.data.libraries.length > 0}
           else={
@@ -394,7 +348,7 @@ function LibrariesTab(props: { data: AdminDashboard; busy: boolean; onScanAll: (
             onPress={props.onScanAll}
           />
         </View>
-      </Group>
+      </CardGroup>
     </View>
   );
 }
@@ -403,7 +357,7 @@ function PluginsTab(props: { data: AdminDashboard }) {
   return (
     <View class="gap-6">
       <If when={props.data.capabilities.pluginPages.length > 0}>
-        <Group
+        <CardGroup
           title="Discovered Admin Pages"
           detail={`${props.data.capabilities.pluginPages.length} from server`}
         >
@@ -422,16 +376,19 @@ function PluginsTab(props: { data: AdminDashboard }) {
                   </View>
                   <Button
                     label="Open in Web"
-                    onPress={() => void openUrl(page().webUrl).catch(() => {})}
+                    disabled={!isSafeHttpUrl(page().webUrl)}
+                    onPress={() => {
+                      if (isSafeHttpUrl(page().webUrl)) void openUrl(page().webUrl).catch(() => {});
+                    }}
                   />
                 </View>
               </View>
             )}
           </Each>
-        </Group>
+        </CardGroup>
       </If>
 
-      <Group title="Installed Plugins" detail={`${props.data.plugins.length} plugins`}>
+      <CardGroup title="Installed Plugins" detail={`${props.data.plugins.length} plugins`}>
         <If
           when={props.data.plugins.length > 0}
           else={
@@ -467,19 +424,14 @@ function PluginsTab(props: { data: AdminDashboard }) {
             )}
           </Each>
         </If>
-      </Group>
+      </CardGroup>
     </View>
   );
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function UsersAndDevicesTab(props: {
-  refreshTick: () => number;
+  usersRes: Resource<AdminUser[]>;
+  devicesRes: Resource<AdminDevice[]>;
   busy: boolean;
   onCreateUser: (name: string, password: string) => Promise<boolean>;
   onDeleteUser: (id: string, name: string) => void;
@@ -487,24 +439,25 @@ function UsersAndDevicesTab(props: {
   onResetPassword: (id: string, name: string, newPassword: string) => Promise<boolean>;
   onRevokeDevice: (id: string) => void;
 }) {
-  const usersRes = resource(props.refreshTick, () => admin.users());
-  const devicesRes = resource(props.refreshTick, () => admin.devices());
-  const confirmId = signal<string | null>(null);
-  const confirmDeleteUserId = signal<string | null>(null);
+  const { usersRes, devicesRes } = props;
   const creatingUser = signal(false);
   const newUsername = signal("");
   const newPassword = signal("");
   const pwUserId = signal<string | null>(null);
   const pwValue = signal("");
-  const currentUserId = () => accounts().find(isActive)?.userId;
+  const currentUserId = computed(() => accounts().find(isActive)?.userId);
   const isSelf = (u: { id: string; name: string }) =>
     currentUserId() ? u.id === currentUserId() : u.name === username();
+  let disposed = false;
+  cleanup(() => {
+    disposed = true;
+  });
 
   async function submitCreate() {
     const trimmed = newUsername().trim();
-    if (!trimmed || props.busy) return;
+    if (!trimmed || props.busy || disposed) return;
     const ok = await props.onCreateUser(trimmed, newPassword());
-    if (ok) {
+    if (ok && !disposed) {
       newUsername.set("");
       newPassword.set("");
       creatingUser.set(false);
@@ -512,9 +465,9 @@ function UsersAndDevicesTab(props: {
   }
 
   async function submitPassword(id: string, name: string, clear: boolean) {
-    if (props.busy || (!clear && !pwValue())) return;
+    if (props.busy || disposed || (!clear && !pwValue())) return;
     const ok = await props.onResetPassword(id, name, clear ? "" : pwValue());
-    if (ok) {
+    if (ok && !disposed) {
       pwValue.set("");
       pwUserId.set(null);
     }
@@ -522,7 +475,7 @@ function UsersAndDevicesTab(props: {
 
   return (
     <View class="gap-6">
-      <Group title="Users" detail={usersRes() ? `${usersRes()!.length} accounts` : undefined}>
+      <CardGroup title="Users" detail={usersRes() ? `${usersRes()!.length} accounts` : undefined}>
         <View class="py-3">
           <If
             when={creatingUser()}
@@ -555,7 +508,8 @@ function UsersAndDevicesTab(props: {
                 <Button
                   variant="primary"
                   label="Create Account"
-                  busy={props.busy || !newUsername().trim()}
+                  busy={props.busy}
+                  disabled={!newUsername().trim()}
                   onPress={() => void submitCreate()}
                 />
                 <Button
@@ -596,17 +550,19 @@ function UsersAndDevicesTab(props: {
                       </View>
                       <View class="flex-row flex-wrap items-center gap-1.5">
                         <If when={!isSelf(u())}>
-                          <Button
+                          <ConfirmButton
                             variant="ghost"
                             label={u().isAdmin ? "Remove Admin" : "Make Admin"}
+                            confirmLabel={u().isAdmin ? "Confirm Remove" : "Confirm Admin"}
                             busy={props.busy}
-                            onPress={() => props.onUpdatePolicy(u().id, u().name, !u().isAdmin, u().isDisabled)}
+                            onConfirm={() => props.onUpdatePolicy(u().id, u().name, !u().isAdmin, u().isDisabled)}
                           />
-                          <Button
+                          <ConfirmButton
                             variant="ghost"
                             label={u().isDisabled ? "Enable" : "Disable"}
+                            confirmLabel={u().isDisabled ? "Confirm Enable" : "Confirm Disable"}
                             busy={props.busy}
-                            onPress={() => props.onUpdatePolicy(u().id, u().name, u().isAdmin, !u().isDisabled)}
+                            onConfirm={() => props.onUpdatePolicy(u().id, u().name, u().isAdmin, !u().isDisabled)}
                           />
                         </If>
                         <Button
@@ -619,29 +575,13 @@ function UsersAndDevicesTab(props: {
                           }}
                         />
                         <If when={!isSelf(u())}>
-                          <If
-                            when={confirmDeleteUserId() === u().id}
-                            else={
-                              <Button
-                                variant="ghost"
-                                label="Delete"
-                                busy={props.busy}
-                                onPress={() => confirmDeleteUserId.set(u().id)}
-                              />
-                            }
-                          >
-                            <View class="flex-row items-center gap-1.5">
-                              <Button
-                                label="Confirm Delete"
-                                busy={props.busy}
-                                onPress={() => {
-                                  confirmDeleteUserId.set(null);
-                                  props.onDeleteUser(u().id, u().name);
-                                }}
-                              />
-                              <Button variant="ghost" label="Cancel" onPress={() => confirmDeleteUserId.set(null)} />
-                            </View>
-                          </If>
+                          <ConfirmButton
+                            variant="ghost"
+                            label="Delete"
+                            confirmLabel="Confirm Delete"
+                            busy={props.busy}
+                            onConfirm={() => props.onDeleteUser(u().id, u().name)}
+                          />
                         </If>
                       </View>
                     </View>
@@ -659,16 +599,25 @@ function UsersAndDevicesTab(props: {
                           <Button
                             variant="primary"
                             label="Set Password"
-                            busy={props.busy || !pwValue()}
+                            busy={props.busy}
+                            disabled={!pwValue()}
                             onPress={() => void submitPassword(u().id, u().name, false)}
+                          />
+                          <ConfirmButton
+                            variant="ghost"
+                            label="Clear Password"
+                            confirmLabel="Confirm Clear"
+                            busy={props.busy}
+                            onConfirm={() => void submitPassword(u().id, u().name, true)}
                           />
                           <Button
                             variant="ghost"
-                            label="Clear Password"
-                            busy={props.busy}
-                            onPress={() => void submitPassword(u().id, u().name, true)}
+                            label="Cancel"
+                            onPress={() => {
+                              pwValue.set("");
+                              pwUserId.set(null);
+                            }}
                           />
-                          <Button variant="ghost" label="Cancel" onPress={() => pwUserId.set(null)} />
                         </View>
                       </View>
                     </If>
@@ -678,9 +627,9 @@ function UsersAndDevicesTab(props: {
             </Each>
           )}
         </If>
-      </Group>
+      </CardGroup>
 
-      <Group title="Devices" detail={devicesRes() ? `${devicesRes()!.length} registered` : undefined}>
+      <CardGroup title="Devices" detail={devicesRes() ? `${devicesRes()!.length} registered` : undefined}>
         <If when={devicesRes.loading() && !devicesRes()}>
           <LoadingState label="Loading devices" />
         </If>
@@ -713,29 +662,13 @@ function UsersAndDevicesTab(props: {
                           {(user) => <Text class="text-xs text-muted-foreground">Last user: {user()}</Text>}
                         </If>
                       </View>
-                      <If
-                        when={confirmId() === d().id}
-                        else={
-                          <Button
-                            variant="ghost"
-                            label="Revoke"
-                            busy={props.busy}
-                            onPress={() => confirmId.set(d().id)}
-                          />
-                        }
-                      >
-                        <View class="flex-row items-center gap-1.5">
-                          <Button
-                            label="Confirm"
-                            busy={props.busy}
-                            onPress={() => {
-                              confirmId.set(null);
-                              props.onRevokeDevice(d().id);
-                            }}
-                          />
-                          <Button variant="ghost" label="Cancel" onPress={() => confirmId.set(null)} />
-                        </View>
-                      </If>
+                      <ConfirmButton
+                        variant="ghost"
+                        label="Revoke"
+                        confirmLabel="Confirm"
+                        busy={props.busy}
+                        onConfirm={() => props.onRevokeDevice(d().id)}
+                      />
                     </View>
                   </View>
                 )}
@@ -743,22 +676,23 @@ function UsersAndDevicesTab(props: {
             </If>
           )}
         </If>
-      </Group>
+      </CardGroup>
     </View>
   );
 }
 
-function LogsTab(props: { refreshTick: () => number }) {
-  const logsRes = resource(props.refreshTick, () => admin.logs());
+function LogsTab(props: { logsRes: Resource<AdminLogFile[]>; refreshTick: () => number }) {
+  const { logsRes } = props;
   const selected = signal<string | null>(null);
   const contentRes = resource(
-    () => (selected() ? `${selected()}:${props.refreshTick()}` : null),
-    () => (selected() ? admin.logContent(selected()!) : Promise.resolve("")),
+    () => (selected() ? { name: selected()!, tick: props.refreshTick() } : null),
+    async ({ name }) => ({ name, text: await admin.logContent(name) }),
   );
+  const currentContent = () => (contentRes()?.name === selected() ? contentRes()!.text : undefined);
 
   return (
     <View class="gap-6">
-      <Group title="Server Log Files" detail={logsRes() ? `${logsRes()!.length} files` : undefined}>
+      <CardGroup title="Server Log Files" detail={logsRes() ? `${logsRes()!.length} files` : undefined}>
         <If when={logsRes.loading() && !logsRes()}>
           <LoadingState label="Loading log files" />
         </If>
@@ -798,25 +732,23 @@ function LogsTab(props: { refreshTick: () => number }) {
             </If>
           )}
         </If>
-      </Group>
+      </CardGroup>
 
       <If when={selected()}>
         {(name) => (
-          <Group title={name()}>
-            <If when={contentRes.loading() && !contentRes()}>
+          <CardGroup title={name()}>
+            <If when={contentRes.loading() && currentContent() === undefined}>
               <LoadingState label="Loading log content" />
             </If>
-            <If when={contentRes.error()}>
+            <If when={!contentRes.loading() && contentRes.error()}>
               {(err) => <Text class="py-3 text-sm text-destructive">{errorText(err())}</Text>}
             </If>
-            <If when={contentRes()}>
-              {(text) => (
-                <Scroll class="max-h-[420px] py-3">
-                  <Text class="text-xs leading-relaxed text-foreground">{text()}</Text>
-                </Scroll>
-              )}
+            <If when={!contentRes.loading() && !contentRes.error() && currentContent() !== undefined}>
+              <Scroll class="max-h-[420px] py-3">
+                <Text class="text-xs leading-relaxed text-foreground">{currentContent()!}</Text>
+              </Scroll>
             </If>
-          </Group>
+          </CardGroup>
         )}
       </If>
     </View>
@@ -826,36 +758,40 @@ function LogsTab(props: { refreshTick: () => number }) {
 export function Admin() {
   const tab = signal<AdminTab>("overview");
   const refreshTick = signal(0);
-  const busy = signal(false);
-  const notice = signal("");
+  const visitedUsers = signal(false);
+  const visitedLogs = signal(false);
+  const action = createAction();
   const board = resource(refreshTick, () => admin.dashboard(25));
+  const usersRes = resource(
+    () => (visitedUsers() ? refreshTick() : null),
+    () => admin.users(),
+  );
+  const devicesRes = resource(
+    () => (visitedUsers() ? refreshTick() : null),
+    () => admin.devices(),
+  );
+  const logsRes = resource(
+    () => (visitedLogs() ? refreshTick() : null),
+    () => admin.logs(),
+  );
 
   const reload = () => refreshTick.update((n) => n + 1);
+  const selectTab = (next: AdminTab) => {
+    if (next === "users") visitedUsers.set(true);
+    if (next === "logs") visitedLogs.set(true);
+    tab.set(next);
+  };
 
   async function runAction(label: string, fn: () => Promise<void>): Promise<boolean> {
-    busy.set(true);
-    notice.set("");
-    try {
+    const result = await action.run(async () => {
       await fn();
-      notice.set(label);
+      if (action.disposed()) return false;
+      action.setNotice(label);
       reload();
       return true;
-    } catch (err) {
-      notice.set(errorText(err));
-      return false;
-    } finally {
-      busy.set(false);
-    }
+    });
+    return result === true;
   }
-
-  const adminTabs: { value: AdminTab; label: string }[] = [
-    { value: "overview", label: "Overview" },
-    { value: "tasks", label: "Tasks" },
-    { value: "libraries", label: "Libraries" },
-    { value: "users", label: "Users & Devices" },
-    { value: "logs", label: "Logs" },
-    { value: "plugins", label: "Plugins" },
-  ];
 
   return (
     <Page
@@ -863,14 +799,7 @@ export function Admin() {
       title="Admin"
       detail={board()?.capabilities.serverName}
       corner={<Button variant="ghost" icon="refresh" label="Refresh" onPress={reload} />}
-      tools={
-        <If
-          when={isCompact()}
-          else={<Segmented label="Admin section" options={adminTabs} value={tab()} onChange={tab.set} />}
-        >
-          <Select label="Admin section" options={adminTabs} value={tab()} onChange={tab.set} />
-        </If>
-      }
+      tools={<OptionSwitch label="Admin section" options={ADMIN_TABS} value={tab()} onChange={selectTab} />}
     >
       <If when={board.error()}>
         {(err) => <ErrorState title="Couldn't load admin dashboard" error={err()} onRetry={reload} />}
@@ -884,7 +813,7 @@ export function Admin() {
             class="gap-4 pb-10"
             style={{ maxWidth: 820 * scale() + pageInset() * 2, paddingHorizontal: pageInset() }}
           >
-            <If when={notice()}>{(msg) => <Notice text={msg()} />}</If>
+            <If when={action.notice()}>{(msg) => <Notice text={msg()} />}</If>
             <If
               when={data().capabilities.isAdmin}
               else={
@@ -897,7 +826,7 @@ export function Admin() {
               <If when={tab() === "overview"}>
                 <OverviewTab
                   data={data()}
-                  busy={busy()}
+                  busy={action.busy()}
                   onScanAll={() => void runAction("Library scan started.", () => admin.refreshLibraries())}
                   onRestart={() => void runAction("Server restart requested.", () => admin.restartServer())}
                   onShutdown={() => void runAction("Server shutdown requested.", () => admin.shutdownServer())}
@@ -907,7 +836,7 @@ export function Admin() {
               <If when={tab() === "tasks"}>
                 <TasksTab
                   tasks={data().tasks}
-                  busy={busy()}
+                  busy={action.busy()}
                   onStart={(id) => void runAction("Scheduled task started.", () => admin.startTask(id))}
                   onStop={(id) => void runAction("Stop requested for task.", () => admin.stopTask(id))}
                 />
@@ -915,14 +844,15 @@ export function Admin() {
               <If when={tab() === "libraries"}>
                 <LibrariesTab
                   data={data()}
-                  busy={busy()}
+                  busy={action.busy()}
                   onScanAll={() => void runAction("Library scan started.", () => admin.refreshLibraries())}
                 />
               </If>
               <If when={tab() === "users"}>
                 <UsersAndDevicesTab
-                  refreshTick={refreshTick}
-                  busy={busy()}
+                  usersRes={usersRes}
+                  devicesRes={devicesRes}
+                  busy={action.busy()}
                   onCreateUser={(name, password) =>
                     runAction(`Created user "${name}".`, async () => {
                       await admin.createUser(name, password);
@@ -946,7 +876,7 @@ export function Admin() {
                 />
               </If>
               <If when={tab() === "logs"}>
-                <LogsTab refreshTick={refreshTick} />
+                <LogsTab logsRes={logsRes} refreshTick={refreshTick} />
               </If>
               <If when={tab() === "plugins"}>
                 <PluginsTab data={data()} />

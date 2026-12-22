@@ -12,13 +12,37 @@ use serde::{Deserialize, Serialize};
 
 use crate::AuthResult;
 
+pub(crate) fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+pub(crate) fn deserialize_ticks_default<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<i64>::deserialize(deserializer)?
+        .and_then(|v| u64::try_from(v).ok())
+        .unwrap_or(0))
+}
+
+pub(crate) fn deserialize_opt_ticks<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<i64>::deserialize(deserializer)?.map(|v| u64::try_from(v).unwrap_or(0)))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct PublicSystemInfoDto {
     pub(crate) id: String,
     pub(crate) server_name: String,
     pub(crate) version: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) quick_connect_enabled: bool,
 }
 
@@ -77,11 +101,11 @@ impl From<AuthenticationResultDto> for AuthResult {
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct PublicUserDto {
     pub(crate) id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) primary_image_tag: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) has_password: bool,
 }
 
@@ -101,7 +125,7 @@ impl From<PublicUserDto> for PublicUser {
 pub(crate) struct QuickConnectDto {
     pub(crate) secret: String,
     pub(crate) code: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) authenticated: bool,
 }
 
@@ -118,11 +142,11 @@ impl From<QuickConnectDto> for QuickConnectState {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct ItemsEnvelopeDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) items: Vec<BaseItemDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) total_record_count: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) start_index: u32,
 }
 
@@ -130,9 +154,13 @@ pub(crate) struct ItemsEnvelopeDto {
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct BaseItemDto {
     pub(crate) id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
-    #[serde(rename = "Type", default)]
+    #[serde(
+        rename = "Type",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) item_type: String,
     #[serde(default)]
     pub(crate) collection_type: Option<String>,
@@ -146,11 +174,11 @@ pub(crate) struct BaseItemDto {
     pub(crate) index_number: Option<u32>,
     #[serde(default)]
     pub(crate) production_year: Option<u16>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_ticks")]
     pub(crate) run_time_ticks: Option<u64>,
     #[serde(default)]
     pub(crate) overview: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) taglines: Vec<String>,
     #[serde(default)]
     pub(crate) official_rating: Option<String>,
@@ -158,42 +186,42 @@ pub(crate) struct BaseItemDto {
     pub(crate) community_rating: Option<f32>,
     #[serde(default)]
     pub(crate) critic_rating: Option<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) genres: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) studios: Vec<NameGuidPairDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) people: Vec<PersonDto>,
     #[serde(default)]
     pub(crate) user_data: Option<UserDataDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) image_tags: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) backdrop_image_tags: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) media_streams: Vec<MediaStreamDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) chapters: Vec<ChapterDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) provider_ids: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) trickplay: BTreeMap<String, BTreeMap<String, TrickplayEntryDto>>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct TrickplayEntryDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) width: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) height: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) tile_width: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) tile_height: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) thumbnail_count: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) interval: u32,
 }
 
@@ -202,14 +230,14 @@ pub(crate) struct TrickplayEntryDto {
 pub(crate) struct ChapterDto {
     #[serde(default)]
     pub(crate) name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_ticks_default")]
     pub(crate) start_position_ticks: u64,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct NameGuidPairDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
 }
 
@@ -217,11 +245,15 @@ pub(crate) struct NameGuidPairDto {
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct PersonDto {
     pub(crate) id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) role: Option<String>,
-    #[serde(rename = "Type", default)]
+    #[serde(
+        rename = "Type",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) person_type: String,
     #[serde(default)]
     pub(crate) primary_image_tag: Option<String>,
@@ -230,11 +262,11 @@ pub(crate) struct PersonDto {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct UserDataDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_ticks_default")]
     pub(crate) playback_position_ticks: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) played: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) is_favorite: bool,
     #[serde(default)]
     pub(crate) unplayed_item_count: Option<u32>,
@@ -243,18 +275,22 @@ pub(crate) struct UserDataDto {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct MediaSegmentsEnvelopeDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) items: Vec<MediaSegmentDto>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct MediaSegmentDto {
-    #[serde(rename = "Type", default)]
+    #[serde(
+        rename = "Type",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) segment_type: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_ticks_default")]
     pub(crate) start_ticks: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_ticks_default")]
     pub(crate) end_ticks: u64,
 }
 
@@ -279,9 +315,13 @@ impl From<MediaSegmentDto> for MediaSegment {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct MediaStreamDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) index: u32,
-    #[serde(rename = "Type", default)]
+    #[serde(
+        rename = "Type",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) stream_type: String,
     #[serde(default)]
     pub(crate) display_title: Option<String>,
@@ -289,10 +329,47 @@ pub(crate) struct MediaStreamDto {
     pub(crate) language: Option<String>,
     #[serde(default)]
     pub(crate) codec: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) is_default: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) is_external: bool,
+}
+
+fn parse_media_streams(streams: Vec<MediaStreamDto>) -> (Vec<TrackInfo>, Vec<TrackInfo>) {
+    let mut audio_tracks = Vec::new();
+    let mut subtitle_tracks = Vec::new();
+    for stream in streams {
+        let track = TrackInfo {
+            index: stream.index,
+            title: stream
+                .display_title
+                .or_else(|| stream.language.clone())
+                .unwrap_or_else(|| format!("Track {}", stream.index)),
+            language: stream.language,
+            codec: stream.codec.unwrap_or_else(|| "unknown".to_owned()),
+            is_default: stream.is_default,
+        };
+        match stream.stream_type.as_str() {
+            "Audio" => audio_tracks.push(track),
+            "Subtitle" => subtitle_tracks.push(track),
+            _ => {}
+        }
+    }
+    (audio_tracks, subtitle_tracks)
+}
+
+fn parse_chapters(chapters: Vec<ChapterDto>) -> Vec<ChapterInfo> {
+    chapters
+        .into_iter()
+        .enumerate()
+        .map(|(idx, ch)| ChapterInfo {
+            name: ch
+                .name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("Chapter {}", idx + 1)),
+            start_ms: ticks_to_ms(ch.start_position_ticks),
+        })
+        .collect()
 }
 
 impl BaseItemDto {
@@ -371,42 +448,13 @@ impl BaseItemDto {
     }
 
     pub(crate) fn into_item_detail(mut self) -> ItemDetail {
-        let mut audio_tracks = Vec::new();
-        let mut subtitle_tracks = Vec::new();
-        for stream in std::mem::take(&mut self.media_streams) {
-            let track = TrackInfo {
-                index: stream.index,
-                title: stream
-                    .display_title
-                    .or_else(|| stream.language.clone())
-                    .unwrap_or_else(|| format!("Track {}", stream.index)),
-                language: stream.language,
-                codec: stream.codec.unwrap_or_else(|| "unknown".to_owned()),
-                is_default: stream.is_default,
-            };
-            match stream.stream_type.as_str() {
-                "Audio" => audio_tracks.push(track),
-                "Subtitle" => subtitle_tracks.push(track),
-                _ => {}
-            }
-        }
+        let (audio_tracks, subtitle_tracks) =
+            parse_media_streams(std::mem::take(&mut self.media_streams));
         let overview = self.overview.clone();
         let tagline = std::mem::take(&mut self.taglines).into_iter().next();
         let official_rating = std::mem::take(&mut self.official_rating);
         let community_rating = self.community_rating;
-        let critic_rating = self.critic_rating.and_then(|score| {
-            if score.is_finite() && (0.0..=100.0).contains(&score) {
-                #[expect(
-                    clippy::as_conversions,
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "clamped finite 0..=100 critic score to u8"
-                )]
-                Some(score.round() as u8)
-            } else {
-                None
-            }
-        });
+        let critic_rating = self.critic_rating.and_then(finsh_core::clamp_score_0_100);
         let genres = std::mem::take(&mut self.genres);
         let studios = std::mem::take(&mut self.studios)
             .into_iter()
@@ -426,17 +474,7 @@ impl BaseItemDto {
                 primary_image_tag: p.primary_image_tag,
             })
             .collect();
-        let chapters = std::mem::take(&mut self.chapters)
-            .into_iter()
-            .enumerate()
-            .map(|(idx, ch)| ChapterInfo {
-                name: ch
-                    .name
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| format!("Chapter {}", idx + 1)),
-                start_ms: ticks_to_ms(ch.start_position_ticks),
-            })
-            .collect();
+        let chapters = parse_chapters(std::mem::take(&mut self.chapters));
         let provider_ids = std::mem::take(&mut self.provider_ids);
         let trickplay = pick_trickplay(std::mem::take(&mut self.trickplay));
         let item = self.into_media_item();
@@ -657,9 +695,9 @@ impl<'a> PlaybackInfoRequestDto<'a> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct PlaybackInfoResponseDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) play_session_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) media_sources: Vec<MediaSourceInfoDto>,
 }
 
@@ -669,18 +707,58 @@ pub(crate) struct MediaSourceInfoDto {
     pub(crate) id: String,
     #[serde(default)]
     pub(crate) container: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_ticks")]
     pub(crate) run_time_ticks: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) supports_direct_play: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) supports_direct_stream: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) requires_opening: bool,
     #[serde(default)]
     pub(crate) transcoding_url: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) media_streams: Vec<MediaStreamDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) chapters: Vec<ChapterDto>,
+}
+
+fn url_origin(url: &str) -> Option<&str> {
+    let scheme_end = url.find("://")?;
+    let after_scheme = scheme_end + 3;
+    let rest = url.get(after_scheme..)?;
+    let auth_len = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if auth_len == 0 {
+        return None;
+    }
+    url.get(..after_scheme + auth_len)
+}
+
+fn resolve_transcoding_url(base_url: &str, transcode_path: &str) -> Option<String> {
+    if transcode_path.is_empty()
+        || transcode_path
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    if transcode_path.starts_with('/') && !transcode_path.starts_with("//") {
+        return Some(format!("{base_url}{transcode_path}"));
+    }
+    if transcode_path.starts_with("http://") || transcode_path.starts_with("https://") {
+        let expected = url_origin(base_url)?;
+        let actual = url_origin(transcode_path)?;
+        if expected.eq_ignore_ascii_case(actual) {
+            return Some(transcode_path.to_owned());
+        }
+    }
+    None
+}
+
+fn sanitize_container(container: Option<&str>) -> &str {
+    container
+        .filter(|ext| !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or("mp4")
 }
 
 impl PlaybackInfoResponseDto {
@@ -694,43 +772,41 @@ impl PlaybackInfoResponseDto {
         })
     }
 
+    pub(crate) fn needs_live_stream_open(&self) -> bool {
+        self.media_sources
+            .first()
+            .is_some_and(|source| source.requires_opening)
+    }
+
     pub(crate) fn into_plan(
         self,
         server: &ServerProfile,
         access_token: &str,
         item_id: &ItemId,
-        chapters: Vec<ChapterInfo>,
     ) -> Option<PlaybackPlan> {
         let source = self.media_sources.into_iter().next()?;
+        let encoded_item_id = urlencoding::encode(&item_id.0);
         let (play_method, stream_url) = if source.supports_direct_play {
-            let ext = source.container.as_deref().unwrap_or("mp4");
+            let ext = sanitize_container(source.container.as_deref());
             let url = format!(
-                "{}/Videos/{}/stream.{ext}?Static=true&mediaSourceId={}&api_key={}",
+                "{}/Videos/{encoded_item_id}/stream.{ext}?Static=true&mediaSourceId={}&api_key={}",
                 server.base_url,
-                item_id.0,
                 urlencoding::encode(&source.id),
                 urlencoding::encode(access_token)
             );
             (PlayMethod::DirectPlay, url)
-        } else if let Some(transcode_path) = source.transcoding_url {
+        } else if let Some(transcode_path) = source.transcoding_url.filter(|s| !s.is_empty()) {
             let method = if source.supports_direct_stream {
                 PlayMethod::DirectStream
             } else {
                 PlayMethod::Transcode
             };
-            let url = if transcode_path.starts_with("http://")
-                || transcode_path.starts_with("https://")
-            {
-                transcode_path
-            } else {
-                format!("{}{transcode_path}", server.base_url)
-            };
+            let url = resolve_transcoding_url(&server.base_url, &transcode_path)?;
             (method, url)
         } else {
             let url = format!(
-                "{}/Videos/{}/master.m3u8?mediaSourceId={}&playSessionId={}&api_key={}",
+                "{}/Videos/{encoded_item_id}/master.m3u8?mediaSourceId={}&playSessionId={}&api_key={}",
                 server.base_url,
-                item_id.0,
                 urlencoding::encode(&source.id),
                 urlencoding::encode(&self.play_session_id),
                 urlencoding::encode(access_token)
@@ -738,42 +814,8 @@ impl PlaybackInfoResponseDto {
             (PlayMethod::Transcode, url)
         };
 
-        let mut audio_tracks = Vec::new();
-        let mut subtitle_tracks = Vec::new();
-        for stream in source.media_streams {
-            let track = TrackInfo {
-                index: stream.index,
-                title: stream
-                    .display_title
-                    .or_else(|| stream.language.clone())
-                    .unwrap_or_else(|| format!("Track {}", stream.index)),
-                language: stream.language,
-                codec: stream.codec.unwrap_or_else(|| "unknown".to_owned()),
-                is_default: stream.is_default,
-            };
-            match stream.stream_type.as_str() {
-                "Audio" => audio_tracks.push(track),
-                "Subtitle" => subtitle_tracks.push(track),
-                _ => {}
-            }
-        }
-
-        let resolved_chapters = if chapters.is_empty() {
-            source
-                .chapters
-                .into_iter()
-                .enumerate()
-                .map(|(idx, ch)| ChapterInfo {
-                    name: ch
-                        .name
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| format!("Chapter {}", idx + 1)),
-                    start_ms: ticks_to_ms(ch.start_position_ticks),
-                })
-                .collect()
-        } else {
-            chapters
-        };
+        let (audio_tracks, subtitle_tracks) = parse_media_streams(source.media_streams);
+        let resolved_chapters = parse_chapters(source.chapters);
 
         Some(PlaybackPlan {
             item_id: item_id.clone(),
@@ -787,6 +829,21 @@ impl PlaybackInfoResponseDto {
             chapters: resolved_chapters,
         })
     }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct CreatePlaylistReq<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) ids: Vec<&'a str>,
+    pub(crate) user_id: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct CreatePlaylistResp {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub(crate) id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -893,9 +950,7 @@ mod tests {
             }]
         }"#;
         let direct: PlaybackInfoResponseDto = serde_json::from_str(direct_json).expect("direct");
-        let plan = direct
-            .into_plan(&server, "tok", &item_id, vec![])
-            .expect("plan");
+        let plan = direct.into_plan(&server, "tok", &item_id).expect("plan");
         assert_eq!(plan.play_method, PlayMethod::DirectPlay);
         assert_eq!(
             plan.stream_url,
@@ -916,13 +971,96 @@ mod tests {
         }"#;
         let transcode: PlaybackInfoResponseDto =
             serde_json::from_str(transcode_json).expect("transcode");
-        let transcode_plan = transcode
-            .into_plan(&server, "tok", &item_id, vec![])
-            .expect("plan");
+        let transcode_plan = transcode.into_plan(&server, "tok", &item_id).expect("plan");
         assert_eq!(transcode_plan.play_method, PlayMethod::Transcode);
         assert_eq!(
             transcode_plan.stream_url,
             "https://jf.local/videos/mov-1/master.m3u8?PlaySessionId=ps-2"
         );
+    }
+
+    #[test]
+    fn rejects_cross_origin_transcoding_url_and_sanitizes_container() {
+        let server = ServerProfile::new("s1", "Home", "https://jf.local:8096").expect("valid");
+        let item_id = ItemId("mov/1".to_owned());
+
+        let evil_json = r#"{
+            "PlaySessionId": "ps-evil",
+            "MediaSources": [{
+                "Id": "ms-1",
+                "SupportsDirectPlay": false,
+                "TranscodingUrl": "https://evil.example/stream.m3u8"
+            }]
+        }"#;
+        let evil: PlaybackInfoResponseDto = serde_json::from_str(evil_json).expect("evil");
+        assert!(evil.into_plan(&server, "tok", &item_id).is_none());
+
+        let proto_rel_json = r#"{
+            "PlaySessionId": "ps-rel",
+            "MediaSources": [{
+                "Id": "ms-1",
+                "SupportsDirectPlay": false,
+                "TranscodingUrl": "//evil.example/stream.m3u8"
+            }]
+        }"#;
+        let proto_rel: PlaybackInfoResponseDto =
+            serde_json::from_str(proto_rel_json).expect("proto_rel");
+        assert!(proto_rel.into_plan(&server, "tok", &item_id).is_none());
+
+        let same_origin_json = r#"{
+            "PlaySessionId": "ps-ok",
+            "MediaSources": [{
+                "Id": "ms-1",
+                "SupportsDirectPlay": false,
+                "TranscodingUrl": "https://jf.local:8096/videos/mov/master.m3u8"
+            }]
+        }"#;
+        let same_origin: PlaybackInfoResponseDto =
+            serde_json::from_str(same_origin_json).expect("same_origin");
+        assert_eq!(
+            same_origin
+                .into_plan(&server, "tok", &item_id)
+                .expect("plan")
+                .stream_url,
+            "https://jf.local:8096/videos/mov/master.m3u8"
+        );
+
+        let weird_container_json = r#"{
+            "PlaySessionId": "ps-c",
+            "MediaSources": [{
+                "Id": "ms-1",
+                "Container": "mp4?evil=1",
+                "SupportsDirectPlay": true
+            }]
+        }"#;
+        let weird: PlaybackInfoResponseDto =
+            serde_json::from_str(weird_container_json).expect("weird");
+        let plan = weird.into_plan(&server, "tok", &item_id).expect("plan");
+        assert_eq!(
+            plan.stream_url,
+            "https://jf.local:8096/Videos/mov%2F1/stream.mp4?Static=true&mediaSourceId=ms-1&api_key=tok"
+        );
+    }
+
+    #[test]
+    fn handles_null_fields_and_negative_ticks() {
+        let json = r#"{
+            "Id": "item-1",
+            "Name": null,
+            "Type": null,
+            "RunTimeTicks": -500,
+            "Genres": null,
+            "ImageTags": null,
+            "BackdropImageTags": null,
+            "MediaStreams": null,
+            "Chapters": [{ "Name": null, "StartPositionTicks": -100 }],
+            "UserData": { "PlaybackPositionTicks": -200, "Played": null, "IsFavorite": null }
+        }"#;
+        let dto: BaseItemDto = serde_json::from_str(json).expect("tolerates nulls and neg ticks");
+        let detail = dto.into_item_detail();
+        assert_eq!(detail.item.runtime_ms, Some(0));
+        assert_eq!(detail.item.resume_ms, 0);
+        assert_eq!(detail.chapters.len(), 1);
+        assert_eq!(detail.chapters[0].start_ms, 0);
     }
 }

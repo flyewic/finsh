@@ -1,17 +1,15 @@
-//! Media player abstraction, device profile builders, mock player, and `libmpv` backend.
+//! Media player abstraction, device profile builders, mock player, and zero-FFI external `mpv` IPC launcher.
 
 #[cfg(not(target_arch = "wasm32"))]
-mod mpv;
-#[cfg(not(target_arch = "wasm32"))]
-mod mpv_ffi;
+mod external_mpv;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use mpv::{MpvEngine, MpvEvent, is_mpv_available};
+pub use external_mpv::{ExternalMpv, ExternalMpvStatus, is_external_mpv_available};
 
-/// On `wasm32`, `libmpv` is never available.
+/// On `wasm32`, out-of-process `mpv` is never available.
 #[cfg(target_arch = "wasm32")]
 #[must_use]
-pub fn is_mpv_available() -> bool {
+pub fn is_external_mpv_available() -> bool {
     false
 }
 

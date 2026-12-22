@@ -1,13 +1,14 @@
-import { keymap, Scroll, Text, View } from "nsh";
-import { currentSection, mode, openAccounts, openSection, otherAccounts, sameSection, swapTo, username } from "../store";
+import { keymap, safeArea, Scroll, Text, View } from "nsh";
+import { currentSection, openAccounts, openSection, sameSection } from "../store";
 import { SIDEBAR_WIDTH } from "../theme";
 import { Avatar } from "../ui/Avatar";
 import { focusRing } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import { openPalette } from "./Palette";
-import { adminLinks, collections, discoverLinks, favorites, home, linkKey, type SectionLink, settings, useLibraryLinks } from "./sections";
-import { WindowBar } from "./WindowBar";
 import { Press } from "../ui/Press";
+import { QuickAccounts } from "./AccountButton";
+import { openPalette } from "./Palette";
+import { accountDisplayName, activeAvatarUrl, linkKey, type SectionLink, settings, useSectionGroups } from "./sections";
+import { WindowBar } from "./WindowBar";
 
 /** How many accounts are one press away. The rest are behind the account row. */
 const QUICK_ACCOUNTS = 2;
@@ -34,14 +35,18 @@ function NavRow(props: { link: SectionLink }) {
 }
 
 export function Sidebar() {
-  const libraries = useLibraryLinks();
-  const name = () => (mode() === "demo" ? "Demo Preview" : username());
+  const sections = useSectionGroups();
   return (
     <View
       testID="sidebar"
       role="navigation"
       class="border-r border-sidebar-border bg-sidebar"
-      style={{ width: SIDEBAR_WIDTH, paddingTop: "env(safe-area-inset-top)", paddingLeft: "env(safe-area-inset-left)" }}
+      style={{
+        width: safeArea().left + SIDEBAR_WIDTH,
+        paddingTop: "env(safe-area-inset-top)",
+        paddingLeft: "env(safe-area-inset-left)",
+        paddingBottom: "env(safe-area-inset-bottom)",
+      }}
     >
       <WindowBar class="px-5">
         <Text class="text-base font-bold text-foreground-strong">Finsh</Text>
@@ -58,36 +63,24 @@ export function Sidebar() {
         </Press>
       </View>
       <Scroll class="flex-1" contentClass="gap-0.5 px-2 py-2">
-        <Each of={[home, favorites, collections, ...discoverLinks()]} key={linkKey}>
+        <Each of={sections().primary} key={linkKey}>
           {(link) => <NavRow link={link()} />}
         </Each>
-        <If when={libraries().length > 0}>
+        <If when={sections().libraries.length > 0}>
           <Text class="px-3 pb-1 pt-4 text-xs font-semibold text-muted-foreground">Libraries</Text>
         </If>
-        <Each of={libraries()} key={linkKey}>
+        <Each of={sections().libraries} key={linkKey}>
           {(link) => <NavRow link={link()} />}
         </Each>
-        <If when={adminLinks().length > 0}>
+        <If when={sections().server.length > 0}>
           <Text class="px-3 pb-1 pt-4 text-xs font-semibold text-muted-foreground">Server</Text>
-          <Each of={adminLinks()} key={linkKey}>
+          <Each of={sections().server} key={linkKey}>
             {(link) => <NavRow link={link()} />}
           </Each>
         </If>
       </Scroll>
       <View class="border-t border-sidebar-border p-2">
-        <Each of={otherAccounts().slice(0, QUICK_ACCOUNTS)} key={(saved) => saved.id}>
-          {(saved, index) => (
-            <Press accessibilityLabel={`Switch to ${saved().name}`} onPress={() => void swapTo(saved())} class={row}>
-              <Avatar name={saved().name} url={saved().avatarUrl} size={24} class="opacity-70 group-hover:opacity-100" />
-              <Text class="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground group-hover:text-foreground">
-                {saved().name}
-              </Text>
-              <If when={index() === 0}>
-                <Text class="text-xs text-muted-foreground">{keymap.label("mod+shift+p")}</Text>
-              </If>
-            </Press>
-          )}
-        </Each>
+        <QuickAccounts max={QUICK_ACCOUNTS} rowClass={row} />
         <View class="flex-row items-center gap-1">
           <Press
             accessibilityLabel="Switch Account"
@@ -95,8 +88,8 @@ export function Sidebar() {
             onPress={() => openAccounts()}
             class={`${row} h-12 min-w-0 flex-1 pointer-fine:h-11`}
           >
-            <Avatar name={name()} size={24} />
-            <Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{name()}</Text>
+            <Avatar name={accountDisplayName()} url={activeAvatarUrl()} size={24} />
+            <Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{accountDisplayName()}</Text>
           </Press>
           <Press
             accessibilityLabel="Settings"

@@ -14,6 +14,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::process::{Command, Stdio};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
 use base64::Engine as _;
@@ -35,6 +37,8 @@ const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
 #[cfg(not(target_arch = "wasm32"))]
 const VAULT_AAD: &[u8] = b"finsh secrets vault v1";
+#[cfg(not(target_arch = "wasm32"))]
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Maximum accepted secret value length in bytes (16 KiB).
 pub const MAX_SECRET_LEN: usize = 16 * 1024;
@@ -179,10 +183,6 @@ pub struct EncryptedVault {
     payload: VaultPayload,
 }
 
-/// Backward-compatible alias for [`EncryptedVault`].
-#[cfg(not(target_arch = "wasm32"))]
-pub type FileVault = EncryptedVault;
-
 #[cfg(not(target_arch = "wasm32"))]
 impl fmt::Debug for EncryptedVault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -210,7 +210,20 @@ impl EncryptedVault {
     ///
     /// Returns [`VaultError`] if the master key cannot be resolved or `path` cannot be decrypted.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, VaultError> {
-        let path = path.as_ref();
+        Self::open_inner(path.as_ref(), KeyringMode::Enabled)
+    }
+
+    /// Opens or initializes an encrypted vault at `path`, resolving the master key from
+    /// `$FINSH_VAULT_KEY` or a `0600` sibling `vault.key` file without accessing the OS keyring.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] if the master key cannot be resolved or `path` cannot be decrypted.
+    pub fn open_with_file_key(path: impl AsRef<Path>) -> Result<Self, VaultError> {
+        Self::open_inner(path.as_ref(), KeyringMode::Disabled)
+    }
+
+    fn open_inner(path: &Path, keyring: KeyringMode) -> Result<Self, VaultError> {
         let existing_bytes = read_if_exists(path)?;
         let key_path = path.with_extension("key");
         let init = if existing_bytes.is_some() {
@@ -218,7 +231,7 @@ impl EncryptedVault {
         } else {
             KeyInitMode::CreateIfMissing
         };
-        let key = load_or_create_master_key(&key_path, init)?;
+        let key = load_or_create_master_key(&key_path, init, keyring)?;
         let payload = match existing_bytes {
             Some(bytes) => decrypt_payload(&key, &bytes)?,
             None => VaultPayload::default(),
@@ -254,25 +267,41 @@ impl EncryptedVault {
         if !legacy_path.exists() {
             return Ok(0);
         }
-        let raw = fs::read_to_string(legacy_path)
+        let mut raw = fs::read_to_string(legacy_path)
             .map_err(|err| VaultError::Backend(format!("read {}: {err}", legacy_path.display())))?;
-        let map: BTreeMap<String, String> = serde_json::from_str(&raw).map_err(|err| {
-            VaultError::Backend(format!("parse {}: {err}", legacy_path.display()))
-        })?;
-        let count = map.len();
-        for (k, v) in map {
+        let parsed = serde_json::from_str::<BTreeMap<String, String>>(&raw)
+            .map_err(|err| VaultError::Backend(format!("parse {}: {err}", legacy_path.display())));
+        raw.zeroize();
+        let map = parsed?;
+        let mut migrated = 0_usize;
+        for (k, mut v) in map {
             if validate_entry(&k, &v).is_ok() {
-                self.payload
-                    .entries
-                    .entry(k)
-                    .or_insert_with(|| SecretValue::new(v));
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    self.payload.entries.entry(k)
+                {
+                    slot.insert(SecretValue::new(v));
+                    migrated += 1;
+                } else {
+                    v.zeroize();
+                }
+            } else {
+                v.zeroize();
             }
         }
-        if count > 0 {
+        if migrated > 0 {
             self.persist()?;
         }
-        drop(fs::remove_file(legacy_path));
-        Ok(count)
+        match fs::remove_file(legacy_path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(VaultError::Backend(format!(
+                    "remove {}: {err}",
+                    legacy_path.display()
+                )));
+            }
+        }
+        Ok(migrated)
     }
 
     /// Seals one secret blob with this vault's master key using `name` as AEAD associated data.
@@ -443,14 +472,31 @@ enum KeyInitMode {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyringMode {
+    Enabled,
+    Disabled,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn load_or_create_master_key(
     key_path: &Path,
     init: KeyInitMode,
+    keyring: KeyringMode,
 ) -> Result<[u8; KEY_LEN], VaultError> {
-    if let Ok(env_val) = std::env::var("FINSH_VAULT_KEY")
-        && !env_val.trim().is_empty()
+    if let Ok(mut env_val) = std::env::var("FINSH_VAULT_KEY") {
+        let trimmed = env_val.trim();
+        if !trimmed.is_empty() {
+            let res = decode_key_str(trimmed);
+            env_val.zeroize();
+            return res;
+        }
+        env_val.zeroize();
+    }
+    if keyring == KeyringMode::Enabled
+        && let Some(keyring_key) = try_keyring_lookup()
     {
-        return decode_key_str(env_val.trim());
+        return Ok(keyring_key);
     }
     if key_path.exists() {
         let mut raw = fs::read_to_string(key_path)
@@ -459,12 +505,9 @@ fn load_or_create_master_key(
         raw.zeroize();
         return res;
     }
-    if let Some(keyring_key) = try_keyring_lookup() {
-        return Ok(keyring_key);
-    }
     if init == KeyInitMode::RequireExisting {
         return Err(VaultError::InvalidKey(format!(
-            "vault exists but master key could not be loaded from keyring, FINSH_VAULT_KEY, or {}",
+            "vault exists but master key could not be loaded from FINSH_VAULT_KEY, keyring, or {}",
             key_path.display()
         )));
     }
@@ -472,7 +515,7 @@ fn load_or_create_master_key(
     let mut key = [0_u8; KEY_LEN];
     OsRng.fill_bytes(&mut key);
     let mut encoded = encode_hex(&key);
-    if try_keyring_store(&encoded) {
+    if keyring == KeyringMode::Enabled && try_keyring_store(&encoded) {
         encoded.zeroize();
         return Ok(key);
     }
@@ -490,11 +533,19 @@ fn decode_key_str(encoded: &str) -> Result<[u8; KEY_LEN], VaultError> {
     {
         return Ok(key);
     }
-    let raw = BASE64
+    let mut raw = BASE64
         .decode(encoded)
         .map_err(|err| VaultError::InvalidKey(format!("expected 64 hex or base64 key: {err}")))?;
-    raw.try_into()
-        .map_err(|_raw| VaultError::InvalidKey(format!("expected {KEY_LEN} key bytes")))
+    if raw.len() != KEY_LEN {
+        raw.zeroize();
+        return Err(VaultError::InvalidKey(format!(
+            "expected {KEY_LEN} key bytes"
+        )));
+    }
+    let mut key = [0_u8; KEY_LEN];
+    key.copy_from_slice(&raw);
+    raw.zeroize();
+    Ok(key)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -569,6 +620,9 @@ fn try_keyring_store(encoded_key: &str) -> bool {
     if let Some(mut stdin) = child.stdin.take()
         && stdin.write_all(encoded_key.as_bytes()).is_err()
     {
+        drop(stdin);
+        drop(child.kill());
+        drop(child.wait());
         return false;
     }
     child.wait().is_ok_and(|s| s.success())
@@ -618,10 +672,15 @@ fn try_keyring_store(encoded_key: &str) -> bool {
         return false;
     };
     if let Some(mut stdin) = child.stdin.take() {
-        let cmd = format!(
+        let mut cmd = format!(
             "add-generic-password -U -s dev.finsh.app -a vault-master-key -w {encoded_key}\n"
         );
-        if stdin.write_all(cmd.as_bytes()).is_err() {
+        let write_res = stdin.write_all(cmd.as_bytes());
+        cmd.zeroize();
+        if write_res.is_err() {
+            drop(stdin);
+            drop(child.kill());
+            drop(child.wait());
             return false;
         }
     }
@@ -653,10 +712,16 @@ fn write_atomic_secure(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
             .map_err(|err| VaultError::Backend(format!("mkdir {}: {err}", parent.display())))?;
     }
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("vault");
-    let tmp = path.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
     write_restricted(&tmp, bytes)?;
-    fs::rename(&tmp, path)
-        .map_err(|err| VaultError::Backend(format!("rename {}: {err}", path.display())))?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        drop(fs::remove_file(&tmp));
+        return Err(VaultError::Backend(format!(
+            "rename {}: {err}",
+            path.display()
+        )));
+    }
     Ok(())
 }
 
@@ -666,25 +731,46 @@ fn write_restricted(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
     let mut file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .write(true)
         .mode(0o600)
         .open(path)
         .map_err(|err| VaultError::Backend(format!("open {}: {err}", path.display())))?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|err| VaultError::Backend(format!("chmod {}: {err}", path.display())))?;
-    file.write_all(bytes)
-        .map_err(|err| VaultError::Backend(format!("write {}: {err}", path.display())))?;
-    file.sync_all()
-        .map_err(|err| VaultError::Backend(format!("sync {}: {err}", path.display())))?;
-    Ok(())
+    let res = (|| {
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|err| VaultError::Backend(format!("chmod {}: {err}", path.display())))?;
+        file.write_all(bytes)
+            .map_err(|err| VaultError::Backend(format!("write {}: {err}", path.display())))?;
+        file.sync_all()
+            .map_err(|err| VaultError::Backend(format!("sync {}: {err}", path.display())))
+    })();
+    if res.is_err() {
+        drop(file);
+        drop(fs::remove_file(path));
+    }
+    res
 }
 
 #[cfg(all(not(unix), not(target_arch = "wasm32")))]
 fn write_restricted(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
-    fs::write(path, bytes)
-        .map_err(|err| VaultError::Backend(format!("write {}: {err}", path.display())))
+    use std::io::Write as _;
+
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|err| VaultError::Backend(format!("open {}: {err}", path.display())))?;
+    let res = (|| {
+        file.write_all(bytes)
+            .map_err(|err| VaultError::Backend(format!("write {}: {err}", path.display())))?;
+        file.sync_all()
+            .map_err(|err| VaultError::Backend(format!("sync {}: {err}", path.display())))
+    })();
+    if res.is_err() {
+        drop(file);
+        drop(fs::remove_file(path));
+    }
+    res
 }
 
 #[cfg(test)]

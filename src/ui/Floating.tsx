@@ -1,4 +1,4 @@
-import { type JSX, platform, signal, View, windowSize } from "nsh";
+import { computed, type JSX, platform, signal, View, windowSize } from "nsh";
 import type { Box } from "../focus";
 import { type Edge, place, type Side } from "./place";
 
@@ -23,12 +23,20 @@ export function Floating(props: {
   children: JSX.Element;
 }) {
   const size = signal<{ width: number; height: number } | null>(null);
-  const box = () =>
+  const box = computed(() =>
     place(props.anchor, { width: size()?.width ?? 0, height: props.height ?? size()?.height ?? 0 }, windowSize(), {
       side: props.side,
       align: props.align,
       gap: props.gap,
-    });
+    }),
+  );
+  const maxHeight = computed(() => {
+    const room = windowSize().height;
+    if (props.side === "left" || props.side === "right") return Math.max(0, room - 16);
+    const above = props.anchor.y - props.gap - 8;
+    const below = room - 8 - (props.anchor.y + props.anchor.height + props.gap);
+    return Math.max(0, Math.max(above, below));
+  });
   return (
     <View
       class={`absolute ${props.class}`}
@@ -41,8 +49,9 @@ export function Floating(props: {
         left: box().x,
         top: box().y,
         minWidth: props.minWidth,
-        maxWidth: windowSize().width - 16,
+        maxWidth: Math.max(0, windowSize().width - 16),
         height: props.height === undefined ? undefined : box().height,
+        maxHeight: props.height === undefined ? maxHeight() : undefined,
         // Its place depends on its size, known after the first layout.
         opacity: size() ? 1 : 0,
       }}

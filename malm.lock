@@ -1,0 +1,65 @@
+version = 1
+
+[packages."tool:gcc"]
+name = "gcc"
+kind = "tool"
+backend = "nix"
+requested = "latest"
+resolved_version = "16.2.0"
+
+[packages."tool:gcc".backend_data]
+attr = "gcc16"
+commit = "55ba7f49ef2962b42cbd126522b7df5f95037679"
+
+[packages."tool:gcc".backend_data.platforms.aarch64-darwin]
+attr = "gcc16"
+commit = "c27cdad491a991b11ed731760aa2ef8db0cb0410"
+outputs = ["out"]
+store_paths = ["/nix/store/z3zd0lklg2b8705zmx11cq35crddbpj4-gcc-wrapper-16.2.0"]
+
+[packages."tool:gcc".backend_data.platforms.aarch64-linux]
+attr = "gcc16"
+commit = "55ba7f49ef2962b42cbd126522b7df5f95037679"
+outputs = ["out"]
+store_paths = ["/nix/store/g6c5l2hbn3zj1blch1bwfz0rp1dwb31w-gcc-wrapper-16.2.0"]
+
+[packages."tool:gcc".backend_data.platforms.x86_64-linux]
+attr = "gcc16"
+commit = "55ba7f49ef2962b42cbd126522b7df5f95037679"
+outputs = ["out"]
+store_paths = ["/nix/store/knjm34wzxs05a7pn0jbha4xxalbi3pb9-gcc-wrapper-16.2.0"]
+
+[packages."tool:pkg-config"]
+name = "pkg-config"
+kind = "tool"
+backend = "nix"
+requested = "latest"
+resolved_version = "0.29.2"
+
+[packages."tool:pkg-config".backend_data]
+attr = "pkg-config"
+commit = "ee09932cedcef15aaf476f9343d1dea2cb77e261"
+
+[packages."tool:pkg-config".backend_data.platforms.aarch64-darwin]
+attr = "pkg-config"
+commit = "ee09932cedcef15aaf476f9343d1dea2cb77e261"
+outputs = ["out"]
+store_paths = ["/nix/store/hygaaqwk9ylklp0ybwppqhw75nz8ya41-pkg-config-wrapper-0.29.2"]
+
+[packages."tool:pkg-config".backend_data.platforms.aarch64-linux]
+attr = "pkg-config"
+commit = "ee09932cedcef15aaf476f9343d1dea2cb77e261"
+outputs = ["out"]
+store_paths = ["/nix/store/lbiigi8qbp7mzf1lpr7p982l1kyf01ql-pkg-config-wrapper-0.29.2"]
+
+[packages."tool:pkg-config".backend_data.platforms.x86_64-darwin]
+attr = "pkg-config"
+commit = "ee09932cedcef15aaf476f9343d1dea2cb77e261"
+outputs = ["out"]
+store_paths = ["/nix/store/vknadizq0q5kffvx6y4379p9gdry9zq3-pkg-config-wrapper-0.29.2"]
+
+[packages."tool:pkg-config".backend_data.platforms.x86_64-linux]
+attr = "pkg-config"
+commit = "ee09932cedcef15aaf476f9343d1dea2cb77e261"
+outputs = ["out"]
+store_paths = ["/nix/store/8vdiwpbh0g4avsd6x5v4s0di32vcl3dp-pkg-config-wrapper-0.29.2"]

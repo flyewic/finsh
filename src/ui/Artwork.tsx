@@ -18,7 +18,7 @@ export function Artwork(props: { art: Art; url?: string; class?: string; style?:
             }
       }
     >
-      <If when={props.url}>{(url) => <Image src={url()} class="absolute inset-0 object-cover transition-transform duration-300 group-hover:scale-[1.04] motion-reduce:group-hover:scale-100" />}</If>
+      <If when={props.url}>{(url) => <Image src={url()} class="absolute inset-0 object-cover" />}</If>
       {props.children}
     </View>
   );

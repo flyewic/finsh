@@ -14,18 +14,18 @@ import {
 } from "nsh";
 import { Slider } from "nsh/base";
 import { currentWindow, isAvailable as hasWindows } from "nsh/desktop";
+import { persistedSignal } from "../data/persisted";
 import { episodeCode, clock } from "../format";
 import { InfoPanel } from "../player/InfoPanel";
-import { useMpv } from "../player/backend";
-import { MpvVideo } from "../player/MpvVideo";
+import { launchExternalMpv, pollExternalMpvStatus, stopExternalMpv, useExternalMpv } from "../player/backend";
 import { pauseMusic } from "../player/music";
 import { createPlayback, QUALITY_OPTIONS } from "../player/playback";
 import { SeekPreview } from "../player/SeekPreview";
 import { TrackMenu } from "../player/TrackMenu";
 import { loadAdjacentEpisodes } from "../player/upNext";
 import { WindowBar } from "../shell/WindowBar";
-import { type PlayRequest, playReplace, rootNav, source } from "../store";
-import { bindArrows, moveFocus, releaseFocus } from "../focus";
+import { type PlayRequest, playReplace, rootNav, session, source } from "../store";
+import { bindArrows, FocusScope, moveFocus, releaseFocus } from "../focus";
 import { isCompact, isTv, scale } from "../layout";
 import type { MediaItem, SegmentKind } from "../types";
 import { pageInset } from "../theme";
@@ -69,9 +69,86 @@ function HudButton(props: { icon: IconName; label: string; keys?: string; hintSi
   );
 }
 
+/** Out-of-process `mpv` launcher with 1s JSON-IPC progress sync back to Jellyfin. */
+function ExternalMpvPlayer(props: {
+  url: string;
+  title: string;
+  startSec: number;
+  onLoad: (duration: number) => void;
+  onProgress: (seconds: number) => void;
+  onEnd: () => void;
+  onError: (message: string) => void;
+  onClose: () => void;
+}) {
+  let disposed = false;
+  let loaded = false;
+  let finished = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+
+  cleanup(() => {
+    disposed = true;
+    clearInterval(timer);
+    stopExternalMpv(session);
+  });
+
+  void launchExternalMpv(session, props.url, props.title, props.startSec)
+    .then(() => {
+      if (disposed) {
+        stopExternalMpv(session);
+        return;
+      }
+      timer = setInterval(() => {
+        if (disposed || finished) return;
+        try {
+          const st = pollExternalMpvStatus(session);
+          if (!loaded && st.durationMs > 0) {
+            loaded = true;
+            props.onLoad(st.durationMs / 1000);
+          }
+          if (st.positionMs > 0) {
+            props.onProgress(st.positionMs / 1000);
+          }
+          if (st.ended || !st.active) {
+            finished = true;
+            clearInterval(timer);
+            props.onEnd();
+          }
+        } catch {
+          // Ignore transient IPC read errors.
+        }
+      }, 1000);
+    })
+    .catch((error) => {
+      if (!disposed) props.onError(error instanceof Error ? error.message : String(error));
+    });
+
+  return (
+    <View class="absolute inset-0 items-center justify-center gap-4 bg-black px-8">
+      <Text class="text-lg font-semibold text-white">Playing in external mpv</Text>
+      <Text class="text-sm text-white/70">Playback progress is synced back to Jellyfin automatically.</Text>
+      <Button
+        label="Stop & Return"
+        variant="secondary"
+        onPress={() => {
+          stopExternalMpv(session);
+          props.onClose();
+        }}
+      />
+    </View>
+  );
+}
+
+const VOLUME_KEY = "finsh.volume";
+const volume = persistedSignal<number>(VOLUME_KEY, 1, (raw) => {
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : undefined;
+});
+void volume.load();
+
 export function Player(props: { request: PlayRequest }) {
   const { request } = props; // A route's request never changes.
-  let seekPlayer: ((seconds: number) => void) | undefined;
+  const active = FocusScope();
+  let seekPlayer: ((seconds: number) => void) | null = null;
   const playback = createPlayback(request, (seconds) => seekPlayer?.(seconds));
   const muted = signal(false);
   const size = signal<{ width: number; height: number } | null>(null);
@@ -90,11 +167,13 @@ export function Player(props: { request: PlayRequest }) {
 
   let disposed = false;
   let countdownTimer: ReturnType<typeof setInterval> | undefined;
-  void loadAdjacentEpisodes(source(), request.itemId, request.seriesId).then((adj) => {
-    if (disposed) return;
-    prevEpisode.set(adj.prev);
-    nextEpisode.set(adj.next);
-  });
+  if (request.seriesId || request.subtitle) {
+    void loadAdjacentEpisodes(source(), request.itemId, request.seriesId).then((adj) => {
+      if (disposed) return;
+      prevEpisode.set(adj.prev);
+      nextEpisode.set(adj.next);
+    });
+  }
 
   const goToEpisode = (ep: MediaItem | null) => {
     if (!ep) return;
@@ -162,7 +241,11 @@ export function Player(props: { request: PlayRequest }) {
     menus() > 0 ||
     screenReaderEnabled();
   effect(() => {
-    if (!playback.paused() && playback.status() === "ready") untracked(wake);
+    if (!playback.paused() && playback.status() === "ready") {
+      queueMicrotask(() => {
+        if (!disposed) wake();
+      });
+    }
   });
 
   const close = () => rootNav.pop();
@@ -179,6 +262,7 @@ export function Player(props: { request: PlayRequest }) {
       keymap.bind(
         key,
         () => {
+          if (!active()) return;
           wake();
           run();
         },
@@ -192,22 +276,18 @@ export function Player(props: { request: PlayRequest }) {
   });
   // A remote has one set of arrows: they seek until Down steps into the controls, and Up steps out.
   const inControls = signal(false);
-  bind(["left"], () => {
+  const skipBack = () => {
+    if (menus() > 0) return;
     cancelUpNextCountdown();
     playback.skip(-SKIP_MS);
-  });
-  bind(["right"], () => {
+  };
+  const skipForward = () => {
+    if (menus() > 0) return;
     cancelUpNextCountdown();
     playback.skip(SKIP_MS);
-  });
-  bind(["j"], () => {
-    cancelUpNextCountdown();
-    playback.skip(-SKIP_MS);
-  });
-  bind(["l"], () => {
-    cancelUpNextCountdown();
-    playback.skip(SKIP_MS);
-  });
+  };
+  bind(isTv() ? ["j"] : ["left", "j"], skipBack);
+  bind(isTv() ? ["l"] : ["right", "l"], skipForward);
   const skipSegment = () => {
     const segment = playback.segment();
     if (segment) playback.seek(segment.endMs);
@@ -217,11 +297,14 @@ export function Player(props: { request: PlayRequest }) {
   // With the controls out of reach, a remote's Return takes what's on offer.
   if (isTv()) {
     bind(["enter"], () => {
-      if (inControls() || !skipSegment()) playback.togglePaused();
+      if (inControls() || !skipSegment()) {
+        cancelUpNextCountdown();
+        playback.togglePaused();
+      }
     });
   }
   bindArrows(
-    () => true,
+    () => active() && menus() === 0,
     (direction) => {
       wake();
       if (direction === "up") {
@@ -232,7 +315,10 @@ export function Player(props: { request: PlayRequest }) {
       } else if (direction === "down") {
         inControls.set(true);
         void moveFocus(direction);
-      } else playback.skip(direction === "left" ? -SKIP_MS : SKIP_MS);
+      } else {
+        cancelUpNextCountdown();
+        playback.skip(direction === "left" ? -SKIP_MS : SKIP_MS);
+      }
     },
   );
   bind(["m"], () => muted.set(!muted()));
@@ -290,16 +376,17 @@ export function Player(props: { request: PlayRequest }) {
       <If when={playback.url()}>
         {(url) => (
           <If
-            when={useMpv()}
+            when={useExternalMpv()}
             else={
               <Video
                 ref={(node) => {
-                  seekPlayer = (seconds) => node?.seek(seconds);
+                  seekPlayer = node ? (seconds) => node.seek(seconds) : null;
                 }}
                 testID="player-video"
                 src={url()}
                 paused={playback.paused()}
-                muted={muted()}
+                muted={muted() || volume() === 0}
+                volume={muted() ? 0 : volume()}
                 class="absolute inset-0 object-contain"
                 onLoad={({ duration, size: pixels }) => {
                   size.set(pixels);
@@ -319,23 +406,18 @@ export function Player(props: { request: PlayRequest }) {
               />
             }
           >
-            <MpvVideo
-              testID="player-video"
-              src={url()}
-              startSec={0}
-              paused={playback.paused()}
-              muted={muted()}
-              class="absolute inset-0"
-              onReady={(handle) => {
-                seekPlayer = handle.seek;
-              }}
-              onLoad={({ duration }) => playback.onLoad(duration)}
-              onProgress={({ currentTime }) => playback.onProgress(currentTime)}
-              onError={({ message }) => playback.onError(message)}
+            <ExternalMpvPlayer
+              url={url()}
+              title={props.request.title}
+              startSec={props.request.startMs / 1000}
+              onLoad={(duration) => playback.onLoad(duration)}
+              onProgress={(seconds) => playback.onProgress(seconds)}
+              onError={(message) => playback.onError(message)}
               onEnd={() => {
                 playback.onEnd();
                 startUpNextCountdown();
               }}
+              onClose={close}
             />
           </If>
         )}
@@ -346,6 +428,7 @@ export function Player(props: { request: PlayRequest }) {
         testID="player-surface"
         class="absolute inset-0"
         onPress={() => {
+          cancelUpNextCountdown();
           if (platform.desktop) playback.togglePaused();
           if (!platform.desktop && awake()) awake.set(false);
           else wake();
@@ -479,11 +562,13 @@ export function Player(props: { request: PlayRequest }) {
                 step={1000}
                 disabled={playback.status() !== "ready"}
                 onChange={({ value }) => {
+                  cancelUpNextCountdown();
                   wake();
                   scrub.set(value as number);
                 }}
                 onChangeEnd={({ value }) =>
                   batch(() => {
+                    cancelUpNextCountdown();
                     playback.seek(value as number);
                     scrub.set(null);
                   })
@@ -497,7 +582,7 @@ export function Player(props: { request: PlayRequest }) {
                 {(chapter) => (
                   <View
                     class="pointer-events-none absolute h-2 w-0.5 rounded-full bg-white/80"
-                    style={{ left: `${(chapter().startMs / playback.durationMs()) * 100}%` }}
+                    style={{ left: `${(chapter().startMs / Math.max(1, playback.durationMs())) * 100}%` }}
                   />
                 )}
               </Each>
@@ -505,14 +590,43 @@ export function Player(props: { request: PlayRequest }) {
             <Text class="min-w-12 text-right text-sm tabular-nums text-white/75">{clock(playback.durationMs())}</Text>
           </View>
           <View class="flex-row items-center">
-            <View class="flex-1 flex-row">
+            <View class="flex-1 flex-row items-center gap-1">
               <If when={platform.desktop && !isCompact() && !isTv()}>
                 <HudButton
-                  icon={muted() ? "volumeOff" : "volume"}
-                  label={muted() ? "Unmute" : "Mute"}
+                  icon={muted() || volume() === 0 ? "volumeOff" : "volume"}
+                  label={muted() || volume() === 0 ? "Unmute" : "Mute"}
                   keys="m"
-                  onPress={() => muted.set(!muted())}
+                  onPress={() => {
+                    wake();
+                    if (muted() || volume() === 0) {
+                      muted.set(false);
+                      if (volume() === 0) volume.set(0.5);
+                    } else {
+                      muted.set(true);
+                    }
+                  }}
                 />
+                <View class="w-24 justify-center px-1">
+                  <Slider
+                    testID="volume-bar"
+                    accessibilityLabel="Volume"
+                    value={muted() ? 0 : Math.round(volume() * 100)}
+                    max={100}
+                    step={5}
+                    onChange={({ value }) => {
+                      wake();
+                      const next = Math.max(0, Math.min(100, value as number)) / 100;
+                      batch(() => {
+                        volume.set(next);
+                        if (next > 0 && muted()) muted.set(false);
+                      });
+                    }}
+                    trackClass="group h-6 justify-center"
+                    indicatorClass="h-1 rounded-full bg-white/30 group-hover:h-1.5"
+                    rangeClass="rounded-full bg-white"
+                    thumbClass={`size-3 rounded-full bg-white ${focusRing}`}
+                  />
+                </View>
               </If>
               <If when={playback.chapters().length > 0}>
                 <TrackMenu
@@ -537,16 +651,35 @@ export function Player(props: { request: PlayRequest }) {
                 />
               )}
             </If>
-            <HudButton icon="skipBack" label="Back 10 seconds" keys="left" onPress={() => playback.skip(-SKIP_MS)} />
+            <HudButton
+              icon="skipBack"
+              label="Back 10 seconds"
+              keys="left"
+              onPress={() => {
+                cancelUpNextCountdown();
+                playback.skip(-SKIP_MS);
+              }}
+            />
             <HudButton
               large
               testID="player-toggle"
               icon={playback.paused() ? "play" : "pause"}
               label={playback.paused() ? "Play" : "Pause"}
               keys="space"
-              onPress={playback.togglePaused}
+              onPress={() => {
+                cancelUpNextCountdown();
+                playback.togglePaused();
+              }}
             />
-            <HudButton icon="skipForward" label="Forward 10 seconds" keys="right" onPress={() => playback.skip(SKIP_MS)} />
+            <HudButton
+              icon="skipForward"
+              label="Forward 10 seconds"
+              keys="right"
+              onPress={() => {
+                cancelUpNextCountdown();
+                playback.skip(SKIP_MS);
+              }}
+            />
             <If when={nextEpisode()}>
               {(ep) => (
                 <HudButton

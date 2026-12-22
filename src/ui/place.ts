@@ -25,8 +25,14 @@ export function place(
     const fitsLeft = left >= MARGIN;
     const fitsRight = right + size.width <= room.width - MARGIN;
     const x = side === "right" ? (fitsRight || !fitsLeft ? right : left) : fitsLeft || !fitsRight ? left : right;
-    const y = anchor.y + (anchor.height - size.height) / 2;
-    return { ...size, x: clamp(x, size.width, room.width), y: clamp(y, size.height, room.height) };
+    const y =
+      align === "start"
+        ? anchor.y
+        : align === "end"
+          ? anchor.y + anchor.height - size.height
+          : anchor.y + (anchor.height - size.height) / 2;
+    const height = Math.max(0, Math.min(size.height, room.height - MARGIN * 2));
+    return { x: clamp(x, size.width, room.width), y: clamp(y, height, room.height), width: size.width, height };
   }
   const above = anchor.y - gap - MARGIN;
   const below = room.height - MARGIN - (anchor.y + anchor.height + gap);

@@ -1,5 +1,6 @@
-import { batch, cleanup, computed, signal, Storage } from "nsh";
+import { batch, cleanup, computed, signal } from "nsh";
 import { errorText } from "../data/bridge";
+import { persistedSignal } from "../data/persisted";
 import { invalidateData, type PlayRequest, source } from "../store";
 import type { Chapter, PlaybackEvent, PlaybackPlan, Segment, Track, Trickplay } from "../types";
 import { type Playable, playableUrl } from "./localPlaylist";
@@ -32,18 +33,11 @@ export const QUALITY_OPTIONS: { value: number; title: string }[] = [
   { value: 1_500_000, title: "480p · 1.5 Mbps" },
 ];
 
-const preferredQuality = signal(0);
-void Storage.getItem(QUALITY_KEY)
-  .then((raw) => {
-    const saved = Number(raw);
-    if (QUALITY_OPTIONS.some((opt) => opt.value === saved)) preferredQuality.set(saved);
-  })
-  .catch(() => {});
-
-function saveQuality(bitrateBps: number) {
-  preferredQuality.set(bitrateBps);
-  Storage.setItem(QUALITY_KEY, String(bitrateBps)).catch(() => {});
-}
+const preferredQuality = persistedSignal<number>(QUALITY_KEY, 0, (raw) => {
+  const saved = Number(raw);
+  return QUALITY_OPTIONS.some((opt) => opt.value === saved) ? saved : undefined;
+});
+void preferredQuality.load();
 
 /**
  * One playback of one item: negotiates the stream, follows the `<Video>` that
@@ -71,11 +65,17 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
 
   let run = 0;
   let cueRun = 0;
+  let swapInFlight = 0;
   let disposed = false;
   let started = false;
+  let ended = false;
   let dirty = false;
   /** The default tracks were picked. From then on the choice is the user's. */
   let chosen = false;
+  /** Last confirmed track/quality selection, used to roll back refused swaps safely. */
+  let confirmed = { audio: null as number | null, subtitle: null as number | null, quality: quality() };
+  /** Retained across retries so burned-in subtitle state survives `plan.set(null)`. */
+  let lastSubtitleTracks: Track[] = [];
   let settling: { targetMs: number; until: number } | undefined;
   let file: Playable | undefined;
   let playlistAbort: AbortController | undefined;
@@ -143,7 +143,10 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     } catch {
       if (id !== cueRun || disposed) return;
       cues.set([]);
-      subtitle.set(null);
+      if (swapInFlight === 0 && subtitle() === index) {
+        subtitle.set(null);
+        confirmed.subtitle = null;
+      }
       say("Couldn't load those subtitles.");
     }
   }
@@ -172,6 +175,8 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
 
   async function show(next: PlaybackPlan) {
     const id = ++run;
+    ended = false;
+    lastSubtitleTracks = next.subtitleTracks;
     settleLoad();
     report("stopped");
     batch(() => {
@@ -213,6 +218,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
 
   async function open() {
     const burn = burnedIn();
+    ended = false;
     batch(() => {
       status.set("loading");
       error.set("");
@@ -221,6 +227,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     });
     let next = await resolve(audio() ?? undefined, burn);
     if (!next) return;
+    lastSubtitleTracks = next.subtitleTracks;
     if (!chosen) {
       chosen = true;
       const pick = (tracks: Track[]) => tracks.find((track) => track.isDefault);
@@ -230,10 +237,12 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       if (isImage(captions)) {
         next = await resolve(audio() ?? undefined, subtitle());
         if (!next) return;
+        lastSubtitleTracks = next.subtitleTracks;
         if (next.playMethod !== "transcode") subtitle.set(null);
       } else if (captions) {
         void loadCues(next, captions.index);
       }
+      confirmed = { audio: audio(), subtitle: subtitle(), quality: quality() };
       void loadExtras(next);
       void loadSegments();
     }
@@ -242,7 +251,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
 
   const track = (tracks: Track[] | undefined, index: number | null) => tracks?.find((item) => item.index === index);
   /** The subtitle track the server draws into the video, if one is on. */
-  const burnedIn = () => (isImage(track(plan()?.subtitleTracks, subtitle())) ? subtitle() : null);
+  const burnedIn = () => (isImage(track(plan()?.subtitleTracks ?? lastSubtitleTracks, subtitle())) ? subtitle() : null);
 
   /** Swaps to a stream with other tracks or bitrate in place. Says so when the server answers with the same one. */
   async function swap(
@@ -253,7 +262,6 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   ) {
     const current = plan();
     if (!current) return;
-    const before = { audio: audio(), subtitle: subtitle(), quality: quality() };
     const burn = isImage(track(current.subtitleTracks, subtitleIndex)) ? subtitleIndex : null;
     batch(() => {
       audio.set(audioIndex);
@@ -261,29 +269,41 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       quality.set(bitrateBps);
       buffering.set(true);
     });
-    const next = await resolve(audioIndex ?? undefined, burn, bitrateBps);
+    swapInFlight++;
+    let next: PlaybackPlan | undefined;
+    try {
+      next = await resolve(audioIndex ?? undefined, burn, bitrateBps);
+    } finally {
+      swapInFlight--;
+    }
     if (!next) return;
     // Only a transcode has the subtitles in its picture.
     const drawn = burn === null || next.playMethod === "transcode";
-    if (drawn && next.streamUrl !== current.streamUrl) return show(next);
+    if (drawn && next.streamUrl !== current.streamUrl) {
+      const qualityChanged = confirmed.quality !== bitrateBps;
+      confirmed = { audio: audioIndex, subtitle: subtitleIndex, quality: bitrateBps };
+      if (qualityChanged) preferredQuality.set(bitrateBps);
+      return show(next);
+    }
+    const fallback = confirmed;
     batch(() => {
-      audio.set(before.audio);
-      subtitle.set(before.subtitle);
-      quality.set(before.quality);
+      audio.set(fallback.audio);
+      subtitle.set(fallback.subtitle);
+      quality.set(fallback.quality);
       buffering.set(false);
     });
-    if (before.quality !== bitrateBps) saveQuality(before.quality);
-    if (before.subtitle === null || isImage(track(current.subtitleTracks, before.subtitle))) {
+    if (fallback.subtitle === null || isImage(track(current.subtitleTracks, fallback.subtitle))) {
       cueRun++;
       cueAbort?.abort();
       cues.set([]);
-    } else if (before.subtitle !== burn && !cues().length) {
-      void loadCues(current, before.subtitle);
+    } else if (fallback.subtitle !== burn && !cues().length) {
+      void loadCues(current, fallback.subtitle);
     }
     say(refusal);
   }
 
   function seek(ms: number) {
+    ended = false;
     const targetMs = Math.max(0, durationMs() ? Math.min(ms, durationMs() - 500) : ms);
     positionMs.set(targetMs);
     if (status() !== "ready") return; // `onLoad` starts from here.
@@ -293,7 +313,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   }
 
   const timer = setInterval(() => {
-    if (status() === "ready" && !paused()) report("progress");
+    if (status() === "ready" && !paused() && !ended) report("progress");
   }, PROGRESS_EVERY_MS);
 
   cleanup(() => {
@@ -343,7 +363,9 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     retry: () => void open(),
     togglePaused() {
       if (status() !== "ready") return;
-      paused.set(!paused());
+      const nextPaused = !paused();
+      if (!nextPaused) ended = false;
+      paused.set(nextPaused);
       report("progress");
     },
     seek,
@@ -354,7 +376,6 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     },
     setQuality(bitrateBps: number) {
       if (bitrateBps === quality()) return;
-      saveQuality(bitrateBps);
       void swap(audio(), subtitle(), bitrateBps, "This stream can't change quality on this device.");
     },
     setSubtitle(index: number | null) {
@@ -370,11 +391,13 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
         void swap(audio(), index, quality(), "This stream can't change those subtitles on this device.");
       } else {
         subtitle.set(index);
+        confirmed.subtitle = index;
         report("progress");
       }
     },
 
     onLoad(durationSeconds: number) {
+      ended = false;
       settleLoad();
       // A file shorter than the server said starts over rather than at its end.
       const nextDurationMs =
@@ -405,7 +428,11 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     onBuffer: (value: boolean) => buffering.set(value),
     onError: (detail: string) => fail(/plug-in/.test(detail) ? MISSING_PLUGIN : UNPLAYABLE),
     /** Counts as watched to the end. */
-    onEnd: () => positionMs.set(durationMs()),
+    onEnd() {
+      ended = true;
+      positionMs.set(durationMs());
+      report("stopped");
+    },
   };
 }
 

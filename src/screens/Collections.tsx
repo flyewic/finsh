@@ -1,5 +1,5 @@
-import { signal, Text, View } from "nsh";
-import { errorText } from "../data/bridge";
+import { signal, View } from "nsh";
+import { createAction } from "../data/async";
 import { createPager } from "../data/pager";
 import { plural } from "../format";
 import { invalidateData, mode, source } from "../store";
@@ -22,26 +22,20 @@ export function Collections() {
   const tab = signal<Tab>("box_set");
   const creating = signal(false);
   const newName = signal("");
-  const busy = signal(false);
-  const notice = signal("");
+  const action = createAction();
   const kinds = (): MediaKind[] => [tab()];
   const pager = createPager(() => ({ kinds: kinds(), sort: "title" }));
 
   async function create() {
     const trimmed = newName().trim();
-    if (!trimmed || busy()) return;
-    busy.set(true);
-    notice.set("");
-    try {
+    if (!trimmed) return;
+    await action.run(async () => {
       await source().createPlaylist(trimmed, []);
+      if (action.disposed()) return;
       newName.set("");
       creating.set(false);
       invalidateData();
-    } catch (err) {
-      notice.set(errorText(err));
-    } finally {
-      busy.set(false);
-    }
+    });
   }
 
   return (
@@ -63,7 +57,7 @@ export function Collections() {
                 label="New Playlist"
                 onPress={() => {
                   creating.set(!creating());
-                  notice.set("");
+                  action.setNotice("");
                 }}
               />
             </If>
@@ -82,10 +76,10 @@ export function Collections() {
                       onSubmit={() => void create()}
                     />
                   </View>
-                  <Button variant="primary" label="Create" busy={busy()} onPress={() => void create()} />
+                  <Button variant="primary" label="Create" busy={action.busy()} onPress={() => void create()} />
                 </View>
               </If>
-              <If when={notice()}>{(msg) => <Notice text={msg()} />}</If>
+              <If when={action.notice()}>{(msg) => <Notice text={msg()} />}</If>
             </View>
           }
         />

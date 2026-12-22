@@ -14,12 +14,14 @@ pub(crate) fn run() -> Result<()> {
         .into_iter()
         .map(|pkg| pkg.name.as_str())
         .collect();
+    let crates_dir = metadata.workspace_root.join("crates");
 
     let allowed = allowed_edges();
     let mut violations = Vec::new();
 
     for pkg in metadata.workspace_packages() {
         let name = pkg.name.as_str();
+        let is_library_crate = pkg.manifest_path.starts_with(&crates_dir);
         let Some(allowed_deps) = allowed.get(name) else {
             violations.push(format!(
                 "crate `{name}` is not registered in xtask/src/deps.rs"
@@ -32,6 +34,11 @@ pub(crate) fn run() -> Result<()> {
                 continue;
             }
             let dep_name = dep.name.as_str();
+            if is_library_crate && dep_name == "anyhow" {
+                violations.push(format!(
+                    "disallowed dependency: library crate `{name}` must use `thiserror`, not `anyhow`"
+                ));
+            }
             if workspace_names.contains(dep_name) && !allowed_deps.contains(&dep_name) {
                 violations.push(format!(
                     "disallowed workspace dependency: `{name}` -> `{dep_name}`"

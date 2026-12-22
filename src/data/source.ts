@@ -1,4 +1,5 @@
 import type {
+  CacheStats,
   HomeHub,
   ItemDetail,
   ItemPage,
@@ -14,10 +15,17 @@ import type {
 /** Where the screens get their data: the signed-in server, or the sample library. */
 export interface Source {
   home(): Promise<HomeHub>;
+  cachedHome?(): Promise<HomeHub | null>;
   items(query: ItemQuery): Promise<ItemPage>;
   detail(id: string): Promise<ItemDetail>;
+  cachedDetail?(id: string): Promise<ItemDetail | null>;
   seasons(seriesId: string): Promise<MediaItem[]>;
+  cachedSeasons?(seriesId: string): Promise<MediaItem[] | null>;
   episodes(seriesId: string, seasonId: string): Promise<MediaItem[]>;
+  cachedEpisodes?(seriesId: string, seasonId: string): Promise<MediaItem[] | null>;
+  cachedSearch?(query: string, limit?: number): Promise<MediaItem[]>;
+  cacheStats?(): Promise<CacheStats>;
+  clearCache?(): Promise<void>;
   setPlayed(id: string, played: boolean): Promise<void>;
   setFavorite(id: string, favorite: boolean): Promise<void>;
   createPlaylist(name: string, itemIds: string[]): Promise<string>;

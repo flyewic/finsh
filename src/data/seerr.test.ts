@@ -4,7 +4,6 @@ import { toRatings, toTitle, unique } from "./seerr";
 const none = {
   tvdb_score: null,
   imdb_score: null,
-  imdb_votes: null,
   rotten_tomatoes_critics: null,
   rotten_tomatoes_audience: null,
   metacritic: null,

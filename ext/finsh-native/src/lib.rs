@@ -6,255 +6,40 @@
 //! on a background worker thread so the UI thread never blocks.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::future::Future;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
-#[cfg(not(target_arch = "wasm32"))]
-use std::pin::Pin;
-#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-use std::process::Command;
-use std::sync::{Arc, Mutex, RwLock};
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::{OnceLock, mpsc};
-#[cfg(not(target_arch = "wasm32"))]
-use std::task::{Context, Poll, Waker};
-#[cfg(not(target_arch = "wasm32"))]
-use std::thread;
+use std::sync::Mutex;
+use std::sync::{Arc, RwLock};
 
-#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-use finsh_core::LinuxGStreamerCaps;
+use finsh_core::ServerProfile;
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_core::{
-    AdminUserPolicyUpdate, ClientIdentity, FavoriteMark, ItemId, LibraryQuery, LibrarySort,
-    MediaKind, PlaybackReport, PlaybackRequest, PlayedMark, SeerrMediaType, ServerId, SortOrder,
+    AdminDashboard, AdminUserPolicyUpdate, CachedUserDataPatch, FavoriteMark, ItemId, LibraryQuery,
+    MediaKind, PlaybackReport, PlaybackRequest, PlayedMark, SeerrMediaType, ServerId,
     SubtitleSelection, UserId,
 };
-use finsh_core::{DeviceProfile, ServerProfile};
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_engine::{
-    HttpJellyfinClient, HttpRatingsClient, HttpSeerrClient, JellyfinClient as _, NativeEngine,
-    fetch_home_hub, resolve_server_profile_with_api, urls,
+    HttpSeerrClient, JellyfinClient as _, NativeEngine, SeerrDiscoverKind, fetch_home_hub, urls,
 };
-mod mpv_view;
-
 use nsh_core::prelude::*;
-use nsh_gpu::GpuRegistry as _;
-use serde::Serialize;
+
+mod bridge;
+
+#[cfg(target_arch = "wasm32")]
+use bridge::WASM_UNAVAILABLE;
+#[cfg(not(target_arch = "wasm32"))]
+use bridge::{
+    default_identity, device_profile_for_host, encode_result, enqueue_image_prefetch,
+    finish_auth_blocking, image_cache_key, install_seerr_auth, offload_blocking,
+    parse_csv_item_ids, parse_positive_u64, resolve_cache_dir, resolve_data_dir,
+    run_engine_blocking, run_with_creds, run_with_public_server, run_with_seerr, snapshot_creds,
+    snapshot_ratings, with_server_meta,
+};
+use bridge::{encode_err, encode_ok};
 
 /// Exports the `finsh-native` NSH module to TSX.
 #[native_module("finsh-native")]
 fn native(registry: &mut Registry) {
-    registry
-        .module::<FinshMeta>()
-        .class::<FinshSession>()
-        .gpu_renderer("finsh/mpv", mpv_view::MpvGpuRenderer::new);
-}
-
-#[derive(Serialize)]
-#[serde(tag = "ok")]
-enum BridgeResult<T: Serialize> {
-    #[serde(rename = "true")]
-    Ok { data: T },
-    #[serde(rename = "false")]
-    Err { error: String },
-}
-
-fn encode_ok<T: Serialize>(data: T) -> String {
-    serde_json::to_string(&BridgeResult::Ok { data })
-        .unwrap_or_else(|err| encode_err(err.to_string()))
-}
-
-fn encode_err(error: impl Into<String>) -> String {
-    serde_json::to_string(&BridgeResult::<()>::Err {
-        error: error.into(),
-    })
-    .unwrap_or_else(|_| "{\"ok\":\"false\",\"error\":\"serialization failed\"}".to_owned())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct BlockingSlot<T> {
-    result: Option<T>,
-    waker: Option<Waker>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct BlockingFuture<T> {
-    slot: Arc<Mutex<BlockingSlot<T>>>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl<T> Future for BlockingFuture<T> {
-    type Output = T;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let Ok(mut guard) = self.slot.lock() else {
-            return Poll::Pending;
-        };
-        if let Some(value) = guard.result.take() {
-            return Poll::Ready(value);
-        }
-        guard.waker = Some(cx.waker().clone());
-        Poll::Pending
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-const WORKER_POOL_SIZE: usize = 6;
-
-#[cfg(not(target_arch = "wasm32"))]
-type BlockingJob = Box<dyn FnOnce() + Send + 'static>;
-
-#[cfg(not(target_arch = "wasm32"))]
-fn blocking_pool() -> &'static Mutex<mpsc::Sender<BlockingJob>> {
-    static POOL: OnceLock<Mutex<mpsc::Sender<BlockingJob>>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<BlockingJob>();
-        let rx = Arc::new(Mutex::new(rx));
-        for idx in 0..WORKER_POOL_SIZE {
-            let worker_rx = Arc::clone(&rx);
-            drop(
-                thread::Builder::new()
-                    .name(format!("finsh-io-{idx}"))
-                    .spawn(move || {
-                        loop {
-                            let job = {
-                                let Ok(guard) = worker_rx.lock() else {
-                                    break;
-                                };
-                                match guard.recv() {
-                                    Ok(job) => job,
-                                    Err(_) => break,
-                                }
-                            };
-                            job();
-                        }
-                    }),
-            );
-        }
-        Mutex::new(tx)
-    })
-}
-
-/// Runs a blocking closure on the shared fixed-size I/O worker pool without blocking the UI thread.
-#[cfg(not(target_arch = "wasm32"))]
-fn offload_blocking<T, F>(work: F) -> BlockingFuture<T>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
-    let slot = Arc::new(Mutex::new(BlockingSlot {
-        result: None,
-        waker: None,
-    }));
-    let worker_slot = Arc::clone(&slot);
-    let job: BlockingJob = Box::new(move || {
-        let value = work();
-        let waker = if let Ok(mut guard) = worker_slot.lock() {
-            guard.result = Some(value);
-            guard.waker.take()
-        } else {
-            None
-        };
-        if let Some(w) = waker {
-            w.wake();
-        }
-    });
-    if let Ok(tx) = blocking_pool().lock() {
-        drop(tx.send(job));
-    }
-    BlockingFuture { slot }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn snapshot_api(engine: &Mutex<NativeEngine>) -> Result<HttpJellyfinClient, String> {
-    let guard = engine
-        .lock()
-        .map_err(|_poisoned| "engine lock poisoned".to_owned())?;
-    Ok(guard.clone_http_client())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn snapshot_creds(
-    engine: &Mutex<NativeEngine>,
-) -> Result<(HttpJellyfinClient, ServerProfile, UserId, String), String> {
-    let guard = engine
-        .lock()
-        .map_err(|_poisoned| "engine lock poisoned".to_owned())?;
-    let (server, user_id, token) = guard.active_credentials().map_err(|err| err.to_string())?;
-    Ok((guard.clone_http_client(), server, user_id, token))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn snapshot_seerr(engine: &Mutex<NativeEngine>) -> Result<HttpSeerrClient, String> {
-    let guard = engine
-        .lock()
-        .map_err(|_poisoned| "engine lock poisoned".to_owned())?;
-    guard
-        .seerr_client()
-        .ok_or_else(|| "seerr is not configured".to_owned())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn snapshot_ratings(engine: &Mutex<NativeEngine>) -> Result<HttpRatingsClient, String> {
-    let guard = engine
-        .lock()
-        .map_err(|_poisoned| "engine lock poisoned".to_owned())?;
-    Ok(guard.ratings_client())
-}
-
-#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-fn linux_gstreamer_caps() -> LinuxGStreamerCaps {
-    static CAPS: OnceLock<LinuxGStreamerCaps> = OnceLock::new();
-    *CAPS.get_or_init(|| {
-        let has = |element: &str| {
-            Command::new("gst-inspect-1.0")
-                .arg(element)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        };
-        LinuxGStreamerCaps {
-            qtdemux: has("qtdemux"),
-            matroskademux: has("matroskademux"),
-            hevc: has("avdec_h265") || has("vah265dec"),
-            flac: has("flacdec"),
-        }
-    })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn device_profile_for_host(platform: &str) -> DeviceProfile {
-    #[cfg(target_os = "linux")]
-    if platform == "linux" {
-        return DeviceProfile::for_linux(linux_gstreamer_caps());
-    }
-    DeviceProfile::for_platform(platform)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn default_data_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
-        && !xdg.is_empty()
-    {
-        return PathBuf::from(xdg).join("finsh");
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
-    {
-        return PathBuf::from(home).join(".local/share/finsh");
-    }
-    std::env::temp_dir().join("finsh")
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn default_identity() -> ClientIdentity {
-    ClientIdentity {
-        client: "Finsh".to_owned(),
-        device: std::env::consts::OS.to_owned(),
-        device_id: format!("finsh-{}", std::env::consts::OS),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-    }
+    registry.module::<FinshMeta>().class::<FinshSession>();
 }
 
 /// Pure metadata and validation helpers exposed to TSX.
@@ -276,23 +61,17 @@ impl FinshMeta {
             .unwrap_or_default()
     }
 
-    /// Returns `true` when `libmpv` is dynamically available on this machine.
-    pub fn mpv_available() -> bool {
-        finsh_player::is_mpv_available()
-    }
-
-    /// Returns the baseline device profile as JSON for inspection and debugging.
-    pub fn baseline_device_profile_json(name: String) -> String {
-        let profile = DeviceProfile::baseline(name);
-        serde_json::to_string(&profile).unwrap_or_default()
+    /// Returns `true` when the `mpv` CLI executable is available on this machine.
+    pub fn external_mpv_available() -> bool {
+        finsh_player::is_external_mpv_available()
     }
 }
 
 #[derive(Debug, Default)]
-struct SessionMeta {
-    server: Option<ServerProfile>,
-    username: Option<String>,
-    access_token: Option<String>,
+pub(crate) struct SessionMeta {
+    pub(crate) server: Option<ServerProfile>,
+    pub(crate) username: Option<String>,
+    pub(crate) access_token: Option<String>,
 }
 
 /// Stateful bridge handle owned by the TSX UI.
@@ -301,18 +80,20 @@ struct SessionMeta {
 pub struct FinshSession {
     meta: Arc<RwLock<SessionMeta>>,
     #[cfg(not(target_arch = "wasm32"))]
-    engine: Option<Arc<Mutex<NativeEngine>>>,
+    engine: Result<Arc<Mutex<NativeEngine>>, String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    external_mpv: Arc<Mutex<Option<finsh_player::ExternalMpv>>>,
 }
 
 impl Default for FinshSession {
     fn default() -> Self {
-        Self::new()
+        Self::new(String::new(), String::new())
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn clone_engine(this: &Instance<FinshSession>) -> Option<Arc<Mutex<NativeEngine>>> {
-    this.with(|s| s.engine.as_ref().map(Arc::clone))
+fn clone_engine(this: &Instance<FinshSession>) -> Result<Arc<Mutex<NativeEngine>>, String> {
+    this.with(|s| s.engine.as_ref().map(Arc::clone).map_err(Clone::clone))
 }
 
 fn clone_meta(this: &Instance<FinshSession>) -> Arc<RwLock<SessionMeta>> {
@@ -327,10 +108,17 @@ fn clone_meta(this: &Instance<FinshSession>) -> Arc<RwLock<SessionMeta>> {
 #[class]
 impl FinshSession {
     /// Creates a [`FinshSession`] backed by the native engine, restoring any saved session.
-    pub fn new() -> Self {
+    /// Pass empty strings for `data_dir` / `cache_dir` to fall back to OS defaults.
+    pub fn new(data_dir: String, cache_dir: String) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
-        let (engine, initial_meta) =
-            match NativeEngine::open_native(default_identity(), &default_data_dir()) {
+        let (engine, initial_meta) = {
+            let resolved_data = resolve_data_dir(&data_dir);
+            let resolved_cache = resolve_cache_dir(&cache_dir, &resolved_data);
+            match NativeEngine::open_native_with_dirs(
+                default_identity(),
+                &resolved_data,
+                &resolved_cache,
+            ) {
                 Ok(eng) => {
                     let meta = match eng.session() {
                         Some(summary) => SessionMeta {
@@ -340,31 +128,97 @@ impl FinshSession {
                         },
                         None => SessionMeta::default(),
                     };
-                    (Some(Arc::new(Mutex::new(eng))), meta)
+                    (Ok(Arc::new(Mutex::new(eng))), meta)
                 }
-                Err(_) => (None, SessionMeta::default()),
-            };
+                Err(err) => (
+                    Err(format!("native engine unavailable: {err}")),
+                    SessionMeta::default(),
+                ),
+            }
+        };
         #[cfg(target_arch = "wasm32")]
-        let initial_meta = SessionMeta::default();
+        let initial_meta = {
+            let _ = (data_dir, cache_dir);
+            SessionMeta::default()
+        };
         Self {
             meta: Arc::new(RwLock::new(initial_meta)),
             #[cfg(not(target_arch = "wasm32"))]
             engine,
+            #[cfg(not(target_arch = "wasm32"))]
+            external_mpv: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Records the active server URL if valid; returns whether it was accepted.
-    pub fn set_server_url(&self, raw: String) -> bool {
-        match ServerProfile::new("active", "Server", raw) {
-            Ok(profile) => {
-                if let Ok(mut meta) = self.meta.write() {
-                    meta.server = Some(profile);
-                    true
-                } else {
-                    false
+    /// Launches out-of-process `mpv` for `url` and tracks playback via JSON IPC.
+    pub async fn launch_external_mpv_json(
+        this: Instance<Self>,
+        url: String,
+        title: String,
+        start_secs: f64,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let slot = this.with(|s| Arc::clone(&s.external_mpv));
+            offload_blocking(move || {
+                let Ok(mut guard) = slot.lock() else {
+                    return encode_err("external mpv lock poisoned");
+                };
+                if let Some(mut prev) = guard.take() {
+                    prev.stop();
                 }
+                match finsh_player::ExternalMpv::launch(&url, &title, start_secs) {
+                    Ok(handle) => {
+                        let status = handle.status();
+                        *guard = Some(handle);
+                        encode_ok(status)
+                    }
+                    Err(err) => encode_err(err.to_string()),
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, url, title, start_secs);
+            encode_err(WASM_UNAVAILABLE)
+        }
+    }
+
+    /// Returns the latest playback snapshot from the running external `mpv` process.
+    pub fn external_mpv_status_json(&self) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Ok(guard) = self.external_mpv.lock() else {
+                return encode_err("external mpv lock poisoned");
+            };
+            let status = guard.as_ref().map_or_else(
+                finsh_player::ExternalMpvStatus::default,
+                finsh_player::ExternalMpv::status,
+            );
+            encode_ok(status)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            encode_err(WASM_UNAVAILABLE)
+        }
+    }
+
+    /// Stops any running external `mpv` process.
+    pub fn stop_external_mpv_json(&self) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Ok(mut guard) = self.external_mpv.lock() else {
+                return encode_err("external mpv lock poisoned");
+            };
+            if let Some(mut prev) = guard.take() {
+                prev.stop();
             }
-            Err(_) => false,
+            encode_ok(true)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -398,29 +252,15 @@ impl FinshSession {
     pub async fn get_public_users_json(this: Instance<Self>, raw_url: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let profile = match ServerProfile::new("probe", "Server", raw_url) {
-                    Ok(p) => p,
-                    Err(err) => return encode_err(err.to_string()),
-                };
-                let api = match snapshot_api(&engine) {
-                    Ok(a) => a,
-                    Err(err) => return encode_err(err),
-                };
-                match api.get_public_users(&profile) {
-                    Ok(users) => encode_ok(users),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_public_server(clone_engine(&this), "probe", raw_url, |api, profile| {
+                encode_result(api.get_public_users(profile))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, raw_url);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -428,24 +268,15 @@ impl FinshSession {
     pub async fn list_accounts_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
-                match guard.list_accounts() {
-                    Ok(accounts) => encode_ok(accounts),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_engine_blocking(clone_engine(&this), |guard| {
+                encode_result(guard.list_accounts())
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             drop(this);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -457,14 +288,8 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
             let meta = clone_meta(&this);
-            offload_blocking(move || {
-                let Ok(mut guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
+            run_engine_blocking(clone_engine(&this), move |guard| {
                 match guard.switch_account(&ServerId(server_id), &UserId(user_id)) {
                     Ok(summary) => {
                         if let Ok(mut m) = meta.write() {
@@ -482,7 +307,7 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, server_id, user_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -494,14 +319,8 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
             let meta = clone_meta(&this);
-            offload_blocking(move || {
-                let Ok(mut guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
+            run_engine_blocking(clone_engine(&this), move |guard| {
                 match guard.remove_account(&ServerId(server_id), &UserId(user_id)) {
                     Ok(()) => {
                         if guard.session().is_none()
@@ -520,7 +339,7 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, server_id, user_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -528,29 +347,15 @@ impl FinshSession {
     pub async fn probe_server_json(this: Instance<Self>, raw_url: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let profile = match ServerProfile::new("probe", "Server", raw_url) {
-                    Ok(p) => p,
-                    Err(err) => return encode_err(err.to_string()),
-                };
-                let api = match snapshot_api(&engine) {
-                    Ok(a) => a,
-                    Err(err) => return encode_err(err),
-                };
-                match api.get_public_info(&profile) {
-                    Ok(info) => encode_ok(info),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_public_server(clone_engine(&this), "probe", raw_url, |api, profile| {
+                encode_result(api.get_public_info(profile))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, raw_url);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -563,45 +368,18 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            let meta = clone_meta(&this);
-            offload_blocking(move || {
-                let profile = match ServerProfile::new("active", "Server", raw_url) {
-                    Ok(p) => p,
-                    Err(err) => return encode_err(err.to_string()),
-                };
-                let api = match snapshot_api(&engine) {
-                    Ok(a) => a,
-                    Err(err) => return encode_err(err),
-                };
-                let server = resolve_server_profile_with_api(&api, profile);
-                let auth = match api.authenticate_by_name(&server, &username, &password) {
-                    Ok(a) => a,
-                    Err(err) => return encode_err(err.to_string()),
-                };
-                let Ok(mut guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
-                match guard.finish_sign_in(server, auth) {
-                    Ok(summary) => {
-                        if let Ok(mut m) = meta.write() {
-                            m.server = Some(summary.server.clone());
-                            m.username = Some(summary.username.clone());
-                            m.access_token = guard.active_access_token();
-                        }
-                        encode_ok(summary)
-                    }
-                    Err(err) => encode_err(err.to_string()),
-                }
-            })
+            finish_auth_blocking(
+                clone_engine(&this),
+                clone_meta(&this),
+                raw_url,
+                move |api, server| api.authenticate_by_name(server, &username, &password),
+            )
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, raw_url, username, password);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -609,29 +387,15 @@ impl FinshSession {
     pub async fn initiate_quick_connect_json(this: Instance<Self>, raw_url: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let profile = match ServerProfile::new("active", "Server", raw_url) {
-                    Ok(p) => p,
-                    Err(err) => return encode_err(err.to_string()),
-                };
-                let api = match snapshot_api(&engine) {
-                    Ok(a) => a,
-                    Err(err) => return encode_err(err),
-                };
-                match api.initiate_quick_connect(&profile) {
-                    Ok(state) => encode_ok(state),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_public_server(clone_engine(&this), "active", raw_url, |api, profile| {
+                encode_result(api.initiate_quick_connect(profile))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, raw_url);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -643,29 +407,18 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let profile = match ServerProfile::new("active", "Server", raw_url) {
-                    Ok(p) => p,
-                    Err(err) => return encode_err(err.to_string()),
-                };
-                let api = match snapshot_api(&engine) {
-                    Ok(a) => a,
-                    Err(err) => return encode_err(err),
-                };
-                match api.poll_quick_connect(&profile, &secret) {
-                    Ok(state) => encode_ok(state),
-                    Err(err) => encode_err(err.to_string()),
-                }
-            })
+            run_with_public_server(
+                clone_engine(&this),
+                "active",
+                raw_url,
+                move |api, profile| encode_result(api.poll_quick_connect(profile, &secret)),
+            )
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, raw_url, secret);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -677,45 +430,18 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            let meta = clone_meta(&this);
-            offload_blocking(move || {
-                let profile = match ServerProfile::new("active", "Server", raw_url) {
-                    Ok(p) => p,
-                    Err(err) => return encode_err(err.to_string()),
-                };
-                let api = match snapshot_api(&engine) {
-                    Ok(a) => a,
-                    Err(err) => return encode_err(err),
-                };
-                let server = resolve_server_profile_with_api(&api, profile);
-                let auth = match api.authenticate_quick_connect(&server, &secret) {
-                    Ok(a) => a,
-                    Err(err) => return encode_err(err.to_string()),
-                };
-                let Ok(mut guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
-                match guard.finish_sign_in(server, auth) {
-                    Ok(summary) => {
-                        if let Ok(mut m) = meta.write() {
-                            m.server = Some(summary.server.clone());
-                            m.username = Some(summary.username.clone());
-                            m.access_token = guard.active_access_token();
-                        }
-                        encode_ok(summary)
-                    }
-                    Err(err) => encode_err(err.to_string()),
-                }
-            })
+            finish_auth_blocking(
+                clone_engine(&this),
+                clone_meta(&this),
+                raw_url,
+                move |api, server| api.authenticate_quick_connect(server, &secret),
+            )
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, raw_url, secret);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -723,7 +449,7 @@ impl FinshSession {
     pub async fn sign_out(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let engine = clone_engine(&this);
+            let engine = clone_engine(&this).ok();
             let meta = clone_meta(&this);
             offload_blocking(move || {
                 if let Some(eng) = engine {
@@ -733,8 +459,11 @@ impl FinshSession {
                     if let Err(err) = guard.sign_out() {
                         return encode_err(err.to_string());
                     }
-                }
-                if let Ok(mut m) = meta.write() {
+                    if let Ok(mut m) = meta.write() {
+                        m.username = None;
+                        m.access_token = None;
+                    }
+                } else if let Ok(mut m) = meta.write() {
                     m.username = None;
                     m.access_token = None;
                 }
@@ -747,6 +476,7 @@ impl FinshSession {
             let meta = clone_meta(&this);
             if let Ok(mut m) = meta.write() {
                 m.username = None;
+                m.access_token = None;
             }
             encode_ok(true)
         }
@@ -756,8 +486,9 @@ impl FinshSession {
     pub async fn load_home_hub_json(this: Instance<Self>, row_limit: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let engine = match clone_engine(&this) {
+                Ok(e) => e,
+                Err(err) => return encode_err(err),
             };
             offload_blocking(move || {
                 let (api, server, user_id, token) = match snapshot_creds(&engine) {
@@ -768,12 +499,7 @@ impl FinshSession {
                 match fetch_home_hub(&api, &server, &user_id, &token, limit) {
                     Ok(hub) => {
                         if let Ok(mut guard) = engine.lock() {
-                            drop(guard.save_home_hub_cache(
-                                &server.id,
-                                &user_id,
-                                &hub.libraries,
-                                &hub.continue_watching,
-                            ));
+                            drop(guard.save_home_hub_cache(&server.id, &user_id, &hub));
                         }
                         encode_ok(hub)
                     }
@@ -785,152 +511,145 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, row_limit);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
-    /// Queries paginated library items or search results as JSON.
-    pub async fn query_items_json(
-        this: Instance<Self>,
-        parent_id: String,
-        search_term: String,
-        sort_by: String,
-        sort_order: String,
-        start_index: u32,
-        limit: u32,
-    ) -> String {
+    /// Loads the cached Home hub from local SQLite without hitting the network (returns `null` on miss).
+    pub async fn load_cached_home_hub_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let query = LibraryQuery {
-                    parent_id: (!parent_id.is_empty()).then_some(ItemId(parent_id)),
-                    search_term: (!search_term.is_empty()).then_some(search_term),
-                    include_item_types: vec![MediaKind::Movie, MediaKind::Series, MediaKind::Album],
-                    genres: Vec::new(),
-                    is_played: None,
-                    is_favorite: None,
-                    sort_by: parse_sort_by(&sort_by),
-                    sort_order: parse_sort_order(&sort_order),
-                    start_index,
-                    limit,
-                };
-                let (api, server, user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.query_items(&server, &token, &user_id, &query) {
-                    Ok(page) => encode_ok(page),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_engine_blocking(clone_engine(&this), |guard| {
+                encode_result(guard.load_cached_home_hub())
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (
-                this,
-                parent_id,
-                search_term,
-                sort_by,
-                sort_order,
-                start_index,
-                limit,
-            );
-            encode_err("native http client is not available on wasm32")
+            drop(this);
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
-    /// Queries paginated library items with explicit item-type, genre, and watched filters.
-    /// `include_types`: comma-separated (`"movie,series,album"`); empty defaults to browsable items.
-    /// `genres`: pipe-separated (`"Sci-Fi|Action, Adventure"`); `watched_filter`: `""`, `"watched"`, or `"unwatched"`.
-    #[expect(clippy::too_many_arguments, reason = "JS FFI bridge signature")]
-    pub async fn query_items_filtered_json(
-        this: Instance<Self>,
-        parent_id: String,
-        search_term: String,
-        include_types: String,
-        genres: String,
-        watched_filter: String,
-        sort_by: String,
-        sort_order: String,
-        start_index: u32,
-        limit: u32,
-    ) -> String {
+    /// Loads a cached `ItemDetail` from local SQLite without hitting the network (returns `null` on miss).
+    pub async fn load_cached_item_detail_json(this: Instance<Self>, item_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let parsed_types = parse_media_kinds(&include_types);
-                let include_item_types = if parsed_types.is_empty() {
-                    vec![MediaKind::Movie, MediaKind::Series, MediaKind::Album]
-                } else {
-                    parsed_types
-                };
-                let parsed_genres: Vec<String> = genres
-                    .split('|')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-                    .collect();
-                let is_played = match watched_filter.as_str() {
-                    "watched" => Some(true),
-                    "unwatched" => Some(false),
-                    _ => None,
-                };
-                let query = LibraryQuery {
-                    parent_id: (!parent_id.is_empty()).then_some(ItemId(parent_id)),
-                    search_term: (!search_term.is_empty()).then_some(search_term),
-                    include_item_types,
-                    genres: parsed_genres,
-                    is_played,
-                    is_favorite: None,
-                    sort_by: parse_sort_by(&sort_by),
-                    sort_order: parse_sort_order(&sort_order),
-                    start_index,
-                    limit,
-                };
-                let (api, server, user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.query_items(&server, &token, &user_id, &query) {
-                    Ok(page) => encode_ok(page),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_engine_blocking(clone_engine(&this), move |guard| {
+                encode_result(guard.load_cached_item_detail(&ItemId(item_id)))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (
-                this,
-                parent_id,
-                search_term,
-                include_types,
-                genres,
-                watched_filter,
-                sort_by,
-                sort_order,
-                start_index,
-                limit,
-            );
-            encode_err("native http client is not available on wasm32")
+            let _ = (this, item_id);
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
-    /// Queries paginated library items using a JSON-encoded [`LibraryQuery`] (supports `is_favorite`, `is_played`, `genres`, `include_item_types`, `parent_id`, `search_term`, `sort_by`, `sort_order`, `start_index`, `limit`).
+    /// Loads cached seasons for `series_id` from local SQLite without hitting the network (returns `null` on miss).
+    pub async fn load_cached_seasons_json(this: Instance<Self>, series_id: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            run_engine_blocking(clone_engine(&this), move |guard| {
+                encode_result(guard.load_cached_children("seasons", &series_id))
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, series_id);
+            encode_err(WASM_UNAVAILABLE)
+        }
+    }
+
+    /// Loads cached episodes for `(series_id, season_id)` from local SQLite without hitting the network.
+    pub async fn load_cached_episodes_json(
+        this: Instance<Self>,
+        series_id: String,
+        season_id: String,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            run_engine_blocking(clone_engine(&this), move |guard| {
+                let parent = format!("{series_id}:{season_id}");
+                encode_result(guard.load_cached_children("episodes", &parent))
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, series_id, season_id);
+            encode_err(WASM_UNAVAILABLE)
+        }
+    }
+
+    /// Searches locally cached items via SQLite FTS5 without hitting the network.
+    pub async fn search_cached_items_json(
+        this: Instance<Self>,
+        query: String,
+        limit: u32,
+    ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            run_engine_blocking(clone_engine(&this), move |guard| {
+                let lim = usize::try_from(limit).unwrap_or(20);
+                encode_result(guard.search_cached_items(&query, lim))
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, query, limit);
+            encode_err(WASM_UNAVAILABLE)
+        }
+    }
+
+    /// Returns aggregate counts and disk usage for the local metadata and artwork cache.
+    pub async fn cache_stats_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            run_engine_blocking(clone_engine(&this), |guard| {
+                encode_result(guard.cache_stats())
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            drop(this);
+            encode_err(WASM_UNAVAILABLE)
+        }
+    }
+
+    /// Clears all locally cached metadata and artwork files while keeping saved accounts and sessions.
+    pub async fn clear_cache_json(this: Instance<Self>) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            run_engine_blocking(clone_engine(&this), |guard| {
+                encode_result(guard.clear_cache().map(|()| true))
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            drop(this);
+            encode_err(WASM_UNAVAILABLE)
+        }
+    }
+
+    /// Queries paginated library items using a JSON-encoded [`LibraryQuery`].
     pub async fn query_items_query_json(this: Instance<Self>, query_json: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let engine = match clone_engine(&this) {
+                Ok(e) => e,
+                Err(err) => return encode_err(err),
             };
             offload_blocking(move || {
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
                 let mut query: LibraryQuery = match serde_json::from_str(&query_json) {
                     Ok(q) => q,
                     Err(err) => return encode_err(format!("invalid library query: {err}")),
@@ -939,12 +658,13 @@ impl FinshSession {
                     query.include_item_types =
                         vec![MediaKind::Movie, MediaKind::Series, MediaKind::Album];
                 }
-                let (api, server, user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
                 match api.query_items(&server, &token, &user_id, &query) {
-                    Ok(page) => encode_ok(page),
+                    Ok(page) => {
+                        if let Ok(mut guard) = engine.lock() {
+                            drop(guard.save_media_items_cache(&server.id, &user_id, &page.items));
+                        }
+                        encode_ok(page)
+                    }
                     Err(err) => encode_err(err.to_string()),
                 }
             })
@@ -953,7 +673,7 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, query_json);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -961,8 +681,9 @@ impl FinshSession {
     pub async fn get_item_detail_json(this: Instance<Self>, item_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let engine = match clone_engine(&this) {
+                Ok(e) => e,
+                Err(err) => return encode_err(err),
             };
             offload_blocking(move || {
                 let (api, server, user_id, token) = match snapshot_creds(&engine) {
@@ -970,7 +691,12 @@ impl FinshSession {
                     Err(err) => return encode_err(err),
                 };
                 match api.get_item_detail(&server, &token, &user_id, &ItemId(item_id)) {
-                    Ok(detail) => encode_ok(detail),
+                    Ok(detail) => {
+                        if let Ok(mut guard) = engine.lock() {
+                            drop(guard.save_item_detail_cache(&server.id, &user_id, &detail));
+                        }
+                        encode_ok(detail)
+                    }
                     Err(err) => encode_err(err.to_string()),
                 }
             })
@@ -979,7 +705,7 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, item_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -987,16 +713,24 @@ impl FinshSession {
     pub async fn get_seasons_json(this: Instance<Self>, series_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let engine = match clone_engine(&this) {
+                Ok(e) => e,
+                Err(err) => return encode_err(err),
             };
             offload_blocking(move || {
                 let (api, server, user_id, token) = match snapshot_creds(&engine) {
                     Ok(c) => c,
                     Err(err) => return encode_err(err),
                 };
-                match api.get_seasons(&server, &token, &user_id, &ItemId(series_id)) {
-                    Ok(seasons) => encode_ok(seasons),
+                match api.get_seasons(&server, &token, &user_id, &ItemId(series_id.clone())) {
+                    Ok(seasons) => {
+                        if let Ok(mut guard) = engine.lock() {
+                            drop(guard.save_children_cache(
+                                &server.id, &user_id, "seasons", &series_id, &seasons,
+                            ));
+                        }
+                        encode_ok(seasons)
+                    }
                     Err(err) => encode_err(err.to_string()),
                 }
             })
@@ -1005,7 +739,7 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, series_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1017,23 +751,32 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let engine = match clone_engine(&this) {
+                Ok(e) => e,
+                Err(err) => return encode_err(err),
             };
             offload_blocking(move || {
                 let (api, server, user_id, token) = match snapshot_creds(&engine) {
                     Ok(c) => c,
                     Err(err) => return encode_err(err),
                 };
-                let season = (!season_id.is_empty()).then_some(ItemId(season_id));
+                let season = (!season_id.is_empty()).then_some(ItemId(season_id.clone()));
                 match api.get_episodes(
                     &server,
                     &token,
                     &user_id,
-                    &ItemId(series_id),
+                    &ItemId(series_id.clone()),
                     season.as_ref(),
                 ) {
-                    Ok(episodes) => encode_ok(episodes),
+                    Ok(episodes) => {
+                        if let Ok(mut guard) = engine.lock() {
+                            let parent = format!("{series_id}:{season_id}");
+                            drop(guard.save_children_cache(
+                                &server.id, &user_id, "episodes", &parent, &episodes,
+                            ));
+                        }
+                        encode_ok(episodes)
+                    }
                     Err(err) => encode_err(err.to_string()),
                 }
             })
@@ -1042,31 +785,8 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, series_id, season_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
-    }
-
-    /// Negotiates a playable stream (`PlaybackPlan`) via Jellyfin `PlaybackInfo`.
-    /// `audio_index`: `< 0` uses server default.
-    /// `subtitle_index`: `-1` uses server default, `<= -2` explicitly disables subtitles (`Off`), `>= 0` selects track index.
-    pub async fn resolve_playback_json(
-        this: Instance<Self>,
-        item_id: String,
-        platform: String,
-        start_position_ms: f64,
-        audio_index: i32,
-        subtitle_index: i32,
-    ) -> String {
-        Self::resolve_playback_with_bitrate_json(
-            this,
-            item_id,
-            platform,
-            start_position_ms,
-            audio_index,
-            subtitle_index,
-            0.0,
-        )
-        .await
     }
 
     /// Negotiates a playable stream (`PlaybackPlan`) with an optional `max_bitrate_bps` cap (`0` = Auto/Original).
@@ -1083,10 +803,7 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
+            run_with_creds(clone_engine(&this), move |api, server, user_id, token| {
                 let start_ms = if start_position_ms.is_finite() && start_position_ms > 0.0 {
                     #[expect(
                         clippy::as_conversions,
@@ -1125,14 +842,7 @@ impl FinshSession {
                     audio_stream_index: u32::try_from(audio_index).ok(),
                     subtitle_selection,
                 };
-                let (api, server, user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.resolve_playback(&server, &token, &user_id, &request) {
-                    Ok(plan) => encode_ok(plan),
-                    Err(err) => encode_err(err.to_string()),
-                }
+                encode_result(api.resolve_playback(server, token, user_id, &request))
             })
             .await
         }
@@ -1147,7 +857,7 @@ impl FinshSession {
                 subtitle_index,
                 max_bitrate_bps,
             );
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1159,17 +869,18 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let engine = match clone_engine(&this) {
+                Ok(e) => e,
+                Err(err) => return encode_err(err),
             };
             offload_blocking(move || {
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
                 let report: PlaybackReport = match serde_json::from_str(&report_json) {
                     Ok(r) => r,
                     Err(err) => return encode_err(format!("invalid playback report: {err}")),
-                };
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
                 };
                 let res = match event.as_str() {
                     "start" => api.report_playback_start(&server, &token, &report),
@@ -1177,17 +888,28 @@ impl FinshSession {
                     "stopped" => api.report_playback_stopped(&server, &token, &report),
                     other => return encode_err(format!("unknown playback event `{other}`")),
                 };
-                match res {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
+                if res.is_ok()
+                    && let Ok(mut guard) = engine.lock()
+                {
+                    drop(guard.update_cached_user_data(
+                        &server.id,
+                        &user_id,
+                        &report.item_id,
+                        CachedUserDataPatch {
+                            played: None,
+                            is_favorite: None,
+                            resume_ms: Some(report.position_ms),
+                        },
+                    ));
                 }
+                encode_result(res.map(|()| true))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, event, report_json);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1195,30 +917,44 @@ impl FinshSession {
     pub async fn set_played_json(this: Instance<Self>, item_id: String, state: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let engine = match clone_engine(&this) {
+                Ok(e) => e,
+                Err(err) => return encode_err(err),
             };
             offload_blocking(move || {
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
                 let mark = if state == "unplayed" {
                     PlayedMark::Unplayed
                 } else {
                     PlayedMark::Played
                 };
-                let (api, server, user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.set_played(&server, &token, &user_id, &ItemId(item_id), mark) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
+                let id = ItemId(item_id);
+                let res = api.set_played(&server, &token, &user_id, &id, mark);
+                if res.is_ok()
+                    && let Ok(mut guard) = engine.lock()
+                {
+                    drop(guard.update_cached_user_data(
+                        &server.id,
+                        &user_id,
+                        &id,
+                        CachedUserDataPatch {
+                            played: Some(matches!(mark, PlayedMark::Played)),
+                            is_favorite: None,
+                            resume_ms: None,
+                        },
+                    ));
                 }
+                encode_result(res.map(|()| true))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, item_id, state);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1226,30 +962,44 @@ impl FinshSession {
     pub async fn set_favorite_json(this: Instance<Self>, item_id: String, state: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let engine = match clone_engine(&this) {
+                Ok(e) => e,
+                Err(err) => return encode_err(err),
             };
             offload_blocking(move || {
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
                 let mark = if state == "unfavorite" {
                     FavoriteMark::Unfavorite
                 } else {
                     FavoriteMark::Favorite
                 };
-                let (api, server, user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.set_favorite(&server, &token, &user_id, &ItemId(item_id), mark) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
+                let id = ItemId(item_id);
+                let res = api.set_favorite(&server, &token, &user_id, &id, mark);
+                if res.is_ok()
+                    && let Ok(mut guard) = engine.lock()
+                {
+                    drop(guard.update_cached_user_data(
+                        &server.id,
+                        &user_id,
+                        &id,
+                        CachedUserDataPatch {
+                            played: None,
+                            is_favorite: Some(matches!(mark, FavoriteMark::Favorite)),
+                            resume_ms: None,
+                        },
+                    ));
                 }
+                encode_result(res.map(|()| true))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, item_id, state);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1261,26 +1011,16 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
+            run_with_creds(clone_engine(&this), move |api, server, user_id, token| {
                 let lim = usize::try_from(limit).unwrap_or(12);
-                match api.get_similar_items(&server, &token, &user_id, &ItemId(item_id), lim) {
-                    Ok(items) => encode_ok(items),
-                    Err(err) => encode_err(err.to_string()),
-                }
+                encode_result(api.get_similar_items(server, token, user_id, &ItemId(item_id), lim))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, item_id, limit);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1292,26 +1032,16 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
+            run_with_creds(clone_engine(&this), move |api, server, user_id, token| {
                 let lim = usize::try_from(limit).unwrap_or(24);
-                match api.get_person_items(&server, &token, &user_id, &ItemId(person_id), lim) {
-                    Ok(items) => encode_ok(items),
-                    Err(err) => encode_err(err.to_string()),
-                }
+                encode_result(api.get_person_items(server, token, user_id, &ItemId(person_id), lim))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, person_id, limit);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1319,25 +1049,15 @@ impl FinshSession {
     pub async fn get_media_segments_json(this: Instance<Self>, item_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.get_media_segments(&server, &token, &ItemId(item_id)) {
-                    Ok(segments) => encode_ok(segments),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(api.get_media_segments(server, token, &ItemId(item_id)))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, item_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1349,24 +1069,15 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let Ok(mut guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
-                match guard.configure_seerr(&base_url, &api_key) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_engine_blocking(clone_engine(&this), move |guard| {
+                encode_result(guard.configure_seerr(&base_url, &api_key).map(|()| true))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, base_url, api_key);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1377,16 +1088,13 @@ impl FinshSession {
         {
             offload_blocking(move || {
                 let client_id = default_identity().device_id;
-                match NativeEngine::seerr_initiate_plex_pin(&client_id) {
-                    Ok(pin) => encode_ok(pin),
-                    Err(err) => encode_err(err.to_string()),
-                }
+                encode_result(NativeEngine::seerr_initiate_plex_pin(&client_id))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1395,32 +1103,20 @@ impl FinshSession {
         drop(this);
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let id_u64 = match parse_positive_u64(pin_id, "pin_id") {
+                Ok(id) => id,
+                Err(err) => return encode_err(err),
+            };
             offload_blocking(move || {
-                let id_u64 = if pin_id.is_finite() && pin_id > 0.0 {
-                    #[expect(
-                        clippy::as_conversions,
-                        clippy::cast_possible_truncation,
-                        clippy::cast_sign_loss,
-                        reason = "clamped positive JS Plex PIN ID to u64"
-                    )]
-                    {
-                        pin_id as u64
-                    }
-                } else {
-                    return encode_err("invalid pin_id");
-                };
                 let client_id = default_identity().device_id;
-                match NativeEngine::seerr_poll_plex_pin(&client_id, id_u64) {
-                    Ok(pin) => encode_ok(pin),
-                    Err(err) => encode_err(err.to_string()),
-                }
+                encode_result(NativeEngine::seerr_poll_plex_pin(&client_id, id_u64))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = pin_id;
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1432,34 +1128,15 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let expected_key = {
-                    let Ok(guard) = engine.lock() else {
-                        return encode_err("engine lock poisoned");
-                    };
-                    guard.active_seerr_key()
-                };
-                let client = match HttpSeerrClient::authenticate_plex(&base_url, &plex_token) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err.to_string()),
-                };
-                let Ok(mut guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
-                match guard.install_seerr_client(&expected_key, client) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            install_seerr_auth(clone_engine(&this), move || {
+                HttpSeerrClient::authenticate_plex(&base_url, &plex_token)
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, base_url, plex_token);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1472,35 +1149,15 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let expected_key = {
-                    let Ok(guard) = engine.lock() else {
-                        return encode_err("engine lock poisoned");
-                    };
-                    guard.active_seerr_key()
-                };
-                let client = match HttpSeerrClient::authenticate_local(&base_url, &email, &password)
-                {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err.to_string()),
-                };
-                let Ok(mut guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
-                match guard.install_seerr_client(&expected_key, client) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            install_seerr_auth(clone_engine(&this), move || {
+                HttpSeerrClient::authenticate_local(&base_url, &email, &password)
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, base_url, email, password);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1513,35 +1170,15 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let expected_key = {
-                    let Ok(guard) = engine.lock() else {
-                        return encode_err("engine lock poisoned");
-                    };
-                    guard.active_seerr_key()
-                };
-                let client =
-                    match HttpSeerrClient::authenticate_jellyfin(&base_url, &username, &password) {
-                        Ok(c) => c,
-                        Err(err) => return encode_err(err.to_string()),
-                    };
-                let Ok(mut guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
-                match guard.install_seerr_client(&expected_key, client) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            install_seerr_auth(clone_engine(&this), move || {
+                HttpSeerrClient::authenticate_jellyfin(&base_url, &username, &password)
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, base_url, username, password);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1549,30 +1186,20 @@ impl FinshSession {
     pub async fn seerr_discover_json(this: Instance<Self>, kind: String, page: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
+            run_with_seerr(clone_engine(&this), move |client| {
                 let discover_kind = match kind.as_str() {
-                    "movies" => finsh_engine::SeerrDiscoverKind::Movies,
-                    "tv" => finsh_engine::SeerrDiscoverKind::Tv,
-                    _ => finsh_engine::SeerrDiscoverKind::Trending,
+                    "movies" => SeerrDiscoverKind::Movies,
+                    "tv" => SeerrDiscoverKind::Tv,
+                    _ => SeerrDiscoverKind::Trending,
                 };
-                let client = match snapshot_seerr(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match client.discover(discover_kind, page) {
-                    Ok(items) => encode_ok(items),
-                    Err(err) => encode_err(err.to_string()),
-                }
+                encode_result(client.discover(discover_kind, page))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, kind, page);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1580,25 +1207,15 @@ impl FinshSession {
     pub async fn seerr_search_json(this: Instance<Self>, query: String, page: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let client = match snapshot_seerr(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match client.search(&query, page) {
-                    Ok(items) => encode_ok(items),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_seerr(clone_engine(&this), move |client| {
+                encode_result(client.search(&query, page))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, query, page);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1611,47 +1228,28 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let id_u64 = match parse_positive_u64(tmdb_id, "tmdb_id") {
+                Ok(id) => id,
+                Err(err) => return encode_err(err),
             };
-            offload_blocking(move || {
+            run_with_seerr(clone_engine(&this), move |client| {
                 let mt = if media_type == "tv" {
                     SeerrMediaType::Tv
                 } else {
                     SeerrMediaType::Movie
                 };
-                let id_u64 = if tmdb_id.is_finite() && tmdb_id > 0.0 {
-                    #[expect(
-                        clippy::as_conversions,
-                        clippy::cast_possible_truncation,
-                        clippy::cast_sign_loss,
-                        reason = "clamped positive JS TMDB ID to u64"
-                    )]
-                    {
-                        tmdb_id as u64
-                    }
-                } else {
-                    return encode_err("invalid tmdb_id");
-                };
                 let seasons: Vec<u32> = seasons_csv
                     .split(',')
                     .filter_map(|s| s.trim().parse::<u32>().ok())
                     .collect();
-                let client = match snapshot_seerr(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match client.request_media(mt, id_u64, &seasons) {
-                    Ok(req) => encode_ok(req),
-                    Err(err) => encode_err(err.to_string()),
-                }
+                encode_result(client.request_media(mt, id_u64, &seasons))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, media_type, tmdb_id, seasons_csv);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1659,25 +1257,15 @@ impl FinshSession {
     pub async fn seerr_requests_json(this: Instance<Self>, take: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let client = match snapshot_seerr(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match client.list_requests(take) {
-                    Ok(reqs) => encode_ok(reqs),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_seerr(clone_engine(&this), move |client| {
+                encode_result(client.list_requests(take))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, take);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1685,25 +1273,15 @@ impl FinshSession {
     pub async fn seerr_tv_seasons_json(this: Instance<Self>, tmdb_id: u64) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let client = match snapshot_seerr(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match client.get_tv_seasons(tmdb_id) {
-                    Ok(seasons) => encode_ok(seasons),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_seerr(clone_engine(&this), move |client| {
+                encode_result(client.get_tv_seasons(tmdb_id))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, tmdb_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1711,21 +1289,19 @@ impl FinshSession {
     pub async fn seerr_status_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let res = match clone_engine(&this) {
+                Ok(engine) => match engine.lock() {
+                    Ok(guard) => encode_ok(guard.seerr_status()),
+                    Err(_) => encode_err("engine lock poisoned"),
+                },
+                Err(err) => encode_err(err),
             };
-            offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
-                encode_ok(guard.seerr_status())
-            })
-            .await
+            std::future::ready(res).await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = this;
-            encode_err("native http client is not available on wasm32")
+            drop(this);
+            std::future::ready(encode_err(WASM_UNAVAILABLE)).await
         }
     }
 
@@ -1733,24 +1309,15 @@ impl FinshSession {
     pub async fn seerr_sign_out_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let Ok(mut guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
-                match guard.seerr_sign_out() {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_engine_blocking(clone_engine(&this), |guard| {
+                encode_result(guard.seerr_sign_out().map(|()| true))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = this;
-            encode_err("native http client is not available on wasm32")
+            drop(this);
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1758,21 +1325,19 @@ impl FinshSession {
     pub async fn ratings_status_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let res = match clone_engine(&this) {
+                Ok(engine) => match engine.lock() {
+                    Ok(guard) => encode_ok(guard.ratings_status()),
+                    Err(_) => encode_err("engine lock poisoned"),
+                },
+                Err(err) => encode_err(err),
             };
-            offload_blocking(move || {
-                let Ok(guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
-                encode_ok(guard.ratings_status())
-            })
-            .await
+            std::future::ready(res).await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = this;
-            encode_err("native http client is not available on wasm32")
+            drop(this);
+            std::future::ready(encode_err(WASM_UNAVAILABLE)).await
         }
     }
 
@@ -1780,25 +1345,15 @@ impl FinshSession {
     pub async fn admin_capabilities_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.get_admin_capabilities(&server, &token) {
-                    Ok(caps) => encode_ok(caps),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), |api, server, _user_id, token| {
+                encode_result(api.get_admin_capabilities(server, token))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = this;
-            encode_err("native http client is not available on wasm32")
+            drop(this);
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1806,39 +1361,66 @@ impl FinshSession {
     pub async fn admin_dashboard_json(this: Instance<Self>, activity_limit: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                fn collect_scoped<T, E: std::fmt::Display>(
+                    label: &str,
+                    joined: std::thread::Result<Result<T, E>>,
+                    errors: &mut Vec<String>,
+                ) -> Option<T> {
+                    match joined {
+                        Ok(Ok(val)) => Some(val),
+                        Ok(Err(err)) => {
+                            errors.push(format!("{label}: {err}"));
+                            None
+                        }
+                        Err(_) => {
+                            errors.push(format!("{label}: worker panicked"));
+                            None
+                        }
+                    }
+                }
                 let limit = usize::try_from(activity_limit).unwrap_or(20).max(1);
-                let capabilities = match api.get_admin_capabilities(&server, &token) {
+                let capabilities = match api.get_admin_capabilities(server, token) {
                     Ok(c) => c,
                     Err(err) => return encode_err(err.to_string()),
                 };
                 if !capabilities.is_admin {
-                    return encode_ok(finsh_core::AdminDashboard {
+                    return encode_ok(AdminDashboard {
                         capabilities,
-                        ..finsh_core::AdminDashboard::default()
+                        ..AdminDashboard::default()
                     });
                 }
-                let sessions = api.get_admin_sessions(&server, &token).unwrap_or_default();
-                let activity = api
-                    .get_admin_activity(&server, &token, limit)
-                    .unwrap_or_default();
-                let tasks = api.get_scheduled_tasks(&server, &token).unwrap_or_default();
-                let libraries = api.get_virtual_folders(&server, &token).unwrap_or_default();
-                let plugins = api.get_plugins(&server, &token).unwrap_or_default();
-                encode_ok(finsh_core::AdminDashboard {
+                let (sessions_r, activity_r, tasks_r, libraries_r, plugins_r) =
+                    std::thread::scope(|s| {
+                        let h_sessions = s.spawn(|| api.get_admin_sessions(server, token));
+                        let h_activity = s.spawn(|| api.get_admin_activity(server, token, limit));
+                        let h_tasks = s.spawn(|| api.get_scheduled_tasks(server, token));
+                        let h_libraries = s.spawn(|| api.get_virtual_folders(server, token));
+                        let h_plugins = s.spawn(|| api.get_plugins(server, token));
+                        (
+                            h_sessions.join(),
+                            h_activity.join(),
+                            h_tasks.join(),
+                            h_libraries.join(),
+                            h_plugins.join(),
+                        )
+                    });
+                let mut errors = Vec::new();
+                let sessions = collect_scoped("sessions", sessions_r, &mut errors);
+                let activity = collect_scoped("activity", activity_r, &mut errors);
+                let tasks = collect_scoped("tasks", tasks_r, &mut errors);
+                let libraries = collect_scoped("libraries", libraries_r, &mut errors);
+                let plugins = collect_scoped("plugins", plugins_r, &mut errors);
+                if errors.len() == 5 {
+                    return encode_err(errors.join("; "));
+                }
+                encode_ok(AdminDashboard {
                     capabilities,
-                    sessions,
-                    activity,
-                    tasks,
-                    libraries,
-                    plugins,
+                    sessions: sessions.unwrap_or_default(),
+                    activity: activity.unwrap_or_default(),
+                    tasks: tasks.unwrap_or_default(),
+                    libraries: libraries.unwrap_or_default(),
+                    plugins: plugins.unwrap_or_default(),
                 })
             })
             .await
@@ -1846,7 +1428,7 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, activity_limit);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1854,25 +1436,18 @@ impl FinshSession {
     pub async fn admin_start_task_json(this: Instance<Self>, task_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.start_scheduled_task(&server, &token, &task_id) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(
+                    api.start_scheduled_task(server, token, &task_id)
+                        .map(|()| true),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, task_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1880,25 +1455,18 @@ impl FinshSession {
     pub async fn admin_stop_task_json(this: Instance<Self>, task_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.stop_scheduled_task(&server, &token, &task_id) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(
+                    api.stop_scheduled_task(server, token, &task_id)
+                        .map(|()| true),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, task_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1906,25 +1474,15 @@ impl FinshSession {
     pub async fn admin_refresh_libraries_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.refresh_all_libraries(&server, &token) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), |api, server, _user_id, token| {
+                encode_result(api.refresh_all_libraries(server, token).map(|()| true))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = this;
-            encode_err("native http client is not available on wasm32")
+            drop(this);
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1932,25 +1490,15 @@ impl FinshSession {
     pub async fn admin_restart_server_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.restart_server(&server, &token) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), |api, server, _user_id, token| {
+                encode_result(api.restart_server(server, token).map(|()| true))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = this;
-            encode_err("native http client is not available on wasm32")
+            drop(this);
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1958,25 +1506,18 @@ impl FinshSession {
     pub async fn admin_stop_session_json(this: Instance<Self>, session_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.stop_session_playback(&server, &token, &session_id) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(
+                    api.stop_session_playback(server, token, &session_id)
+                        .map(|()| true),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, session_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -1989,25 +1530,18 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.send_session_message(&server, &token, &session_id, &header, &text) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(
+                    api.send_session_message(server, token, &session_id, &header, &text)
+                        .map(|()| true),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, session_id, header, text);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2015,25 +1549,15 @@ impl FinshSession {
     pub async fn admin_logs_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.get_server_logs(&server, &token) {
-                    Ok(logs) => encode_ok(logs),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), |api, server, _user_id, token| {
+                encode_result(api.get_server_logs(server, token))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = this;
-            encode_err("native http client is not available on wasm32")
+            drop(this);
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2041,25 +1565,15 @@ impl FinshSession {
     pub async fn admin_log_content_json(this: Instance<Self>, name: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.get_server_log_content(&server, &token, &name) {
-                    Ok(text) => encode_ok(text),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(api.get_server_log_content(server, token, &name))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, name);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2067,25 +1581,15 @@ impl FinshSession {
     pub async fn admin_users_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.get_admin_users(&server, &token) {
-                    Ok(users) => encode_ok(users),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), |api, server, _user_id, token| {
+                encode_result(api.get_admin_users(server, token))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = this;
-            encode_err("native http client is not available on wasm32")
+            drop(this);
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2093,25 +1597,15 @@ impl FinshSession {
     pub async fn admin_devices_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.get_admin_devices(&server, &token) {
-                    Ok(devices) => encode_ok(devices),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), |api, server, _user_id, token| {
+                encode_result(api.get_admin_devices(server, token))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = this;
-            encode_err("native http client is not available on wasm32")
+            drop(this);
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2119,25 +1613,18 @@ impl FinshSession {
     pub async fn admin_delete_device_json(this: Instance<Self>, device_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.delete_admin_device(&server, &token, &device_id) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(
+                    api.delete_admin_device(server, token, &device_id)
+                        .map(|()| true),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, device_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2145,25 +1632,18 @@ impl FinshSession {
     pub async fn admin_refresh_item_json(this: Instance<Self>, item_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.refresh_item_metadata(&server, &token, &ItemId(item_id)) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(
+                    api.refresh_item_metadata(server, token, &ItemId(item_id))
+                        .map(|()| true),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, item_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2175,25 +1655,15 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.create_admin_user(&server, &token, &name, &password) {
-                    Ok(user) => encode_ok(user),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(api.create_admin_user(server, token, &name, &password))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, name, password);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2201,25 +1671,18 @@ impl FinshSession {
     pub async fn admin_delete_user_json(this: Instance<Self>, user_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.delete_admin_user(&server, &token, &UserId(user_id)) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(
+                    api.delete_admin_user(server, token, &UserId(user_id))
+                        .map(|()| true),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, user_id);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2231,29 +1694,22 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
             let policy: AdminUserPolicyUpdate = match serde_json::from_str(&policy_json) {
                 Ok(p) => p,
                 Err(err) => return encode_err(format!("invalid policy json: {err}")),
             };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.update_admin_user_policy(&server, &token, &UserId(user_id), policy) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(
+                    api.update_admin_user_policy(server, token, &UserId(user_id), policy)
+                        .map(|()| true),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, user_id, policy_json);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2265,30 +1721,18 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.reset_admin_user_password(
-                    &server,
-                    &token,
-                    &UserId(user_id),
-                    &new_password,
-                ) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
+                encode_result(
+                    api.reset_admin_user_password(server, token, &UserId(user_id), &new_password)
+                        .map(|()| true),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, user_id, new_password);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2296,25 +1740,15 @@ impl FinshSession {
     pub async fn admin_shutdown_server_json(this: Instance<Self>) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, _user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                match api.shutdown_server(&server, &token) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), |api, server, _user_id, token| {
+                encode_result(api.shutdown_server(server, token).map(|()| true))
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = this;
-            encode_err("native http client is not available on wasm32")
+            drop(this);
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2326,31 +1760,19 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                let ids: Vec<ItemId> = item_ids_csv
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| ItemId(s.to_owned()))
-                    .collect();
-                match api.create_playlist(&server, &token, &user_id, &name, &ids) {
-                    Ok(id) => encode_ok(id.0),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, user_id, token| {
+                let ids = parse_csv_item_ids(&item_ids_csv);
+                encode_result(
+                    api.create_playlist(server, token, user_id, &name, &ids)
+                        .map(|id| id.0),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, name, item_ids_csv);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2362,31 +1784,19 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let (api, server, user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
-                let ids: Vec<ItemId> = item_ids_csv
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| ItemId(s.to_owned()))
-                    .collect();
-                match api.add_to_playlist(&server, &token, &user_id, &ItemId(playlist_id), &ids) {
-                    Ok(()) => encode_ok(true),
-                    Err(err) => encode_err(err.to_string()),
-                }
+            run_with_creds(clone_engine(&this), move |api, server, user_id, token| {
+                let ids = parse_csv_item_ids(&item_ids_csv);
+                encode_result(
+                    api.add_to_playlist(server, token, user_id, &ItemId(playlist_id), &ids)
+                        .map(|()| true),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, playlist_id, item_ids_csv);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2398,25 +1808,22 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
-            };
-            offload_blocking(move || {
-                let Ok(mut guard) = engine.lock() else {
-                    return encode_err("engine lock poisoned");
-                };
-                guard.configure_ratings(
-                    (!tvdb_api_key.is_empty()).then_some(tvdb_api_key),
-                    (!mdblist_api_key.is_empty()).then_some(mdblist_api_key),
-                );
-                encode_ok(true)
+            run_engine_blocking(clone_engine(&this), move |guard| {
+                encode_result(
+                    guard
+                        .try_configure_ratings(
+                            (!tvdb_api_key.is_empty()).then_some(tvdb_api_key),
+                            (!mdblist_api_key.is_empty()).then_some(mdblist_api_key),
+                        )
+                        .map(|_| true),
+                )
             })
             .await
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, tvdb_api_key, mdblist_api_key);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
@@ -2428,8 +1835,9 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(engine) = clone_engine(&this) else {
-                return encode_err("native engine unavailable");
+            let engine = match clone_engine(&this) {
+                Ok(e) => e,
+                Err(err) => return encode_err(err),
             };
             offload_blocking(move || {
                 let provider_ids: std::collections::BTreeMap<String, String> =
@@ -2453,23 +1861,31 @@ impl FinshSession {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (this, kind, provider_ids_json);
-            encode_err("native http client is not available on wasm32")
+            encode_err(WASM_UNAVAILABLE)
         }
     }
 
-    /// Returns a primary poster image URL for `item_id` on the active server (never blocks on HTTP).
+    /// Returns a primary poster image URL for `item_id` (returns local `file://` URI on disk cache hit,
+    /// or HTTP URL while enqueueing a non-blocking background cache fill).
     pub fn primary_image_url(&self, item_id: String, tag: String, max_width: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Ok(meta) = self.meta.read() else {
-                return String::new();
-            };
-            let Some(server) = &meta.server else {
-                return String::new();
-            };
-            let tag_opt = (!tag.is_empty()).then_some(tag.as_str());
-            let width_opt = (max_width > 0).then_some(max_width);
-            urls::primary_image_url(server, &ItemId(item_id), tag_opt, width_opt)
+            with_server_meta(&self.meta, |server, _token| {
+                let tag_opt = (!tag.is_empty()).then_some(tag.as_str());
+                let width_opt = (max_width > 0).then_some(max_width);
+                let http_url =
+                    urls::primary_image_url(server, &ItemId(item_id.clone()), tag_opt, width_opt);
+                if let (Some(t), Ok(engine)) = (tag_opt, &self.engine) {
+                    let key = image_cache_key(&server.id.0, &item_id, "primary", t, max_width);
+                    if let Ok(mut guard) = engine.try_lock() {
+                        if let Ok(Some(uri)) = guard.lookup_image_uri(&key) {
+                            return uri;
+                        }
+                        enqueue_image_prefetch(Arc::clone(engine), key, http_url.clone());
+                    }
+                }
+                http_url
+            })
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -2478,19 +1894,27 @@ impl FinshSession {
         }
     }
 
-    /// Returns a backdrop image URL for `item_id` on the active server (never blocks on HTTP).
+    /// Returns a backdrop image URL for `item_id` (returns local `file://` URI on disk cache hit,
+    /// or HTTP URL while enqueueing a non-blocking background cache fill).
     pub fn backdrop_image_url(&self, item_id: String, tag: String, max_width: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Ok(meta) = self.meta.read() else {
-                return String::new();
-            };
-            let Some(server) = &meta.server else {
-                return String::new();
-            };
-            let tag_opt = (!tag.is_empty()).then_some(tag.as_str());
-            let width_opt = (max_width > 0).then_some(max_width);
-            urls::backdrop_image_url(server, &ItemId(item_id), tag_opt, width_opt)
+            with_server_meta(&self.meta, |server, _token| {
+                let tag_opt = (!tag.is_empty()).then_some(tag.as_str());
+                let width_opt = (max_width > 0).then_some(max_width);
+                let http_url =
+                    urls::backdrop_image_url(server, &ItemId(item_id.clone()), tag_opt, width_opt);
+                if let (Some(t), Ok(engine)) = (tag_opt, &self.engine) {
+                    let key = image_cache_key(&server.id.0, &item_id, "backdrop", t, max_width);
+                    if let Ok(mut guard) = engine.try_lock() {
+                        if let Ok(Some(uri)) = guard.lookup_image_uri(&key) {
+                            return uri;
+                        }
+                        enqueue_image_prefetch(Arc::clone(engine), key, http_url.clone());
+                    }
+                }
+                http_url
+            })
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -2509,20 +1933,16 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Ok(meta) = self.meta.read() else {
-                return String::new();
-            };
-            let Some(server) = &meta.server else {
-                return String::new();
-            };
-            urls::subtitle_url(
-                server,
-                &ItemId(item_id),
-                &media_source_id,
-                stream_index,
-                &format,
-                meta.access_token.as_deref(),
-            )
+            with_server_meta(&self.meta, |server, token| {
+                urls::subtitle_url(
+                    server,
+                    &ItemId(item_id),
+                    &media_source_id,
+                    stream_index,
+                    &format,
+                    token,
+                )
+            })
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -2535,43 +1955,13 @@ impl FinshSession {
     pub fn audio_stream_url(&self, item_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Ok(meta) = self.meta.read() else {
-                return String::new();
-            };
-            let Some(server) = &meta.server else {
-                return String::new();
-            };
-            urls::audio_stream_url(server, &ItemId(item_id), meta.access_token.as_deref())
+            with_server_meta(&self.meta, |server, token| {
+                urls::audio_stream_url(server, &ItemId(item_id), token)
+            })
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = item_id;
-            String::new()
-        }
-    }
-
-    /// Returns a trickplay sprite tile URL for timeline scrubbing previews (never blocks on HTTP).
-    pub fn trickplay_tile_url(&self, item_id: String, width: u32, tile_index: u32) -> String {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let Ok(meta) = self.meta.read() else {
-                return String::new();
-            };
-            let Some(server) = &meta.server else {
-                return String::new();
-            };
-            urls::trickplay_tile_url(
-                server,
-                &ItemId(item_id),
-                None,
-                width,
-                tile_index,
-                meta.access_token.as_deref(),
-            )
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (item_id, width, tile_index);
             String::new()
         }
     }
@@ -2586,21 +1976,10 @@ impl FinshSession {
     ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Ok(meta) = self.meta.read() else {
-                return String::new();
-            };
-            let Some(server) = &meta.server else {
-                return String::new();
-            };
-            let ms = (!media_source_id.is_empty()).then_some(media_source_id.as_str());
-            urls::trickplay_tile_url(
-                server,
-                &ItemId(item_id),
-                ms,
-                width,
-                tile_index,
-                meta.access_token.as_deref(),
-            )
+            with_server_meta(&self.meta, |server, token| {
+                let ms = (!media_source_id.is_empty()).then_some(media_source_id.as_str());
+                urls::trickplay_tile_url(server, &ItemId(item_id), ms, width, tile_index, token)
+            })
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -2608,40 +1987,4 @@ impl FinshSession {
             String::new()
         }
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn parse_sort_by(raw: &str) -> LibrarySort {
-    match raw {
-        "date_created" => LibrarySort::DateCreated,
-        "premiere_date" => LibrarySort::PremiereDate,
-        "community_rating" => LibrarySort::CommunityRating,
-        _ => LibrarySort::Name,
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn parse_sort_order(raw: &str) -> SortOrder {
-    if raw == "desc" {
-        SortOrder::Descending
-    } else {
-        SortOrder::Ascending
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn parse_media_kinds(raw: &str) -> Vec<MediaKind> {
-    raw.split(',')
-        .filter_map(|token| match token.trim().to_ascii_lowercase().as_str() {
-            "movie" => Some(MediaKind::Movie),
-            "series" => Some(MediaKind::Series),
-            "season" => Some(MediaKind::Season),
-            "episode" => Some(MediaKind::Episode),
-            "album" | "musicalbum" => Some(MediaKind::Album),
-            "audio" => Some(MediaKind::Audio),
-            "box_set" | "boxset" => Some(MediaKind::BoxSet),
-            "playlist" => Some(MediaKind::Playlist),
-            _ => None,
-        })
-        .collect()
 }

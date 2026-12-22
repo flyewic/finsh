@@ -1,4 +1,5 @@
 import { cleanup, computed, resource, signal, View } from "nsh";
+import { createDebouncedSignal } from "../data/async";
 import type { Feed } from "../data/seerr";
 import { unique } from "../data/seerr";
 import { seerr } from "../integrations";
@@ -12,6 +13,7 @@ import { SeerrCard } from "../ui/SeerrCard";
 import { ErrorState, LoadingState, SkeletonRow } from "../ui/Status";
 
 const TYPING_PAUSE_MS = 400;
+const PAGE_SIZE = 20;
 
 const Loading = () => (
   <LoadingState label="Loading titles">
@@ -47,17 +49,24 @@ function Results(props: { text: string }) {
   const state = signal<"idle" | "loading" | "end" | "failed">("idle");
   const first = resource(() => seerr.search(text));
   const all = computed(() => unique([...(first() ?? []), ...more()]));
+  const hasMore = () => state() !== "end" && (page() > 1 || (first()?.length ?? 0) >= PAGE_SIZE);
+  let disposed = false;
+  cleanup(() => {
+    disposed = true;
+  });
 
   async function loadMore() {
+    if (state() === "loading" || disposed) return;
     state.set("loading");
     try {
       const next = await seerr.search(text, page() + 1);
+      if (disposed) return;
       const before = all().length;
       page.set(page() + 1);
       more.set([...more(), ...next]);
-      state.set(next.length && all().length > before ? "idle" : "end");
+      state.set(next.length >= PAGE_SIZE && all().length > before ? "idle" : "end");
     } catch {
-      state.set("failed");
+      if (!disposed) state.set("failed");
     }
   }
 
@@ -81,7 +90,7 @@ function Results(props: { text: string }) {
               )}
             </Each>
           </View>
-          <If when={state() !== "end"}>
+          <If when={hasMore()}>
             <Button
               label={state() === "failed" ? "Try Again" : "Show More"}
               busy={state() === "loading"}
@@ -103,16 +112,11 @@ const feeds: { feed: Feed; title: string }[] = [
 
 /** What the library doesn't have yet, to look through and request. */
 export function Discover(props: { text?: string }) {
-  const text = signal(props.text ?? "");
-  const query = signal(props.text?.trim() ?? "");
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  cleanup(() => clearTimeout(timer));
-  function change(value: string, wait = TYPING_PAUSE_MS) {
-    text.set(value);
-    clearTimeout(timer);
-    const next = value.trim();
-    if (!next || !wait) query.set(next);
-    else timer = setTimeout(() => query.set(next), wait);
+  const input = createDebouncedSignal((props.text ?? "").trim(), TYPING_PAUSE_MS);
+  const query = () => input.value().trim();
+  function change(value: string, immediate = false) {
+    if (immediate || !value.trim()) input.setImmediate(value);
+    else input.set(value);
   }
   return (
     <Page
@@ -123,9 +127,9 @@ export function Discover(props: { text?: string }) {
           testID="discover-input"
           label="Search Seerr"
           placeholder="Movies and shows to request"
-          value={text()}
-          onChange={change}
-          onSubmit={() => change(text(), 0)}
+          value={input.raw()}
+          onChange={(value) => change(value)}
+          onSubmit={() => change(input.raw(), true)}
         />
       }
     >

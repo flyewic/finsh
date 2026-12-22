@@ -30,7 +30,7 @@ export function Segmented<T extends string>(props: {
             ref={useFocusStop()}
             selected={props.value === option().value}
             onPress={() => props.onChange(option().value)}
-            class={`group min-h-10 items-center justify-center rounded-sm px-3 pointer-fine:min-h-8 ${focusRing} ${props.fill ? "flex-1" : ""}`}
+            class={`group min-h-10 cursor-pointer items-center justify-center rounded-sm px-3 pointer-fine:min-h-8 ${focusRing} ${props.fill ? "flex-1" : ""}`}
           >
             <Text class="text-sm font-medium text-muted-foreground group-hover:text-foreground group-selected:text-foreground-strong group-selected:group-hover:text-foreground-strong">
               {option().label}

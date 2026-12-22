@@ -166,8 +166,12 @@ test("accounts switch without a password, and the last one stays a press away", 
   await app.press("id:sidebar >> role:button[Switch to ada]");
   await app.waitFor("id:sidebar >> role:button[Switch to Kids]");
   const again = await open("../App.tsx", { platform: "linux", width: 1280, height: 820, storage: app.storage() });
-  await again.waitFor("id:sidebar >> role:button[Switch to Kids]");
-  expect(again.texts()).toContain("ada");
+  try {
+    await again.waitFor("id:sidebar >> role:button[Switch to Kids]");
+    expect(again.texts()).toContain("ada");
+  } finally {
+    again.dispose();
+  }
 
   // Signing out of one leaves the other.
   await app.press("id:sidebar >> role:button[Settings]");
@@ -238,7 +242,11 @@ test("Seerr connects, finds, requests and stays with its account", async () => {
 
   // Another launch still has it. Another account doesn't.
   const again = await open("../App.tsx", { platform: "linux", width: 1280, height: 820 });
-  await again.waitFor("id:sidebar >> role:button[Discover]");
+  try {
+    await again.waitFor("id:sidebar >> role:button[Discover]");
+  } finally {
+    again.dispose();
+  }
   await app.press("id:sidebar >> role:button[Switch Account]");
   await app.press("role:button[Add Account]");
   await app.waitFor("label:People on this server >> role:button[Kids]");

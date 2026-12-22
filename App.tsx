@@ -18,7 +18,9 @@ const renderRoot = (route: RootRoute) => {
     case "player":
       return (
         <NavPage headerVisible={false} class="flex-1 bg-black">
-          <Player request={route.request} />
+          <FocusScope.Provider value={() => rootNav.routes().at(-1) === route}>
+            <Player request={route.request} />
+          </FocusScope.Provider>
         </NavPage>
       );
     case "accounts":

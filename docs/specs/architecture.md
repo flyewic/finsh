@@ -12,15 +12,22 @@ Base (zero internal deps, 100% sync):
   finsh-vault  -> SecretVault trait & token storage
 
 Backend (depends only on finsh-core):
-  finsh-api    -> Jellyfin REST/WS protocol, Quick Connect, URL builders
-  finsh-store  -> CacheStore trait (SQLite WAL/FTS5 on native, browser storage on web)
-  finsh-player -> MediaPlayer trait, stream resolution, platform player backends
+  finsh-api     -> Jellyfin REST/WS protocol, Quick Connect, URL builders
+  finsh-store   -> CacheStore trait (SQLite WAL/FTS5 on native, browser storage on web)
+  finsh-player  -> MediaPlayer trait, stream resolution, platform player backends
+  finsh-seerr   -> Jellyseerr / Overseerr discovery and request client
+  finsh-ratings -> External ratings client (TVDb / MDBList)
+  finsh-mock    -> Local HTTP mock Jellyfin/Seerr server for dev and end-to-end tests
 
-Engine (headless, depends on Base + Backend):
-  finsh-engine -> authoritative session, library pagination/cache, playback coordinator
+Engine (headless, depends on Base + Backend, excluding finsh-mock):
+  finsh-engine  -> authoritative session, library pagination/cache, playback coordinator
 
-NSH Bridge (depends on finsh-core + finsh-engine + nsh-*):
-  finsh-native -> #[native_module("finsh-native")] exporting classes, modules, and native views to TSX
+NSH Bridge (depends on finsh-core + finsh-engine + finsh-player + nsh-*):
+  finsh-native  -> #[native_module("finsh-native")] exporting classes, modules, and native views to TSX
+
+Apps / Tooling:
+  finsh-mock-cli (apps/finsh-mock) -> standalone CLI wrapper around finsh-mock
+  xtask                            -> workspace verification gate and dependency checks
 
 UI Layer (TSX):
   App.tsx, src/ -> responsive desktop/mobile/web views, design tokens, headless *.test.tsx tests

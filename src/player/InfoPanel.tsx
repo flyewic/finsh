@@ -1,5 +1,5 @@
 import { computed, Text, View } from "nsh";
-import { clock } from "../format";
+import { clock, plural } from "../format";
 import { scale } from "../layout";
 import type { PlaybackPlan } from "../types";
 import type { Playback } from "./playback";
@@ -52,7 +52,7 @@ export function InfoPanel(props: {
       <Line label="Subtitles" value={subtitle() ? joined(subtitle()!.title, subtitle()!.codec, props.playback.burnsIn() && "drawn by the server") : "Off"} />
       <Line
         label="State"
-        value={joined(state(), `${clock(props.playback.positionMs())} of ${clock(props.playback.durationMs())}`, `${props.stalls} ${props.stalls === 1 ? "stall" : "stalls"}`)}
+        value={joined(state(), `${clock(props.playback.positionMs())} of ${clock(props.playback.durationMs())}`, plural(props.stalls, "stall"))}
       />
       <Line label="Address" value={info().address} />
       <Line label="Source" value={props.plan.mediaSourceId} />

@@ -22,3 +22,13 @@ test("a hint beside the rail goes to the other side without room", () => {
   expect(place({ x: 10, y: 50, width: 40, height: 40 }, tip, room, side)).toEqual({ x: 56, y: 56, ...tip });
   expect(place({ x: 350, y: 50, width: 40, height: 40 }, tip, room, side).x).toBe(244);
 });
+
+test("left and right sides honor start, center, and end alignment", () => {
+  const anchor = { x: 150, y: 100, width: 40, height: 60 };
+  const tip = { width: 100, height: 20 };
+  expect(place(anchor, tip, room, { side: "right", align: "start", gap: 6 })).toEqual({ x: 196, y: 100, ...tip });
+  expect(place(anchor, tip, room, { side: "right", align: "center", gap: 6 })).toEqual({ x: 196, y: 120, ...tip });
+  expect(place(anchor, tip, room, { side: "right", align: "end", gap: 6 })).toEqual({ x: 196, y: 140, ...tip });
+  expect(place(anchor, tip, room, { side: "left", align: "start", gap: 6 })).toEqual({ x: 44, y: 100, ...tip });
+  expect(place(anchor, tip, room, { side: "left", align: "end", gap: 6 })).toEqual({ x: 44, y: 140, ...tip });
+});

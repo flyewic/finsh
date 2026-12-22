@@ -11,8 +11,6 @@ const streamUrlSignal = signal("");
 const errorSignal = signal("");
 const playKeySignal = signal(0);
 
-export const musicQueue = () => queueSignal();
-export const musicIndex = () => indexSignal();
 export const currentTrack = computed<MediaItem | null>(() => queueSignal()[indexSignal()] ?? null);
 export const musicPaused = () => pausedSignal();
 export const musicPositionMs = () => positionMsSignal();
@@ -98,6 +96,8 @@ export function onMusicProgress(seconds: number) {
 }
 
 export function onMusicError(message: string) {
-  errorSignal.set(message || "Couldn't play this track.");
-  pausedSignal.set(true);
+  batch(() => {
+    errorSignal.set(message || "Couldn't play this track.");
+    pausedSignal.set(true);
+  });
 }

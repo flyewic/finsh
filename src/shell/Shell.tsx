@@ -1,5 +1,6 @@
-import { keymap, platform, resource, untracked, View } from "nsh";
+import { keymap, platform, untracked, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
+import { createCachedResource } from "../data/async";
 import { Admin } from "../screens/Admin";
 import { Collections } from "../screens/Collections";
 import { Detail } from "../screens/Detail";
@@ -19,7 +20,7 @@ import { isTv, layout } from "../layout";
 import { IconButton } from "../ui/Button";
 import { BottomBar } from "./BottomBar";
 import { MiniPlayer } from "./MiniPlayer";
-import { Palette, paletteOpen } from "./Palette";
+import { closePalette, Palette, paletteOpen } from "./Palette";
 import { stopMusic } from "../player/music";
 import { home, settings, useLibraryLinks } from "./sections";
 import { Sidebar } from "./Sidebar";
@@ -96,27 +97,28 @@ function PageBar(props: { class?: string }) {
 function Frame() {
   const libraries = useLibraryLinks();
   const links = () => [home, ...libraries(), settings];
+  const canShortcut = () => atShell() && !paletteOpen();
   keymap.bind("mod+f", () => {
-    if (atShell()) openSearch();
+    if (canShortcut()) openSearch();
   });
   keymap.bind("mod+r", () => {
-    if (atShell()) invalidateData();
+    if (canShortcut()) invalidateData();
   });
   keymap.bind("mod+,", () => {
-    if (atShell()) openSection({ name: "settings" });
+    if (canShortcut()) openSection({ name: "settings" });
   });
   keymap.bind("mod+shift+p", () => {
-    if (atShell()) swapBack();
+    if (canShortcut()) swapBack();
   });
   for (let i = 0; i < 9; i++) {
     keymap.bind(`mod+${i + 1}`, () => {
-      if (!atShell()) return;
+      if (!canShortcut()) return;
       const link = links()[i];
       if (link) openSection(link.section);
     });
   }
 
-  bindArrows(() => atShell() && !paletteOpen(), moveFocus);
+  bindArrows(canShortcut, moveFocus);
 
   return (
     <View class="flex-1 flex-row bg-background">
@@ -135,9 +137,11 @@ function Frame() {
         <NavStack state={nav} class="flex-1">
           {renderRoute}
         </NavStack>
-        {/* Pages scroll up to the window's edge. The shade keeps the window's buttons readable over them. */}
+        {/* Pages scroll up to the window's edge. Only shade the bar when a back button floats over content. */}
         <If when={platform.desktop && !isTv()}>
-          <View class="pointer-events-none absolute inset-x-0 top-0 h-16 bg-linear-to-b from-background/90 to-transparent" />
+          <If when={nav.routes().length > 1}>
+            <View class="pointer-events-none absolute inset-x-0 top-0 h-16 bg-linear-to-b from-background/90 to-transparent" />
+          </If>
           <PageBar class="absolute inset-x-0 top-0" />
         </If>
         <MiniPlayer />
@@ -158,10 +162,15 @@ export function Shell() {
 function Open() {
   const library = source();
   untracked(() => {
+    closePalette();
     stopMusic();
     void loadIntegrations();
   });
-  const hub = resource(dataVersion, () => library.home());
+  const hub = createCachedResource(
+    dataVersion,
+    library.cachedHome ? () => library.cachedHome!() : undefined,
+    () => library.home(),
+  );
   return (
     <Hub.Provider value={hub}>
       <FocusScope.Provider value={atShell}>

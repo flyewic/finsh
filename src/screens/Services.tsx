@@ -1,17 +1,18 @@
 // The forms behind Settings that connect Seerr and the rating sites.
 import { cleanup, type JSX, openUrl, signal, Text, View } from "nsh";
 import { FinshMeta } from "finsh-native";
+import { createAction } from "../data/async";
 import { errorText } from "../data/bridge";
 import { connectSeerr, connectSeerrWithPlex, savedRatingKeys, setRatingKeys } from "../integrations";
-import { isCompact, scale } from "../layout";
+import { scale } from "../layout";
 import { nav, username } from "../store";
 import { pageInset } from "../theme";
 import { Button } from "../ui/Button";
+import { ConfirmButton } from "../ui/ConfirmButton";
 import { Field } from "../ui/Field";
 import { Notice } from "../ui/Notice";
+import { OptionSwitch } from "../ui/OptionSwitch";
 import { Page } from "../ui/Page";
-import { Segmented } from "../ui/Segmented";
-import { Select } from "../ui/Select";
 import { Spinner } from "../ui/Status";
 
 function Form(props: { title: string; intro: string; children?: JSX.Element }) {
@@ -38,39 +39,74 @@ export function ConnectSeerr() {
   const urlError = signal("");
   const method = signal<Method>("jellyfin");
   const user = signal(username());
+  const userError = signal("");
   const email = signal("");
+  const emailError = signal("");
   const secret = signal("");
+  const secretError = signal("");
   const busy = signal(false);
   const notice = signal("");
   /** Plex's page, while Finsh waits for an answer from it. */
   const plexUrl = signal("");
+  const normalized = () => FinshMeta.normalizeServerUrl(url());
   let attempt: AbortController | undefined;
+  let disposed = false;
   const cancel = () => {
     attempt?.abort();
-    plexUrl.set("");
-    busy.set(false);
+    attempt = undefined;
+    if (!disposed) {
+      plexUrl.set("");
+      busy.set(false);
+    }
   };
-  cleanup(() => attempt?.abort());
+  cleanup(() => {
+    disposed = true;
+    attempt?.abort();
+  });
   const browse = (page: string) =>
     openUrl(page).then(
-      ({ opened }) => opened || notice.set("Couldn't open a browser on this device."),
-      () => notice.set("Couldn't open a browser on this device."),
+      ({ opened }) => !disposed && (opened || notice.set("Couldn't open a browser on this device.")),
+      () => !disposed && notice.set("Couldn't open a browser on this device."),
     );
 
   async function submit() {
-    const address = FinshMeta.normalizeServerUrl(url());
-    if (!address) return urlError.set("Enter your Seerr address, like https://seerr.example.com.");
+    if (busy() || disposed) return;
+    const address = normalized();
+    const chosen = method();
+    let valid = true;
+    if (!address) {
+      urlError.set("Enter your Seerr address, like https://seerr.example.com.");
+      valid = false;
+    }
+    if (chosen === "jellyfin" && !user().trim()) {
+      userError.set("Enter your Jellyfin username.");
+      valid = false;
+    }
+    if (chosen === "local" && !email().trim()) {
+      emailError.set("Enter your Seerr email address.");
+      valid = false;
+    }
+    if (chosen === "key" && !secret().trim()) {
+      secretError.set("Enter your Seerr API key.");
+      valid = false;
+    }
+    if ((chosen === "jellyfin" || chosen === "local") && !secret()) {
+      secretError.set("Enter your password.");
+      valid = false;
+    }
+    if (!valid) return;
+
     attempt?.abort();
     const current = new AbortController();
     attempt = current;
     busy.set(true);
     notice.set("");
     try {
-      const chosen = method();
       if (chosen === "plex") {
         await connectSeerrWithPlex(
           address,
           (page) => {
+            if (disposed || current.signal.aborted) return;
             plexUrl.set(page);
             void browse(page);
           },
@@ -83,11 +119,13 @@ export function ConnectSeerr() {
           user: (chosen === "jellyfin" ? user() : email()).trim(),
           password: secret(),
         });
-      if (!current.signal.aborted) nav.pop();
+      if (!current.signal.aborted && !disposed) nav.pop();
     } catch (error) {
-      if (current.signal.aborted) return;
+      if (current.signal.aborted || disposed) return;
       notice.set(errorText(error));
       cancel();
+    } finally {
+      if (attempt === current) cancel();
     }
   }
 
@@ -102,43 +140,53 @@ export function ConnectSeerr() {
           url.set(value);
           urlError.set("");
         }}
+        hint={
+          normalized().startsWith("http://")
+            ? "Unencrypted HTTP: credentials will be sent in plain text."
+            : undefined
+        }
         error={urlError()}
         keyboardType="url"
       />
-      <If
-        when={isCompact()}
-        else={
-          <Segmented
-            label="Sign in with"
-            fill
-            options={methods}
-            value={method()}
-            onChange={(value) => {
-              cancel();
-              secret.set("");
-              method.set(value);
-            }}
-          />
-        }
-      >
-        <View class="flex-row">
-          <Select
-            label="Sign in with"
-            options={methods}
-            value={method()}
-            onChange={(value) => {
-              cancel();
-              secret.set("");
-              method.set(value);
-            }}
-          />
-        </View>
-      </If>
+      <OptionSwitch
+        label="Sign in with"
+        fill
+        options={methods}
+        value={method()}
+        onChange={(value) => {
+          cancel();
+          secret.set("");
+          userError.set("");
+          emailError.set("");
+          secretError.set("");
+          method.set(value);
+        }}
+      />
       <If when={method() === "jellyfin"}>
-        <Field testID="seerr-user" label="Jellyfin username" value={user()} onChange={(value) => user.set(value)} autoComplete="username" />
+        <Field
+          testID="seerr-user"
+          label="Jellyfin username"
+          value={user()}
+          onChange={(value) => {
+            user.set(value);
+            userError.set("");
+          }}
+          error={userError()}
+          autoComplete="username"
+        />
       </If>
       <If when={method() === "local"}>
-        <Field testID="seerr-email" label="Email" value={email()} onChange={(value) => email.set(value)} keyboardType="email-address" />
+        <Field
+          testID="seerr-email"
+          label="Email"
+          value={email()}
+          onChange={(value) => {
+            email.set(value);
+            emailError.set("");
+          }}
+          error={emailError()}
+          keyboardType="email-address"
+        />
       </If>
       <If when={method() !== "plex"}>
         <Field
@@ -146,7 +194,11 @@ export function ConnectSeerr() {
           label={method() === "key" ? "API key" : "Password"}
           hint={method() === "key" ? "In Seerr under Settings, General. Requests are made as its owner." : undefined}
           value={secret()}
-          onChange={(value) => secret.set(value)}
+          onChange={(value) => {
+            secret.set(value);
+            secretError.set("");
+          }}
+          error={secretError()}
           onSubmit={() => void submit()}
           masked
         />
@@ -183,20 +235,16 @@ export function ConnectSeerr() {
 export function RatingSites() {
   const mdblist = signal("");
   const tvdb = signal("");
-  const busy = signal(false);
-  const notice = signal("");
+  const action = createAction();
   const replaces = () => savedRatingKeys().tvdb || savedRatingKeys().mdblist;
+  const wouldClear = () =>
+    (savedRatingKeys().mdblist && !mdblist().trim()) || (savedRatingKeys().tvdb && !tvdb().trim());
 
   async function save() {
-    busy.set(true);
-    notice.set("");
-    try {
+    await action.run(async () => {
       await setRatingKeys(tvdb().trim(), mdblist().trim());
-      nav.pop();
-    } catch (error) {
-      notice.set(errorText(error));
-      busy.set(false);
-    }
+      if (!action.disposed()) nav.pop();
+    });
   }
 
   return (
@@ -213,8 +261,20 @@ export function RatingSites() {
       <If when={replaces()}>
         <Text class="text-sm text-muted-foreground">Saving replaces both saved keys. An empty field removes that one.</Text>
       </If>
-      <Button variant="primary" label="Save" busy={busy()} onPress={() => void save()} />
-      <If when={notice()}>{(text) => <Notice text={text()} />}</If>
+      <If
+        when={wouldClear()}
+        else={<Button variant="primary" label="Save" busy={action.busy()} onPress={() => void save()} />}
+      >
+        <ConfirmButton
+          variant="primary"
+          confirmVariant="primary"
+          label="Save"
+          confirmLabel="Confirm Save"
+          busy={action.busy()}
+          onConfirm={() => void save()}
+        />
+      </If>
+      <If when={action.notice()}>{(text) => <Notice text={text()} />}</If>
     </Form>
   );
 }

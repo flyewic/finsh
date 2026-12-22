@@ -60,8 +60,11 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
     const refresh = dataVersion() !== version;
     version = dataVersion();
     untracked(() => {
-      // Refreshing reloads everything already on screen, so the list doesn't shrink under the user.
-      if (current) return void load(current, 0, refresh ? Math.max(pageSize, items().length) : pageSize);
+      // Refreshing reloads up to 4 pages of what's already on screen without unbounded fetches.
+      if (current) {
+        const refreshLimit = Math.min(Math.max(pageSize, items().length), pageSize * 4);
+        return void load(current, 0, refresh ? refreshLimit : pageSize);
+      }
       run++;
       seen.clear();
       batch(() => {
@@ -86,7 +89,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
     },
     retry() {
       const current = query();
-      if (current) void load(current, items().length ? next : 0);
+      if (current && state() !== "loading") void load(current, items().length ? next : 0);
     },
   };
 }

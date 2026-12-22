@@ -44,14 +44,35 @@ const icons = {
 };
 export type IconName = keyof typeof icons;
 
-/** A Lucide icon, 16pt and muted unless `class` sizes or tints it. */
-export function Icon(props: { name: IconName; class?: string }) {
+const DEFAULT_SIZE = 16;
+
+function iconSize(className?: string, size?: number): number {
+  if (size !== undefined) return size;
+  if (!className) return DEFAULT_SIZE;
+  let found = DEFAULT_SIZE;
+  for (const match of className.matchAll(/\bsize-(?:\[(\d+(?:\.\d+)?)px\]|(\d+(?:\.\d+)?))\b/g)) {
+    found = match[1] ? Number(match[1]) : Number(match[2]) * 4;
+  }
+  return found;
+}
+
+/** A Lucide icon, 16pt and muted unless `class` or `size` sizes or tints it. */
+export function Icon(props: { name: IconName; class?: string; size?: number }) {
   // Text grows on a TV, so icons do too, with room on both sides for the difference.
   const grow = () => Math.min(1.6, scale());
+  const style = () => {
+    const tv = isTv();
+    if (!tv && props.size === undefined) return undefined;
+    return {
+      ...(props.size !== undefined ? { width: props.size, height: props.size } : {}),
+      ...(tv ? { transform: [{ scale: grow() }], marginHorizontal: ((grow() - 1) * iconSize(props.class, props.size)) / 2 } : {}),
+    };
+  };
   return (
-    <Image src={icons[props.name]} 
+    <Image
+      src={icons[props.name]}
       class={`size-4 tint-muted-foreground ${props.class ?? ""}`}
-      style={isTv() ? { transform: [{ scale: grow() }], marginHorizontal: (grow() - 1) * 8 } : undefined}
+      style={style()}
     />
   );
 }

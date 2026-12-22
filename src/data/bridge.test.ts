@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { BridgeError, databaseLinks, decode, errorText, reportJson, toAccount, toItem, toPlan } from "./bridge";
+import { BridgeError, databaseLinks, decode, errorText, reportJson, rewriteFractions, toAccount, toItem, toPlan } from "./bridge";
 
 const images = {
   primary: (id: string, tag: string, width: number) => `primary/${id}/${tag}/${width}`,
@@ -41,6 +41,33 @@ test("decode unwraps data and throws readable errors", () => {
 test("decode keeps fractions, and text that looks like one", () => {
   const data = decode('{"ok":"true","data":[8.5,-0.25,1.5e3,0.05,"v1.2 \\"3.4\\"",7]}');
   expect(data).toEqual([8.5, -0.25, 1500, 0.05, 'v1.2 "3.4"', 7]);
+});
+
+test("rewriteFractions handles 22+ digit numbers and zero fractions without breaking JSON", () => {
+  const raw = '{"big":1234567890123456789012.5,"neg":-1234567890123456789012.75,"zero":0.00,"tiny":-0.05,"str":"1.2"}';
+  const rewritten = rewriteFractions(raw);
+  expect(rewritten).toBe(
+    '{"big":12345678901234567890125e-1,"neg":-123456789012345678901275e-2,"zero":0e-2,"tiny":-5e-2,"str":"1.2"}',
+  );
+  expect(JSON.parse(rewritten)).toEqual({
+    big: 1234567890123456789012.5,
+    neg: -1234567890123456789012.75,
+    zero: 0,
+    tiny: -0.05,
+    str: "1.2",
+  });
+});
+
+test("decode rejects malformed envelopes", () => {
+  for (const bad of ["null", "42", "{}", '{"ok":"false"}', '{"ok":"maybe"}']) {
+    let caught: unknown;
+    try {
+      decode(bad);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught instanceof BridgeError).toBe(true);
+  }
 });
 
 test("an episode's still is its wide picture", () => {
@@ -91,7 +118,7 @@ test("database links follow the kind and skip what can't be linked", () => {
 });
 
 test("accounts are told apart by server and user", () => {
-  const wire = { server: { id: "s", base_url: "https://a.example" }, user_id: "u", username: "Ada", avatar_tag: "t" };
+  const wire = { server: { id: "s", base_url: "https://a.example/" }, user_id: "u", username: "Ada", avatar_tag: "t" };
   const account = toAccount(wire);
   expect(account.id).toBe("s:u");
   expect(account.avatarUrl).toBe("https://a.example/Users/u/Images/Primary?tag=t&maxWidth=320");

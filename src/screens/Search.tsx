@@ -1,4 +1,5 @@
-import { cleanup, signal, Text, View } from "nsh";
+import { Text, View } from "nsh";
+import { createDebouncedSignal } from "../data/async";
 import { createPager } from "../data/pager";
 import { plural } from "../format";
 import { seerrUser } from "../integrations";
@@ -13,18 +14,13 @@ const TYPING_PAUSE_MS = 250;
 
 export function Search(props: { text?: string }) {
   const libraries = useLibraries();
-  const text = signal(props.text ?? "");
-  /** What was asked for: `text` once the typing pauses. */
-  const query = signal(props.text ?? "");
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  cleanup(() => clearTimeout(timer));
+  const input = createDebouncedSignal((props.text ?? "").trim(), TYPING_PAUSE_MS);
+  /** What was asked for: `input` once the typing pauses. */
+  const query = () => input.value().trim();
 
-  function change(value: string, wait = TYPING_PAUSE_MS) {
-    text.set(value);
-    clearTimeout(timer);
-    const next = value.trim();
-    if (!next || !wait) query.set(next);
-    else timer = setTimeout(() => query.set(next), wait);
+  function change(value: string, immediate = false) {
+    if (immediate || !value.trim()) input.setImmediate(value);
+    else input.set(value);
   }
 
   const pager = createPager(() => (query() ? { search: query(), sort: "title" } : null));
@@ -43,9 +39,9 @@ export function Search(props: { text?: string }) {
               testID="search-input"
               label="Search every library"
               placeholder="Movies, shows and music"
-              value={text()}
+              value={input.raw()}
               onChange={(value) => change(value)}
-              onSubmit={() => change(text(), 0)}
+              onSubmit={() => change(input.raw(), true)}
               autoFocus
             />
           }

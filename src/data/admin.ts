@@ -1,4 +1,5 @@
 import type { FinshSession } from "finsh-native";
+import { isSafeHttpUrl } from "../format";
 import { call } from "./bridge";
 
 export interface AdminPluginPage {
@@ -209,6 +210,15 @@ interface WireDashboard {
   plugins: WirePlugin[];
 }
 
+const toAdminUser = (u: WireAdminUser): AdminUser => ({
+  id: u.id,
+  name: u.name,
+  isAdmin: u.is_admin,
+  isDisabled: u.is_disabled,
+  lastActivityDate: u.last_activity_date ?? undefined,
+  primaryImageTag: u.primary_image_tag ?? undefined,
+});
+
 const toCapabilities = (w: WireCapabilities): AdminCapabilities => ({
   isAdmin: w.is_admin,
   serverName: w.server_name,
@@ -216,15 +226,17 @@ const toCapabilities = (w: WireCapabilities): AdminCapabilities => ({
   operatingSystem: w.operating_system ?? undefined,
   canRestart: w.can_restart,
   canShutdown: w.can_shutdown,
-  pluginPages: w.plugin_pages.map((p) => ({
-    name: p.name,
-    displayName: p.display_name,
-    menuSection: p.menu_section ?? undefined,
-    menuIcon: p.menu_icon ?? undefined,
-    pluginId: p.plugin_id ?? undefined,
-    enableInMainMenu: p.enable_in_main_menu,
-    webUrl: p.web_url,
-  })),
+  pluginPages: w.plugin_pages
+    .filter((p) => isSafeHttpUrl(p.web_url))
+    .map((p) => ({
+      name: p.name,
+      displayName: p.display_name,
+      menuSection: p.menu_section ?? undefined,
+      menuIcon: p.menu_icon ?? undefined,
+      pluginId: p.plugin_id ?? undefined,
+      enableInMainMenu: p.enable_in_main_menu,
+      webUrl: p.web_url,
+    })),
 });
 
 const toDashboard = (w: WireDashboard): AdminDashboard => ({
@@ -297,17 +309,8 @@ export function adminApi(session: FinshSession) {
     shutdownServer: async (): Promise<void> => {
       await call(session.adminShutdownServerJson());
     },
-    createUser: async (name: string, password: string): Promise<AdminUser> => {
-      const u = await call<WireAdminUser>(session.adminCreateUserJson(name, password));
-      return {
-        id: u.id,
-        name: u.name,
-        isAdmin: u.is_admin,
-        isDisabled: u.is_disabled,
-        lastActivityDate: u.last_activity_date ?? undefined,
-        primaryImageTag: u.primary_image_tag ?? undefined,
-      };
-    },
+    createUser: async (name: string, password: string): Promise<AdminUser> =>
+      toAdminUser(await call<WireAdminUser>(session.adminCreateUserJson(name, password))),
     deleteUser: async (userId: string): Promise<void> => {
       await call(session.adminDeleteUserJson(userId));
     },
@@ -325,9 +328,6 @@ export function adminApi(session: FinshSession) {
     stopSession: async (sessionId: string): Promise<void> => {
       await call(session.adminStopSessionJson(sessionId));
     },
-    sendMessage: async (sessionId: string, header: string, text: string): Promise<void> => {
-      await call(session.adminSendMessageJson(sessionId, header, text));
-    },
     logs: async (): Promise<AdminLogFile[]> =>
       (await call<WireLogFile[]>(session.adminLogsJson())).map((l) => ({
         name: l.name,
@@ -336,14 +336,7 @@ export function adminApi(session: FinshSession) {
       })),
     logContent: async (name: string): Promise<string> => call<string>(session.adminLogContentJson(name)),
     users: async (): Promise<AdminUser[]> =>
-      (await call<WireAdminUser[]>(session.adminUsersJson())).map((u) => ({
-        id: u.id,
-        name: u.name,
-        isAdmin: u.is_admin,
-        isDisabled: u.is_disabled,
-        lastActivityDate: u.last_activity_date ?? undefined,
-        primaryImageTag: u.primary_image_tag ?? undefined,
-      })),
+      (await call<WireAdminUser[]>(session.adminUsersJson())).map(toAdminUser),
     devices: async (): Promise<AdminDevice[]> =>
       (await call<WireAdminDevice[]>(session.adminDevicesJson())).map((d) => ({
         id: d.id,

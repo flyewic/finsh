@@ -1,9 +1,9 @@
-import { computed, type JSX, platform, Text, View } from "nsh";
+import { type JSX, platform, Text, View } from "nsh";
 import { play } from "../store";
 import { cardSubtitle, cardTitle, percent, runtime } from "../format";
 import { isTv } from "../layout";
 import { ASPECT, type CardShape } from "../theme";
-import type { MediaItem } from "../types";
+import type { Art, MediaItem } from "../types";
 import { Artwork } from "./Artwork";
 import { focusLift, focusRing } from "./Button";
 import { Icon } from "./Icon";
@@ -13,30 +13,66 @@ import { Press } from "./Press";
 const progress = (item: MediaItem) => percent(item.resumeMs, item.runtimeMs);
 
 /** Artwork with two lines under it. The whole card is one button. */
-function Card(props: { item: MediaItem; shape: CardShape; onPress: () => void; children?: JSX.Element }) {
-  const title = computed(() => cardTitle(props.item));
-  const subtitle = computed(() => cardSubtitle(props.item));
-  const label = () => [title(), subtitle(), props.item.played && "watched"].filter(Boolean).join(", ");
+export function CardFrame(props: {
+  title: string;
+  subtitle: string;
+  accessibilityLabel: string;
+  shape: CardShape;
+  art: Art;
+  url?: string;
+  onPress: () => void;
+  /** True when a parent element already supplies the `group` class (e.g. to share hover with an overlay button). */
+  grouped?: boolean;
+  children?: JSX.Element;
+}) {
   return (
     <Press
-      accessibilityLabel={label()}
+      accessibilityLabel={props.accessibilityLabel}
       onPress={props.onPress}
-      class={`group gap-2 rounded-lg transition-transform duration-150 active:scale-[0.97] motion-reduce:active:scale-100 ${focusRing} ${isTv() ? focusLift : ""}`}
+      class={`${props.grouped ? "" : "group "}gap-2 rounded-lg ${focusRing} ${isTv() ? focusLift : ""}`}
     >
       <View style={{ aspectRatio: ASPECT[props.shape] }}>
         <Artwork
-          art={props.item.art}
-          url={props.shape === "wide" ? props.item.wideUrl : props.item.posterUrl}
+          art={props.art}
+          url={props.url}
           class="flex-1 rounded-lg border border-white/10 group-hover:border-white/40"
         >
           {props.children}
         </Artwork>
       </View>
       <View class="gap-0.5">
-        <Text class="truncate text-sm font-medium text-foreground-strong">{title()}</Text>
-        <Text class="truncate text-xs text-muted-foreground">{subtitle()}</Text>
+        <Text class="truncate text-sm font-medium text-foreground-strong">{props.title}</Text>
+        <Text class="truncate text-xs text-muted-foreground">{props.subtitle}</Text>
       </View>
     </Press>
+  );
+}
+
+/** Media-backed card using `CardFrame`. */
+function Card(props: {
+  item: MediaItem;
+  shape: CardShape;
+  title?: string;
+  grouped?: boolean;
+  onPress: () => void;
+  children?: JSX.Element;
+}) {
+  const title = () => props.title ?? cardTitle(props.item);
+  const subtitle = () => cardSubtitle(props.item);
+  const label = () => [title(), subtitle(), props.item.played && "watched"].filter(Boolean).join(", ");
+  return (
+    <CardFrame
+      title={title()}
+      subtitle={subtitle()}
+      accessibilityLabel={label()}
+      shape={props.shape}
+      art={props.item.art}
+      url={props.shape === "wide" ? props.item.wideUrl : props.item.posterUrl}
+      grouped={props.grouped}
+      onPress={props.onPress}
+    >
+      {props.children}
+    </CardFrame>
   );
 }
 
@@ -44,10 +80,9 @@ function Card(props: { item: MediaItem; shape: CardShape; onPress: () => void; c
 function PlayButton(props: { item: MediaItem; class: string }) {
   return (
     <Press
-      hint={props.item.resumeMs > 0 ? "Resume" : "Play"}
       accessibilityLabel={`${props.item.resumeMs > 0 ? "Resume" : "Play"} ${cardTitle(props.item)}`}
       onPress={() => play(props.item)}
-      class={`absolute top-2 size-11 items-center justify-center rounded-full border border-white/20 bg-black/60 transition duration-150 hover:border-primary hover:bg-primary active:scale-[0.97] motion-reduce:active:scale-100 pointer-fine:size-9 ${focusRing} ${props.class}`}
+      class={`absolute top-2 size-11 items-center justify-center rounded-full border border-white/20 bg-black/60 hover:border-primary hover:bg-primary pointer-fine:size-9 ${focusRing} ${props.class}`}
     >
       <Icon name="play" class="size-4 tint-white" />
     </Press>
@@ -70,10 +105,16 @@ export function PosterCard(props: { item: MediaItem; onPress: () => void }) {
 }
 
 function Poster(props: { item: MediaItem; onPress: () => void }) {
-  const watched = computed(() => progress(props.item));
-  const title = computed(() => cardTitle(props.item));
+  const watched = () => progress(props.item);
+  const title = () => cardTitle(props.item);
   return (
-    <Card item={props.item} shape={props.item.kind === "album" ? "square" : "poster"} onPress={props.onPress}>
+    <Card
+      item={props.item}
+      title={title()}
+      shape={props.item.kind === "album" ? "square" : "poster"}
+      grouped
+      onPress={props.onPress}
+    >
       <If when={!props.item.posterUrl}>
         <View class={`absolute inset-x-0 bottom-0 p-2 md:p-3 ${watched() > 0 ? "pb-5 md:pb-5" : ""}`}>
           <Text class="line-clamp-3 text-sm font-bold leading-tight md:text-base md:leading-tight text-white/90">
@@ -95,10 +136,10 @@ function Poster(props: { item: MediaItem; onPress: () => void }) {
 
 /** 16:9, for something to resume or start next. The card opens its details, the button on it plays. */
 export function WatchCard(props: { item: MediaItem; onPress: () => void }) {
-  const watched = computed(() => progress(props.item));
+  const watched = () => progress(props.item);
   return (
-    <View>
-      <Card item={props.item} shape="wide" onPress={props.onPress}>
+    <View class="group">
+      <Card item={props.item} shape="wide" grouped onPress={props.onPress}>
         <View class="absolute inset-x-0 bottom-0 gap-2 bg-linear-to-t from-black/70 to-transparent p-3 pt-8">
           <Text class="text-xs font-medium text-white">
             {props.item.resumeMs > 0

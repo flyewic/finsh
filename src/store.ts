@@ -1,9 +1,11 @@
-import { batch, computed, context, type Resource, signal, Storage } from "nsh";
+import { batch, computed, context, type Resource, signal } from "nsh";
 import { createNavStack } from "nsh/base";
 import { FinshSession } from "finsh-native";
 import { passwordSignIn, quickConnect } from "./data/auth";
 import { BridgeError, call, errorText, liveSource, toAccount, toPublicUser, type WireAccount, type WirePublicUser } from "./data/bridge";
+import { persistedSignal } from "./data/persisted";
 import type { Source } from "./data/source";
+import { cardSubtitle, cardTitle } from "./format";
 import type { HomeHub, MediaItem, SavedAccount, SeerrTitle } from "./types";
 
 export type Route =
@@ -47,7 +49,8 @@ export type RootRoute =
   | { name: "connect"; prefill?: ConnectPrefill };
 
 /** For `integrations.ts`. Screens go through `source()`. */
-export const session = new FinshSession();
+const hostDirs = process as { dataDir?: string; cacheDir?: string };
+export const session = new FinshSession(hostDirs.dataDir ?? "", hostDirs.cacheDir ?? "");
 
 type Account = { mode: "signedOut" } | { mode: "signedIn" | "demo"; source: Source };
 
@@ -57,8 +60,14 @@ const readAccount = (): Account =>
 const account = signal<Account>(readAccount());
 
 export const mode = () => account().mode;
-export const serverUrl = () => session.serverUrl;
-export const username = () => session.username;
+export const serverUrl = () => {
+  account();
+  return session.serverUrl;
+};
+export const username = () => {
+  account();
+  return session.username;
+};
 
 /** The current library's data. Only the signed-in screens call it. */
 export function source(): Source {
@@ -114,8 +123,8 @@ export const openLibrary = (id: string) => nav.push({ name: "library", id });
 function playRequest(item: MediaItem, startMs: number): PlayRequest {
   return {
     itemId: item.id,
-    title: item.kind === "episode" && item.subtitle ? item.subtitle : item.title,
-    subtitle: item.kind === "episode" ? `S${item.seasonNumber} E${item.episodeNumber} · ${item.title}` : undefined,
+    title: cardTitle(item),
+    subtitle: item.kind === "episode" ? cardSubtitle(item) : undefined,
     seriesId: item.kind === "episode" ? item.seriesId : undefined,
     startMs,
   };
@@ -145,7 +154,19 @@ const savedAccounts = signal<SavedAccount[]>([]);
 const activeId = signal<string | null>(null);
 const RECENT_KEY = "recent-accounts";
 /** Account ids, the last used first. */
-const recent = signal<string[]>([]);
+const recent = persistedSignal<string[]>(
+  RECENT_KEY,
+  [],
+  (raw) => {
+    try {
+      const ids: unknown = JSON.parse(raw);
+      return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  (ids) => JSON.stringify(ids),
+);
 
 /** Every saved sign-in, across servers, the last used first. */
 export const accounts = computed(() => {
@@ -157,29 +178,20 @@ export const accounts = computed(() => {
 /** The accounts to swap to, the one before this first. */
 export const otherAccounts = computed(() => accounts().filter((saved) => !isActive(saved)));
 
-async function loadRecent() {
-  try {
-    const ids: unknown = JSON.parse((await Storage.getItem(RECENT_KEY)) ?? "[]");
-    if (Array.isArray(ids)) recent.set(ids.filter((id) => typeof id === "string"));
-  } catch {
-    // Without it the order is the backend's.
-  }
-}
-
 function remember(id: string) {
   if (recent()[0] === id) return;
   recent.set([id, ...recent().filter((other) => other !== id)]);
-  Storage.setItem(RECENT_KEY, JSON.stringify(recent())).catch(() => {});
 }
 export const isActive = (saved: SavedAccount) => mode() === "signedIn" && saved.id === activeId();
 
-let recentLoaded: Promise<void> | undefined;
+let accountsRun = 0;
 /** Reads the saved sign-ins. Without them there's still the sign-in form, so a failure stays quiet. */
 export async function loadAccounts() {
-  recentLoaded ??= loadRecent();
+  const run = ++accountsRun;
   try {
-    await recentLoaded;
+    await recent.load();
     const list = (await call<WireAccount[]>(session.listAccountsJson())).map(toAccount);
+    if (run !== accountsRun) return;
     batch(() => {
       savedAccounts.set(list);
       // The session only tells its name and address.
@@ -189,7 +201,7 @@ export async function loadAccounts() {
       if (id && mode() === "signedIn") remember(id);
     });
   } catch {
-    savedAccounts.set([]);
+    // Keep the previously loaded accounts on transient errors.
   }
 }
 

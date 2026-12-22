@@ -1,6 +1,6 @@
 import { cleanup, type JSX, signal, Text, View } from "nsh";
 import { errorText } from "../data/bridge";
-import { pageInset } from "../theme";
+import { cardGap, pageInset } from "../theme";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
 
@@ -22,7 +22,7 @@ export function SkeletonRow(props: { width: number; height: number; title?: bool
       <If when={props.title}>
         <View class="h-4 w-40 rounded-sm bg-muted" />
       </If>
-      <View class="flex-row gap-4">
+      <View class="flex-row" style={{ gap: cardGap() }}>
         <Each of={[0, 1, 2, 3, 4, 5, 6, 7]}>
           {() => <View class="shrink-0 rounded-lg bg-muted" style={{ width: props.width, height: props.height }} />}
         </Each>

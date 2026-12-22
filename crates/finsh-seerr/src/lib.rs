@@ -1,14 +1,19 @@
 //! Seerr / Jellyseerr / Overseerr `/api/v1/*` client for Finsh.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_ERROR_BODY_BYTES: u64 = 16 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_SUMMARY_CACHE_ENTRIES: usize = 512;
 
 use finsh_core::{SeerrItem, SeerrMediaType, SeerrRequest, SeerrSeason, SeerrStatus};
 use serde::{Deserialize, Serialize};
@@ -35,7 +40,7 @@ pub enum SeerrError {
 }
 
 /// Authentication credential for a Seerr / Jellyseerr / Overseerr instance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum SeerrAuth {
     /// Admin or user API key (`X-Api-Key` header).
@@ -44,8 +49,17 @@ pub enum SeerrAuth {
     SessionCookie(String),
 }
 
+impl fmt::Debug for SeerrAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ApiKey(_) => f.debug_tuple("ApiKey").field(&"[REDACTED]").finish(),
+            Self::SessionCookie(_) => f.debug_tuple("SessionCookie").field(&"[REDACTED]").finish(),
+        }
+    }
+}
+
 /// Connection configuration for a Seerr / Jellyseerr / Overseerr instance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeerrConfig {
     /// Base URL without trailing slash (e.g. `https://seerr.example.com`).
     pub base_url: String,
@@ -56,8 +70,18 @@ pub struct SeerrConfig {
     pub display_name: Option<String>,
 }
 
+impl fmt::Debug for SeerrConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SeerrConfig")
+            .field("base_url", &self.base_url)
+            .field("auth", &self.auth)
+            .field("display_name", &self.display_name)
+            .finish()
+    }
+}
+
 /// Plex OAuth PIN challenge used for "Sign in with Plex" on Seerr.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlexPin {
     /// Numeric Plex PIN ID for polling.
     pub id: u64,
@@ -69,12 +93,26 @@ pub struct PlexPin {
     pub auth_token: Option<String>,
 }
 
+impl fmt::Debug for PlexPin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlexPin")
+            .field("id", &self.id)
+            .field("code", &self.code)
+            .field("auth_url", &self.auth_url)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
 impl SeerrConfig {
     /// Validates and normalizes a [`SeerrConfig`] using an API key.
     ///
     /// # Errors
     ///
-    /// Returns [`SeerrError::InvalidUrl`] if `base_url` lacks `http://` or `https://`.
+    /// Returns [`SeerrError::InvalidUrl`] if `base_url` is not a valid `http://` or `https://` URL.
     pub fn new(base_url: impl AsRef<str>, api_key: impl Into<String>) -> Result<Self, SeerrError> {
         Self::with_auth(base_url, SeerrAuth::ApiKey(api_key.into()))
     }
@@ -83,14 +121,11 @@ impl SeerrConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`SeerrError::InvalidUrl`] if `base_url` lacks `http://` or `https://`.
+    /// Returns [`SeerrError::InvalidUrl`] if `base_url` is not a valid `http://` or `https://` URL.
     pub fn with_auth(base_url: impl AsRef<str>, auth: SeerrAuth) -> Result<Self, SeerrError> {
-        let trimmed = base_url.as_ref().trim().trim_end_matches('/');
-        if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-            return Err(SeerrError::InvalidUrl(base_url.as_ref().to_owned()));
-        }
+        let base_url = validate_base_url(base_url.as_ref())?;
         Ok(Self {
-            base_url: trimmed.to_owned(),
+            base_url,
             auth,
             display_name: None,
         })
@@ -108,25 +143,40 @@ pub enum DiscoverKind {
     Trending,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SeerrMediaKind {
+    Movie,
+    Tv,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<SeerrMediaType> for SeerrMediaKind {
+    fn from(kind: SeerrMediaType) -> Self {
+        match kind {
+            SeerrMediaType::Movie => Self::Movie,
+            SeerrMediaType::Tv => Self::Tv,
+        }
+    }
+}
+
 /// Native HTTP Seerr client backed by `ureq`.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct HttpSeerrClient {
     agent: ureq::Agent,
     config: SeerrConfig,
+    summary_cache: Arc<Mutex<HashMap<(SeerrMediaKind, u64), SeerrTitleSummary>>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl HttpSeerrClient {
     /// Creates a new [`HttpSeerrClient`] for `config`.
     pub fn new(config: SeerrConfig) -> Self {
-        let cfg = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(20)))
-            .http_status_as_error(false)
-            .build();
         Self {
-            agent: ureq::Agent::new_with_config(cfg),
+            agent: default_agent().clone(),
             config,
+            summary_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -160,7 +210,11 @@ impl HttpSeerrClient {
     ///
     /// Returns [`SeerrError`] on transport, auth, or protocol failure.
     pub fn search(&self, query: &str, page: u32) -> Result<Vec<SeerrItem>, SeerrError> {
-        let encoded = urlencoding::encode(query.trim());
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let encoded = urlencoding::encode(trimmed);
         let url = format!(
             "{}/api/v1/search?query={encoded}&page={}",
             self.config.base_url,
@@ -221,23 +275,41 @@ impl HttpSeerrClient {
             .into_iter()
             .map(RequestItemDto::into_request)
             .collect();
-        let mut summaries: HashMap<(u8, u64), Option<MediaSummary>> = HashMap::new();
+        let mut missing_this_call: HashSet<(SeerrMediaKind, u64)> = HashSet::new();
         for req in out.iter_mut().take(20) {
             if (req.title.is_none() || req.poster_url.is_none()) && req.tmdb_id > 0 {
-                let kind_key = match req.media_type {
-                    SeerrMediaType::Movie => 0_u8,
-                    SeerrMediaType::Tv => 1_u8,
+                let key = (SeerrMediaKind::from(req.media_type), req.tmdb_id);
+                let cached = {
+                    let guard = self
+                        .summary_cache
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    guard.get(&key).cloned()
                 };
-                let key = (kind_key, req.tmdb_id);
-                let cached = summaries
-                    .entry(key)
-                    .or_insert_with(|| self.fetch_media_summary(req.media_type, req.tmdb_id).ok());
-                if let Some(meta) = cached {
+                let summary = if let Some(hit) = cached {
+                    Some(hit)
+                } else if missing_this_call.contains(&key) {
+                    None
+                } else if let Ok(fetched) = self.fetch_media_summary(req.media_type, req.tmdb_id) {
+                    let mut guard = self
+                        .summary_cache
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if guard.len() >= MAX_SUMMARY_CACHE_ENTRIES {
+                        guard.clear();
+                    }
+                    guard.insert(key, fetched.clone());
+                    Some(fetched)
+                } else {
+                    missing_this_call.insert(key);
+                    None
+                };
+                if let Some(meta) = summary {
                     if req.title.is_none() {
-                        req.title.clone_from(&meta.title);
+                        req.title = meta.title;
                     }
                     if req.poster_url.is_none() {
-                        req.poster_url.clone_from(&meta.poster_url);
+                        req.poster_url = meta.poster_url;
                     }
                 }
             }
@@ -280,16 +352,16 @@ impl HttpSeerrClient {
         &self,
         media_type: SeerrMediaType,
         tmdb_id: u64,
-    ) -> Result<MediaSummary, SeerrError> {
+    ) -> Result<SeerrTitleSummary, SeerrError> {
         let kind = match media_type {
             SeerrMediaType::Movie => "movie",
             SeerrMediaType::Tv => "tv",
         };
         let url = format!("{}/api/v1/{kind}/{tmdb_id}", self.config.base_url);
         let dto: MediaSummaryDto = self.get_json(&url)?;
-        Ok(MediaSummary {
+        Ok(SeerrTitleSummary {
             title: dto.title.or(dto.name),
-            poster_url: dto.poster_path.map(normalize_poster_url),
+            poster_url: dto.poster_path.and_then(normalize_poster_url),
         })
     }
 
@@ -336,15 +408,13 @@ impl HttpSeerrClient {
     ///
     /// Returns [`SeerrError`] on invalid URL, auth failure, or missing session cookie.
     pub fn authenticate_plex(base_url: &str, plex_token: &str) -> Result<Self, SeerrError> {
-        let trimmed = validate_base_url(base_url)?;
-        let url = format!("{trimmed}/api/v1/auth/plex");
-        let body = PlexAuthBody {
-            auth_token: plex_token,
-        };
-        let (cookie, display_name) = post_for_session_auth(&url, &body)?;
-        let mut cfg = SeerrConfig::with_auth(trimmed, SeerrAuth::SessionCookie(cookie))?;
-        cfg.display_name = display_name;
-        Ok(Self::new(cfg))
+        Self::authenticate_session(
+            base_url,
+            "/api/v1/auth/plex",
+            &PlexAuthBody {
+                auth_token: plex_token,
+            },
+        )
     }
 
     /// Signs into Seerr with a local email and password (`POST /api/v1/auth/local`).
@@ -357,13 +427,11 @@ impl HttpSeerrClient {
         email: &str,
         password: &str,
     ) -> Result<Self, SeerrError> {
-        let trimmed = validate_base_url(base_url)?;
-        let url = format!("{trimmed}/api/v1/auth/local");
-        let body = LocalAuthBody { email, password };
-        let (cookie, display_name) = post_for_session_auth(&url, &body)?;
-        let mut cfg = SeerrConfig::with_auth(trimmed, SeerrAuth::SessionCookie(cookie))?;
-        cfg.display_name = display_name;
-        Ok(Self::new(cfg))
+        Self::authenticate_session(
+            base_url,
+            "/api/v1/auth/local",
+            &LocalAuthBody { email, password },
+        )
     }
 
     /// Signs into Seerr using Jellyfin credentials (`POST /api/v1/auth/jellyfin`).
@@ -376,10 +444,21 @@ impl HttpSeerrClient {
         username: &str,
         password: &str,
     ) -> Result<Self, SeerrError> {
+        Self::authenticate_session(
+            base_url,
+            "/api/v1/auth/jellyfin",
+            &JellyfinAuthBody { username, password },
+        )
+    }
+
+    fn authenticate_session<B: Serialize>(
+        base_url: &str,
+        path: &str,
+        body: &B,
+    ) -> Result<Self, SeerrError> {
         let trimmed = validate_base_url(base_url)?;
-        let url = format!("{trimmed}/api/v1/auth/jellyfin");
-        let body = JellyfinAuthBody { username, password };
-        let (cookie, display_name) = post_for_session_auth(&url, &body)?;
+        let url = format!("{trimmed}{path}");
+        let (cookie, display_name) = post_for_session_auth(&url, body)?;
         let mut cfg = SeerrConfig::with_auth(trimmed, SeerrAuth::SessionCookie(cookie))?;
         cfg.display_name = display_name;
         Ok(Self::new(cfg))
@@ -429,6 +508,7 @@ fn default_agent() -> &'static ureq::Agent {
         let cfg = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .http_status_as_error(false)
+            .max_redirects(0)
             .build();
         ureq::Agent::new_with_config(cfg)
     })
@@ -473,10 +553,24 @@ struct JellyfinAuthBody<'a> {
     password: &'a str,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn validate_base_url(raw: &str) -> Result<String, SeerrError> {
+    if raw.chars().any(char::is_control) {
+        return Err(SeerrError::InvalidUrl(raw.to_owned()));
+    }
     let trimmed = raw.trim().trim_end_matches('/');
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .ok_or_else(|| SeerrError::InvalidUrl(raw.to_owned()))?;
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '?' | '#'))
+    {
+        return Err(SeerrError::InvalidUrl(raw.to_owned()));
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = authority.split(':').next().unwrap_or("");
+    if authority.is_empty() || host.is_empty() {
         return Err(SeerrError::InvalidUrl(raw.to_owned()));
     }
     Ok(trimmed.to_owned())
@@ -492,21 +586,15 @@ fn apply_auth<B>(req: ureq::RequestBuilder<B>, auth: &SeerrAuth) -> ureq::Reques
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn post_for_session_auth<B: Serialize>(
-    url: &str,
-    body: &B,
-) -> Result<(String, Option<String>), SeerrError> {
-    let agent = default_agent();
-    let payload =
-        serde_json::to_string(body).map_err(|err| SeerrError::Protocol(err.to_string()))?;
-    let mut resp = agent
-        .post(url)
-        .header("Accept", "application/json")
-        .header("Content-Type", "application/json")
-        .send(payload)
-        .map_err(|err| SeerrError::Network(err.to_string()))?;
+fn check_seerr_status(resp: &mut ureq::http::Response<ureq::Body>) -> Result<(), SeerrError> {
     let status = resp.status().as_u16();
     if status == 401 {
+        drop(
+            resp.body_mut()
+                .with_config()
+                .limit(MAX_ERROR_BODY_BYTES)
+                .read_to_vec(),
+        );
         return Err(SeerrError::Unauthorized);
     }
     if status == 403 {
@@ -527,6 +615,24 @@ fn post_for_session_auth<B: Serialize>(
             .unwrap_or_default();
         return Err(SeerrError::Protocol(format!("HTTP {status}: {text}")));
     }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn post_for_session_auth<B: Serialize>(
+    url: &str,
+    body: &B,
+) -> Result<(String, Option<String>), SeerrError> {
+    let agent = default_agent();
+    let payload =
+        serde_json::to_string(body).map_err(|err| SeerrError::Protocol(err.to_string()))?;
+    let mut resp = agent
+        .post(url)
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .send(payload)
+        .map_err(|err| SeerrError::Network(err.to_string()))?;
+    check_seerr_status(&mut resp)?;
     let cookie = resp
         .headers()
         .get_all("set-cookie")
@@ -536,8 +642,13 @@ fn post_for_session_auth<B: Serialize>(
         .find(|pair| pair.starts_with("connect.sid="))
         .map(ToOwned::to_owned)
         .ok_or_else(|| SeerrError::Protocol("missing connect.sid session cookie".to_owned()))?;
-    let resp_text = resp.body_mut().read_to_string().unwrap_or_default();
-    let display_name = serde_json::from_str::<AuthMeDto>(&resp_text)
+    let resp_bytes = resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_JSON_BYTES)
+        .read_to_vec()
+        .unwrap_or_default();
+    let display_name = serde_json::from_slice::<AuthMeDto>(&resp_bytes)
         .ok()
         .and_then(AuthMeDto::best_display_name);
     Ok((cookie, display_name))
@@ -572,30 +683,22 @@ impl PlexPinDto {
 fn decode_seerr<T: serde::de::DeserializeOwned>(
     resp: &mut ureq::http::Response<ureq::Body>,
 ) -> Result<T, SeerrError> {
-    let status = resp.status().as_u16();
-    if status == 401 {
-        return Err(SeerrError::Unauthorized);
-    }
-    if status == 403 {
-        let body = resp
-            .body_mut()
-            .with_config()
-            .limit(MAX_ERROR_BODY_BYTES)
-            .read_to_string()
-            .unwrap_or_default();
-        return Err(SeerrError::Forbidden(extract_seerr_message(&body)));
-    }
-    if !(200..300).contains(&status) {
-        let body = resp
-            .body_mut()
-            .with_config()
-            .limit(MAX_ERROR_BODY_BYTES)
-            .read_to_string()
-            .unwrap_or_default();
-        return Err(SeerrError::Protocol(format!("HTTP {status}: {body}")));
-    }
-    serde_json::from_reader(resp.body_mut().as_reader())
-        .map_err(|err| SeerrError::Protocol(err.to_string()))
+    check_seerr_status(resp)?;
+    let bytes = resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_JSON_BYTES)
+        .read_to_vec()
+        .map_err(|err| SeerrError::Network(err.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|err| SeerrError::Protocol(err.to_string()))
+}
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 fn extract_seerr_message(body: &str) -> String {
@@ -626,7 +729,7 @@ fn extract_seerr_message(body: &str) -> String {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SearchEnvelopeDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     results: Vec<ResultItemDto>,
 }
 
@@ -634,7 +737,7 @@ struct SearchEnvelopeDto {
 #[serde(rename_all = "camelCase")]
 struct ResultItemDto {
     id: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     media_type: String,
     #[serde(default)]
     title: Option<String>,
@@ -657,7 +760,7 @@ struct ResultItemDto {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MediaInfoDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     status: u8,
 }
 
@@ -682,7 +785,7 @@ impl ResultItemDto {
             .release_date
             .or(self.first_air_date)
             .and_then(|d| d.get(0..4).and_then(|y| y.parse::<u16>().ok()));
-        let poster_url = self.poster_path.map(normalize_poster_url);
+        let poster_url = self.poster_path.and_then(normalize_poster_url);
         let status = map_seerr_status(self.media_info.map_or(1, |m| m.status));
         Some(SeerrItem {
             tmdb_id: self.id,
@@ -700,7 +803,7 @@ impl ResultItemDto {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RequestsEnvelopeDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     results: Vec<RequestItemDto>,
 }
 
@@ -708,9 +811,13 @@ struct RequestsEnvelopeDto {
 #[serde(rename_all = "camelCase")]
 struct RequestItemDto {
     id: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     status: u8,
-    #[serde(rename = "type", default)]
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     media_type: String,
     #[serde(default)]
     media: Option<RequestMediaDto>,
@@ -721,7 +828,7 @@ struct RequestItemDto {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RequestMediaDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     tmdb_id: u64,
     #[serde(default)]
     status: Option<u8>,
@@ -773,14 +880,14 @@ impl AuthMeDto {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TvDetailsDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     seasons: Vec<TvSeasonDto>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TvSeasonDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     season_number: u32,
     #[serde(default)]
     name: Option<String>,
@@ -799,16 +906,23 @@ struct MediaSummaryDto {
     poster_path: Option<String>,
 }
 
-struct MediaSummary {
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+struct SeerrTitleSummary {
     title: Option<String>,
     poster_url: Option<String>,
 }
 
-fn normalize_poster_url(path: String) -> String {
-    if path.starts_with("http://") || path.starts_with("https://") {
-        path
+fn normalize_poster_url(path: String) -> Option<String> {
+    if path.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    if path.starts_with('/') && !path.starts_with("//") {
+        Some(format!("https://image.tmdb.org/t/p/w500{path}"))
+    } else if path.starts_with("https://image.tmdb.org/") {
+        Some(path)
     } else {
-        format!("https://image.tmdb.org/t/p/w500{path}")
+        None
     }
 }
 
@@ -824,7 +938,7 @@ impl RequestItemDto {
                 m.tmdb_id,
                 m.status,
                 m.title.or(m.name),
-                m.poster_path.map(normalize_poster_url),
+                m.poster_path.and_then(normalize_poster_url),
             ),
             None => (0, None, None, None),
         };
@@ -930,5 +1044,85 @@ mod tests {
             "Missing REQUEST permission"
         );
         assert_eq!(extract_seerr_message("   "), "permission denied");
+    }
+
+    #[test]
+    fn validates_base_url_strictly() {
+        assert_eq!(
+            validate_base_url(" https://seerr.example.com/ ").expect("valid"),
+            "https://seerr.example.com"
+        );
+        assert!(validate_base_url("https://").is_err());
+        assert!(validate_base_url("https:///path").is_err());
+        assert!(validate_base_url("https://:5055").is_err());
+        assert!(validate_base_url("https://seerr.local?foo=1").is_err());
+        assert!(validate_base_url("https://seerr.local#frag").is_err());
+        assert!(validate_base_url("https://seerr.local/a b").is_err());
+        assert!(validate_base_url("https://seerr.local/\n").is_err());
+    }
+
+    #[test]
+    fn normalizes_only_safe_poster_urls() {
+        assert_eq!(
+            normalize_poster_url("/abc.jpg".to_owned()).as_deref(),
+            Some("https://image.tmdb.org/t/p/w500/abc.jpg")
+        );
+        assert_eq!(
+            normalize_poster_url("https://image.tmdb.org/t/p/original/abc.jpg".to_owned())
+                .as_deref(),
+            Some("https://image.tmdb.org/t/p/original/abc.jpg")
+        );
+        assert_eq!(normalize_poster_url("//evil.com/x.jpg".to_owned()), None);
+        assert_eq!(
+            normalize_poster_url("https://evil.com/x.jpg".to_owned()),
+            None
+        );
+        assert_eq!(
+            normalize_poster_url("http://image.tmdb.org/t/p/w500/a.jpg".to_owned()),
+            None
+        );
+    }
+
+    #[test]
+    fn redacts_secrets_in_debug() {
+        let cfg = SeerrConfig::new("https://seerr.local", "super-secret-api-key").expect("valid");
+        let cfg_dbg = format!("{cfg:?}");
+        assert!(!cfg_dbg.contains("super-secret-api-key"));
+        assert!(cfg_dbg.contains("[REDACTED]"));
+
+        let cookie_auth = SeerrAuth::SessionCookie("connect.sid=secret-cookie".to_owned());
+        let cookie_dbg = format!("{cookie_auth:?}");
+        assert!(!cookie_dbg.contains("secret-cookie"));
+        assert!(cookie_dbg.contains("[REDACTED]"));
+
+        let pin = PlexPin {
+            id: 1,
+            code: "ABCD".to_owned(),
+            auth_url: "https://app.plex.tv/auth#?code=ABCD".to_owned(),
+            auth_token: Some("plex-secret-token".to_owned()),
+        };
+        let pin_dbg = format!("{pin:?}");
+        assert!(!pin_dbg.contains("plex-secret-token"));
+        assert!(pin_dbg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn tolerates_null_dto_fields() {
+        let json = r#"{ "results": null }"#;
+        let dto: SearchEnvelopeDto = serde_json::from_str(json).expect("null results");
+        assert!(dto.results.is_empty());
+
+        let req_json = r#"{ "results": [{ "id": 1, "status": null, "type": null, "media": { "tmdbId": null } }] }"#;
+        let reqs: RequestsEnvelopeDto = serde_json::from_str(req_json).expect("null req fields");
+        assert_eq!(reqs.results.len(), 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn empty_search_short_circuits() {
+        let cfg = SeerrConfig::new("https://seerr.local", "k").expect("valid");
+        let client = HttpSeerrClient::new(cfg);
+        let res = client.search("   ", 1).expect("empty query ok");
+        assert_eq!(res.len(), 0);
     }
 }

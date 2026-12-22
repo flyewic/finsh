@@ -1,43 +1,29 @@
-import { type JSX, platform, signal, Text, View } from "nsh";
+import { type JSX, platform, resource, signal, Text, View } from "nsh";
 import { FinshMeta } from "finsh-native";
-import { errorText } from "../data/bridge";
-import { host } from "../format";
+import { createAction } from "../data/async";
+import { formatBytes, host, plural } from "../format";
 import { adminCapabilities, disconnectSeerr, isAdmin, savedRatingKeys, seerrUser } from "../integrations";
-import { chooseLayout, isCompact, layoutChoice, layoutChoices, scale } from "../layout";
+import { chooseLayout, layoutChoice, layoutChoices, scale } from "../layout";
 import {
-  mpvAvailable,
+  externalMpvAvailable,
   playerBackendChoice,
   setPlayerBackendChoice,
   type PlayerBackendChoice,
 } from "../player/backend";
-import { leaveDemo, mode, nav, openAccounts, openSection, otherAccounts, removeAccount, serverUrl, signOut, username } from "../store";
+import { leaveDemo, mode, nav, openAccounts, openSection, otherAccounts, removeAccount, serverUrl, signOut, source, username } from "../store";
 import { pageInset } from "../theme";
 import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
+import { ConfirmButton } from "../ui/ConfirmButton";
+import { CardGroup, KeyValueRow } from "../ui/Group";
 import { Notice } from "../ui/Notice";
+import { OptionSwitch } from "../ui/OptionSwitch";
 import { Page } from "../ui/Page";
-import { Segmented } from "../ui/Segmented";
-import { Select } from "../ui/Select";
 
-function Group(props: { title: string; children?: JSX.Element }) {
-  return (
-    <View class="gap-2">
-      <Text role="header" class="text-sm font-semibold text-muted-foreground">
-        {props.title}
-      </Text>
-      <View class="rounded-lg border border-border-strong bg-card px-4">{props.children}</View>
-    </View>
-  );
-}
-
-function Row(props: { label: string; value: string }) {
-  return (
-    <View class="min-h-11 flex-row items-center justify-between gap-4 py-2">
-      <Text class="text-sm text-foreground">{props.label}</Text>
-      <Text class="shrink text-right text-sm text-muted-foreground">{props.value}</Text>
-    </View>
-  );
-}
+const VIDEO_ENGINE_OPTIONS: { value: PlayerBackendChoice; label: string }[] = [
+  { value: "system", label: "Built-in" },
+  { value: "external_mpv", label: "External mpv" },
+];
 
 function Service(props: { label: string; value: string; children?: JSX.Element }) {
   return (
@@ -53,32 +39,24 @@ function Service(props: { label: string; value: string; children?: JSX.Element }
 
 export function Settings() {
   const demo = () => mode() === "demo";
-  const busy = signal(false);
-  const notice = signal("");
+  const action = createAction();
+  const cacheTick = signal(0);
+  const cacheRes = resource(cacheTick, async () => {
+    const fn = source().cacheStats;
+    return fn ? fn() : null;
+  });
   const sites = () => [savedRatingKeys().mdblist && "MDBList", savedRatingKeys().tvdb && "TheTVDB"].filter(Boolean).join(", ");
-
-  async function attempt(action: () => Promise<void>) {
-    busy.set(true);
-    notice.set("");
-    try {
-      await action();
-    } catch (error) {
-      notice.set(errorText(error));
-    } finally {
-      busy.set(false);
-    }
-  }
 
   return (
     <Page title="Settings">
       <View class="gap-6 pb-10" style={{ maxWidth: 640 * scale() + pageInset() * 2, paddingHorizontal: pageInset() }}>
-        <Group title="Account">
-          <Row label="Server" value={demo() ? "Sample library" : serverUrl()} />
+        <CardGroup title="Account">
+          <KeyValueRow label="Server" value={demo() ? "Sample library" : serverUrl()} />
           <View class="h-px bg-border-strong" />
-          <Row label="Signed in as" value={demo() ? "Demo" : username()} />
-        </Group>
+          <KeyValueRow label="Signed in as" value={demo() ? "Demo" : username()} />
+        </CardGroup>
         <If when={otherAccounts().length > 0}>
-          <Group title="Other Accounts">
+          <CardGroup title="Other Accounts">
             <Each of={otherAccounts()} key={(saved) => saved.id}>
               {(saved) => (
                 <View class="min-h-14 flex-row items-center gap-3 py-2">
@@ -87,19 +65,22 @@ export function Settings() {
                     <Text class="truncate text-sm font-medium text-foreground-strong">{saved().name}</Text>
                     <Text class="truncate text-xs text-muted-foreground">{host(saved().serverUrl)}</Text>
                   </View>
-                  <Button
+                  <ConfirmButton
                     label="Remove"
+                    confirmLabel="Confirm Remove"
                     accessibilityLabel={`Remove ${saved().name}, ${host(saved().serverUrl)}`}
+                    confirmAccessibilityLabel={`Confirm remove ${saved().name}, ${host(saved().serverUrl)}`}
                     variant="ghost"
-                    onPress={() => void attempt(() => removeAccount(saved()))}
+                    busy={action.busy()}
+                    onConfirm={() => void action.run(() => removeAccount(saved()))}
                   />
                 </View>
               )}
             </Each>
-          </Group>
+          </CardGroup>
         </If>
         <If when={!demo()}>
-          <Group title="Services">
+          <CardGroup title="Services">
             <Service
               label="Seerr"
               value={
@@ -110,11 +91,14 @@ export function Settings() {
                 when={seerrUser()}
                 else={<Button label="Connect" accessibilityLabel="Connect Seerr" onPress={() => nav.push({ name: "connectSeerr" })} />}
               >
-                <Button
+                <ConfirmButton
                   variant="ghost"
                   label="Disconnect"
+                  confirmLabel="Confirm Disconnect"
                   accessibilityLabel="Disconnect Seerr"
-                  onPress={() => void attempt(disconnectSeerr)}
+                  confirmAccessibilityLabel="Confirm disconnect Seerr"
+                  busy={action.busy()}
+                  onConfirm={() => void action.run(disconnectSeerr)}
                 />
               </If>
             </Service>
@@ -139,58 +123,72 @@ export function Settings() {
                 <Button label="Open" onPress={() => openSection({ name: "admin" })} />
               </Service>
             </If>
-          </Group>
+          </CardGroup>
         </If>
         <If when={platform.desktop}>
-          <Group title="Playback">
-            <View class="min-h-11 flex-row flex-wrap items-center justify-between gap-3 py-2">
-              <View class="gap-0.5">
-                <Text class="text-sm text-foreground">Video Engine</Text>
-                <Text class="text-xs text-muted-foreground">
-                  {mpvAvailable() ? "libmpv detected on this system" : "libmpv not found; using system player"}
-                </Text>
-              </View>
-              <If when={mpvAvailable()}>
-                <Segmented<PlayerBackendChoice>
+          <CardGroup title="Playback">
+            <KeyValueRow
+              label="Video Engine"
+              detail={
+                externalMpvAvailable()
+                  ? "Built-in hardware video or external mpv window with IPC progress sync"
+                  : "Using built-in hardware video player (install mpv for external direct-play)"
+              }
+            >
+              <If when={externalMpvAvailable()}>
+                <OptionSwitch<PlayerBackendChoice>
                   label="Video Engine"
-                  options={[
-                    { value: "auto", label: "Auto" },
-                    { value: "mpv", label: "libmpv" },
-                    { value: "system", label: "System" },
-                  ]}
+                  options={VIDEO_ENGINE_OPTIONS}
                   value={playerBackendChoice()}
                   onChange={setPlayerBackendChoice}
                 />
               </If>
-            </View>
-          </Group>
+            </KeyValueRow>
+          </CardGroup>
         </If>
-        <Group title="Appearance">
-          <View class="min-h-11 flex-row flex-wrap items-center justify-between gap-3 py-2">
-            <Text class="text-sm text-foreground">Layout</Text>
-            <If
-              when={isCompact()}
-              else={
-                <Segmented label="Layout" options={layoutChoices} value={layoutChoice()} onChange={chooseLayout} />
+        <CardGroup title="Appearance">
+          <KeyValueRow label="Layout">
+            <OptionSwitch label="Layout" options={layoutChoices} value={layoutChoice()} onChange={chooseLayout} />
+          </KeyValueRow>
+        </CardGroup>
+        <If when={!demo() && source().clearCache}>
+          <CardGroup title="Local Cache">
+            <KeyValueRow
+              label="Cached Metadata & Artwork"
+              detail={
+                cacheRes()
+                  ? `${plural(cacheRes()!.itemCount, "item")} · ${plural(cacheRes()!.imageCount, "image")} (${formatBytes(cacheRes()!.imageBytes)})`
+                  : "SQLite metadata & disk artwork cache"
               }
             >
-              <Select label="Layout" options={layoutChoices} value={layoutChoice()} onChange={chooseLayout} />
-            </If>
-          </View>
-        </Group>
-        <Group title="About">
-          <Row label="Version" value={FinshMeta.version()} />
-        </Group>
+              <ConfirmButton
+                label="Clear Cache"
+                confirmLabel="Clear"
+                busy={action.busy()}
+                onConfirm={() => {
+                  void action.run(async () => {
+                    await source().clearCache?.();
+                    cacheTick.set(cacheTick() + 1);
+                    action.setNotice("Local cache cleared.");
+                  });
+                }}
+              />
+            </KeyValueRow>
+          </CardGroup>
+        </If>
+        <CardGroup title="About">
+          <KeyValueRow label="Version" value={FinshMeta.version()} />
+        </CardGroup>
         <View class="flex-row flex-wrap gap-3">
           <Button icon="users" label="Switch Account" onPress={() => openAccounts()} />
           <If
             when={demo()}
-            else={<Button icon="logOut" label="Sign Out" busy={busy()} onPress={() => void attempt(signOut)} />}
+            else={<Button icon="logOut" label="Sign Out" busy={action.busy()} onPress={() => void action.run(signOut)} />}
           >
             <Button icon="logOut" label="Leave Demo" onPress={leaveDemo} />
           </If>
         </View>
-        <If when={notice()}>{(text) => <Notice text={text()} />}</If>
+        <If when={action.notice()}>{(text) => <Notice text={text()} />}</If>
       </View>
     </Page>
   );

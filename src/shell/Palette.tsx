@@ -1,5 +1,6 @@
 import { cleanup, computed, keymap, signal, Text, untracked, View } from "nsh";
 import { Command, type CommandItem, Dialog } from "nsh/base";
+import { createDebouncedSignal } from "../data/async";
 import { errorText } from "../data/bridge";
 import { createPager } from "../data/pager";
 import { cardSubtitle, cardTitle, episodeCode, host } from "../format";
@@ -26,7 +27,7 @@ import type { MediaItem, MediaKind } from "../types";
 import { Artwork } from "../ui/Artwork";
 import { Icon, type IconName } from "../ui/Icon";
 import { Spinner } from "../ui/Status";
-import { adminLinks, discoverLinks, libraryIcon, useLibraries } from "./sections";
+import { linkKey, useNavSections } from "./sections";
 
 const TYPING_PAUSE_MS = 120;
 const RESULTS = 8;
@@ -35,6 +36,7 @@ const RESUMES = 4;
 const openSignal = signal(false);
 export const paletteOpen = () => openSignal();
 export const openPalette = () => openSignal.set(true);
+export const closePalette = () => openSignal.set(false);
 
 interface Entry extends CommandItem {
   icon?: IconName;
@@ -69,20 +71,17 @@ const QUICK_ACCOUNTS = 3;
 
 function Panel(props: { close: () => void }) {
   const hub = Hub()!;
-  const libraries = useLibraries();
-  const text = signal("");
+  const navSections = useNavSections({ includeSettings: true });
+  const input = createDebouncedSignal("", TYPING_PAUSE_MS);
+  const text = input.raw;
   /** What the library is searched for: `text` once the typing pauses. */
-  const query = signal("");
+  const query = () => input.value().trim();
   const highlighted = signal<string | null>(null);
   const failure = signal("");
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  cleanup(() => clearTimeout(timer));
   function change(value: string) {
-    text.set(value);
-    clearTimeout(timer);
-    const next = value.trim();
-    if (next) timer = setTimeout(() => query.set(next), TYPING_PAUSE_MS);
-    else query.set("");
+    failure.set("");
+    if (value.trim()) input.set(value);
+    else input.setImmediate(value);
   }
   const pager = createPager(() => (query() ? { search: query(), sort: "title" } : null), RESULTS);
 
@@ -113,51 +112,15 @@ function Panel(props: { close: () => void }) {
         run: () => play(item),
       }),
     ),
-    { id: "home", group: "Go to", label: "Home", icon: "home", run: () => openSection({ name: "home" }) },
-    {
-      id: "favorites",
-      group: "Go to",
-      label: "Favorites",
-      keywords: ["liked", "heart"],
-      icon: "heart",
-      run: () => openSection({ name: "favorites" }),
-    },
-    {
-      id: "collections",
-      group: "Go to",
-      label: "Collections",
-      keywords: ["box set", "playlists", "lists"],
-      icon: "library",
-      run: () => openSection({ name: "collections" }),
-    },
-    ...libraries().map(
-      (library): Entry => ({
-        id: `library:${library.id}`,
+    ...navSections().map(
+      (link): Entry => ({
+        id: linkKey(link),
         group: "Go to",
-        label: library.name,
-        keywords: ["library"],
-        icon: libraryIcon[library.kind],
-        run: () => openSection({ name: "library", id: library.id }),
-      }),
-    ),
-    ...discoverLinks().map(
-      ({ section, label, icon }): Entry => ({
-        id: "discover",
-        group: "Go to",
-        label,
-        keywords: ["seerr", "request", "trending"],
-        icon,
-        run: () => openSection(section),
-      }),
-    ),
-    ...adminLinks().map(
-      ({ section, label, icon }): Entry => ({
-        id: "admin",
-        group: "Go to",
-        label,
-        keywords: ["dashboard", "server", "tasks", "plugins", "sessions"],
-        icon,
-        run: () => openSection(section),
+        label: link.label,
+        keywords: link.keywords,
+        icon: link.icon,
+        shortcut: link.shortcut,
+        run: () => openSection(link.section),
       }),
     ),
     ...(isAdmin()
@@ -172,15 +135,6 @@ function Panel(props: { close: () => void }) {
           },
         ]
       : []),
-    {
-      id: "settings",
-      group: "Go to",
-      label: "Settings",
-      keywords: ["account", "server", "version"],
-      icon: "settings",
-      shortcut: "mod+,",
-      run: () => openSection({ name: "settings" }),
-    },
     ...switches().slice(0, QUICK_ACCOUNTS),
     {
       id: "accounts",
@@ -225,12 +179,9 @@ function Panel(props: { close: () => void }) {
     })),
   );
 
-  const entries = computed((): Entry[] => {
-    const words = text().toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return commands();
-    const matches = searchable()
-      .filter(({ tokens }) => words.every((word) => tokens.some((candidate) => candidate.startsWith(word))))
-      .map(({ entry: item }) => item);
+  const libraryEntries = computed((): Entry[] => {
+    const q = query();
+    if (!q || pager.loading()) return [];
     const found = pager.items().map(
       (item): Entry => ({
         id: `item:${item.id}`,
@@ -248,19 +199,32 @@ function Panel(props: { close: () => void }) {
         label: `See all ${pager.total()} results`,
         icon: "search",
         shortcut: "mod+f",
-        run: () => openSearch(text().trim()),
+        run: () => openSearch(q),
       });
     }
-    if (seerrUser()) {
-      found.push({
-        id: "seerr",
-        group: "Seerr",
-        label: `Look for “${text().trim()}” on Seerr`,
-        icon: "compass",
-        run: () => openDiscover(text().trim()),
-      });
-    }
-    return [...matches, ...found];
+    return found;
+  });
+
+  const entries = computed((): Entry[] => {
+    const trimmed = text().trim();
+    if (!trimmed) return commands();
+    const words = trimmed.toLowerCase().split(/\s+/);
+    const matches = searchable()
+      .filter(({ tokens }) => words.every((word) => tokens.some((candidate) => candidate.startsWith(word))))
+      .map(({ entry: item }) => item);
+    const found = trimmed === query() ? libraryEntries() : [];
+    const extra: Entry[] = seerrUser()
+      ? [
+          {
+            id: "seerr",
+            group: "Seerr",
+            label: `Look for “${trimmed}” on Seerr`,
+            icon: "compass",
+            run: () => openDiscover(trimmed),
+          },
+        ]
+      : [];
+    return [...matches, ...found, ...extra];
   });
   const entryMap = computed(() => {
     const map = new Map<string, Entry>();
@@ -273,17 +237,23 @@ function Panel(props: { close: () => void }) {
   );
   const searching = () => text().trim() !== query() || pager.loading();
 
+  let running = false;
   async function choose(id: string) {
+    if (running) return;
     const chosen = untracked(() => entry(id));
     if (!chosen) return;
+    running = true;
+    failure.set("");
     try {
       // What can fail runs with the palette open, so it can say so.
       const slow = id === "leave" || id === "admin-scan";
       if (slow) await chosen.run();
       props.close();
-      if (!slow) chosen.run();
+      if (!slow) await chosen.run();
     } catch (error) {
       failure.set(errorText(error));
+    } finally {
+      running = false;
     }
   }
 
@@ -311,7 +281,10 @@ function Panel(props: { close: () => void }) {
       loading={searching()}
       query={text()}
       onQueryChange={(event) => change(event.query)}
-      onHighlightChange={(event) => highlighted.set(event.highlighted)}
+      onHighlightChange={(event) => {
+        if (event.highlighted !== untracked(highlighted)) failure.set("");
+        highlighted.set(event.highlighted);
+      }}
       onSelect={({ id }) => void choose(id)}
       onCancel={props.close}
       autoFocus
@@ -320,7 +293,7 @@ function Panel(props: { close: () => void }) {
       searchBarClass="h-13 flex-row items-center gap-3 border-b border-border-strong px-4"
       searchClass="flex-1 text-base text-foreground-strong placeholder:text-muted-foreground"
       listClass="max-h-[380px] p-2"
-      itemClass="group min-h-11 rounded-md px-2 focus:bg-accent active:bg-border-strong pointer-fine:min-h-10"
+      itemClass="group min-h-11 cursor-pointer rounded-md px-2 focus:bg-accent active:bg-border-strong pointer-fine:min-h-10"
       searchPrefix={<Icon name="search" />}
       searchSuffix={
         <If when={text().trim() && searching()}>
@@ -356,7 +329,7 @@ function Panel(props: { close: () => void }) {
       empty={
         <View class="items-center px-4 py-10">
           <Text class="text-center text-sm text-muted-foreground">
-            {pager.error() ? errorText(pager.error()) : `Nothing matches “${text().trim()}”.`}
+            {!searching() && pager.error() ? errorText(pager.error()) : `Nothing matches “${text().trim()}”.`}
           </Text>
         </View>
       }
@@ -388,13 +361,13 @@ function Panel(props: { close: () => void }) {
 
 /** Ctrl+P: actions, places and every item on the server behind one field. */
 export function Palette() {
+  cleanup(closePalette);
   // The shell stays mounted under the player, which has shortcuts of its own.
   const show = () => {
     if (rootNav.routes().length === 1) openSignal.update((open) => !open);
   };
   keymap.bind("mod+p", show);
   keymap.bind("mod+k", show);
-  const close = () => openSignal.set(false);
   return (
     <Dialog
       open={openSignal()}
@@ -405,7 +378,7 @@ export function Palette() {
       class="mx-auto mt-24 w-[92%] max-w-[640px] overflow-hidden rounded-xl border border-border-strong bg-popover shadow-2xl"
     >
       <If when={openSignal()}>
-        <Panel close={close} />
+        <Panel close={closePalette} />
       </If>
     </Dialog>
   );

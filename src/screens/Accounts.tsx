@@ -1,4 +1,4 @@
-import { type JSX, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, type JSX, Scroll, signal, Text, View } from "nsh";
 import { errorText } from "../data/bridge";
 import { host } from "../format";
 import { scale } from "../layout";
@@ -44,19 +44,27 @@ function Tile(props: {
 export function Accounts(props: { notice?: string; onAdd?: (prefill?: ConnectPrefill) => void }) {
   const busy = signal<string | null>(null);
   const notice = signal(props.notice ?? "");
+  const firstOtherId = computed(() => (otherAccounts()[0] ?? accounts()[0])?.id);
   const add = (prefill?: ConnectPrefill) => (props.onAdd ? props.onAdd(prefill) : openConnect(prefill));
   const canClose = () => rootNav.routes().at(-1)?.name === "accounts";
+  let disposed = false;
+  cleanup(() => {
+    disposed = true;
+  });
 
   async function choose(saved: SavedAccount) {
+    if (busy() !== null || disposed) return;
     if (isActive(saved)) return void rootNav.pop();
     busy.set(saved.id);
     notice.set("");
     try {
       await switchAccount(saved);
     } catch (error) {
-      busy.set(null);
+      if (disposed) return;
       if (expired(error)) add(prefillFor(saved));
       else notice.set(errorText(error));
+    } finally {
+      if (!disposed) busy.set(null);
     }
   }
 
@@ -72,7 +80,7 @@ export function Accounts(props: { notice?: string; onAdd?: (prefill?: ConnectPre
               label={`${saved().name}, ${host(saved().serverUrl)}${isActive(saved()) ? ", current" : ""}`}
               title={saved().name}
               detail={host(saved().serverUrl)}
-              primary={saved().id === (otherAccounts()[0] ?? accounts()[0])?.id}
+              primary={saved().id === firstOtherId()}
               disabled={busy() !== null}
               onPress={() => void choose(saved())}
             >

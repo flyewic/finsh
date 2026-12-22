@@ -1,5 +1,6 @@
 // Which of the four layouts the app wears: the one that suits the window, unless the user picked one.
-import { computed, platform, signal, Storage, windowSize } from "nsh";
+import { computed, platform, windowSize } from "nsh";
+import { persistedSignal } from "./data/persisted";
 
 export type Layout = "phone" | "tablet" | "desktop" | "tv";
 export type LayoutChoice = "auto" | Layout;
@@ -18,21 +19,15 @@ const PHONE_WIDTH = 768;
 const DESKTOP_WIDTH = 1100;
 const FORCED_PHONE_WIDTH = 600;
 
-const choice = signal<LayoutChoice>("auto");
+const choice = persistedSignal<LayoutChoice>(KEY, "auto", (saved) =>
+  layoutChoices.find((option) => option.value === saved)?.value,
+);
 export const layoutChoice = () => choice();
 
 /** Reads the saved choice. The first frame doesn't wait for it. */
-export async function loadLayout() {
-  const saved = await Storage.getItem(KEY);
-  const known = layoutChoices.find((option) => option.value === saved);
-  if (known) choice.set(known.value);
-}
+export const loadLayout = () => choice.load();
 
-export function chooseLayout(next: LayoutChoice) {
-  choice.set(next);
-  // A device that refuses to store it still switches, until the next launch.
-  Storage.setItem(KEY, next).catch(() => {});
-}
+export const chooseLayout = (next: LayoutChoice) => choice.set(next);
 
 export const layout = computed((): Layout => {
   const { width } = windowSize();

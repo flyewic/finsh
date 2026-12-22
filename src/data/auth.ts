@@ -1,6 +1,9 @@
 import type { FinshSession } from "finsh-native";
 import type { SavedAccount } from "../types";
 import { BridgeError, call, type QuickConnectState } from "./bridge";
+import { pause, pollUntil } from "./poll";
+
+export { pause };
 
 const POLL_MS = 2000;
 /** Jellyfin drops an unused code after ten minutes. */
@@ -11,27 +14,13 @@ const POLL_RETRIES = 3;
 /** The user's own cancellation. Nothing to report. */
 export class Cancelled extends Error {}
 
-export const pause = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    if (signal.aborted) return resolve();
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-
 /**
  * A sign-in that ended after the user walked away must not leave a session behind,
  * or take the place of the account that was open.
  */
 async function settle(session: FinshSession, signal: AbortSignal, previous?: SavedAccount) {
   if (!signal.aborted) return;
-  await session.signOut();
+  await call(session.signOut());
   if (previous) await call(session.switchAccountJson(previous.serverId, previous.userId));
   throw new Cancelled();
 }
@@ -81,20 +70,20 @@ export async function quickConnect(
   if (signal.aborted) throw new Cancelled();
   onCode(challenge.code);
 
-  const deadline = Date.now() + CODE_LIFETIME_MS;
-  let failures = 0;
-  while (!challenge.authenticated) {
-    await pause(POLL_MS, signal);
-    if (signal.aborted) throw new Cancelled();
-    if (Date.now() > deadline) throw expired();
-    try {
-      challenge = await call<QuickConnectState>(session.pollQuickConnectJson(url, challenge.secret));
-      failures = 0;
-    } catch (error) {
-      if (error instanceof BridgeError && error.detail.startsWith("protocol error: HTTP 404")) throw expired();
-      if (++failures > POLL_RETRIES) throw error;
-    }
-    if (signal.aborted) throw new Cancelled();
+  if (!challenge.authenticated) {
+    const resolved = await pollUntil({
+      intervalMs: POLL_MS,
+      lifetimeMs: CODE_LIFETIME_MS,
+      maxRetries: POLL_RETRIES,
+      signal,
+      poll: () => call<QuickConnectState>(session.pollQuickConnectJson(url, challenge.secret)),
+      isDone: (state) => state.authenticated,
+      onTimeout: expired,
+      onError: (error) =>
+        error instanceof BridgeError && error.detail.startsWith("protocol error: HTTP 404") ? expired() : undefined,
+    });
+    if (!resolved) throw new Cancelled();
+    challenge = resolved;
   }
   await call(session.completeQuickConnectJson(url, challenge.secret));
   await settle(session, signal, previous);

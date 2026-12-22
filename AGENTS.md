@@ -11,6 +11,9 @@ Finsh is a cross-platform native Jellyfin client built in Rust and TSX on Longbr
 - **`finsh-api`** (`crates/finsh-api`): Typed Jellyfin REST & WebSocket protocol client, Quick Connect, `PlaybackInfo`, and deterministic image/stream URL builders.
 - **`finsh-store`** (`crates/finsh-store`): Local cache persistence (`CacheStore` trait: SQLite WAL/FTS5 on native, browser storage on web, in-memory for tests).
 - **`finsh-player`** (`crates/finsh-player`): `MediaPlayer` trait, device profile negotiation, and playback backends (M2 `<Video>` HLS/MP4; M3 `libmpv` native surface + web `hls.js`/JASSUB).
+- **`finsh-seerr`** (`crates/finsh-seerr`): Jellyseerr / Overseerr discovery and media request client.
+- **`finsh-ratings`** (`crates/finsh-ratings`): External media ratings client (TVDb / MDBList).
+- **`finsh-mock`** (`crates/finsh-mock`, CLI in `apps/finsh-mock`): Local HTTP mock Jellyfin/Seerr server with procedural PNG artwork for development and end-to-end tests.
 - **`finsh-engine`** (`crates/finsh-engine`): Headless authoritative session, library, and playback coordinator, 100% unit-testable with mock backends.
 - **`finsh-native`** (`ext/finsh-native`): NSH `nshm` crate exporting typed `#[module]`, `#[class]`, and `#[component]` bindings to TSX (auto-generates `.nsh/types/finsh-native.d.ts`).
 - **TSX UI** (`App.tsx`, `src/`): Responsive native UI across desktop, mobile, and web with `nsh/base`, design tokens, and headless `*.test.tsx` tests.
@@ -27,9 +30,10 @@ Finsh is a cross-platform native Jellyfin client built in Rust and TSX on Longbr
 
 1. **Respect crate layering** (enforced by `cargo run -p xtask -- deps`):
    - `finsh-core` and `finsh-vault` are base crates and never depend on any other `finsh-*` crate.
-   - `finsh-api`, `finsh-store`, and `finsh-player` depend only on `finsh-core`.
-   - `finsh-engine` depends only on `finsh-core`, `finsh-vault`, `finsh-api`, `finsh-store`, and `finsh-player`, and stays 100% headless.
-   - `finsh-native` depends only on `finsh-core` and `finsh-engine` (plus `nsh-*`).
+   - `finsh-api`, `finsh-store`, `finsh-player`, `finsh-seerr`, `finsh-ratings`, and `finsh-mock` depend only on `finsh-core`.
+   - `finsh-engine` depends only on `finsh-core`, `finsh-vault`, `finsh-api`, `finsh-store`, `finsh-player`, `finsh-seerr`, and `finsh-ratings`, and stays 100% headless.
+   - `finsh-native` depends only on `finsh-core`, `finsh-engine`, and `finsh-player` (plus `nsh-*`).
+   - `finsh-mock-cli` (`apps/finsh-mock`) depends only on `finsh-mock`.
    - Library crates (`crates/*`) use `thiserror`, never `anyhow`.
 2. **Keep core and engine portable to `wasm32`:** Never leak OS-only types (SQLite handles, OS keyrings, `libmpv` pointers) into `finsh-core` or `finsh-engine`. Keep them behind traits in backend crates.
 3. **Strict lints:** `unsafe_code = "forbid"`, `clippy::pedantic`, `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `dbg_macro`, `print_stdout`, and `print_stderr` are denied outside `#[cfg(test)]`. Never use bare `#[allow(...)]`; use `#[expect(lint, reason = "...")]` on the smallest item.

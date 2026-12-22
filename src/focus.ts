@@ -36,9 +36,11 @@ export function useFocusStop({ nav = false, primary = false } = {}): (ref: { nod
     }
   });
   return (ref) => {
+    const wasCurrent = stop !== undefined && stop === current;
     if (stop) stops.delete(stop);
     stop = { node: "node" in ref ? ref.node : ref, nav, primary, active };
     stops.add(stop);
+    if (wasCurrent) current = stop;
   };
 }
 
@@ -102,9 +104,11 @@ export function nearest(from: Box, boxes: Box[], direction: Direction): number {
 }
 
 async function measured(candidates: Stop[]) {
-  const boxes = await Promise.all(candidates.map((stop) => stop.node.measure()));
+  const results = await Promise.allSettled(candidates.map((stop) => stop.node.measure()));
   return candidates.flatMap((stop, i) => {
-    const box = boxes[i];
+    const result = results[i];
+    if (!result || result.status !== "fulfilled") return [];
+    const box = result.value;
     if (!box || !box.bounds.size.width) return [];
     return [{ stop, box: { ...box.pagePosition, ...box.bounds.size } }];
   });

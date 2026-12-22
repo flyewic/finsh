@@ -2,6 +2,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use finsh_api::HttpJellyfinClient;
@@ -9,14 +11,16 @@ use finsh_api::{
     ApiError, backdrop_image_url, primary_image_url, subtitle_url, trickplay_tile_url,
 };
 pub use finsh_api::{AuthResult, JellyfinClient};
+#[cfg(not(target_arch = "wasm32"))]
+use finsh_core::encode_vault_key_segment;
 use finsh_core::{
     AccountProfile, AdminCapabilities, AdminDashboard, AdminDevice, AdminLogFile, AdminUser,
-    AdminUserPolicyUpdate, ClientIdentity, ExternalRatings, FavoriteMark, HomeHub, ItemDetail,
-    ItemId, LibraryLatest, LibraryQuery, LibraryView, MediaItem, MediaKind, MediaSegment,
-    PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest, PlaybackState, PlayedMark,
-    PublicUser, QuickConnectState, RatingsStatus, SeerrAccountStatus, SeerrItem, SeerrMediaType,
-    SeerrRequest, SeerrSeason, ServerId, ServerInfo, ServerProfile, SessionSummary, UserId,
-    account_vault_key,
+    AdminUserPolicyUpdate, CacheStats, CachedUserDataPatch, ClientIdentity, ExternalRatings,
+    FavoriteMark, HomeHub, ItemDetail, ItemId, LibraryLatest, LibraryQuery, LibraryView, MediaItem,
+    MediaKind, MediaSegment, PagedResult, PlaybackPlan, PlaybackReport, PlaybackRequest,
+    PlaybackState, PlayedMark, PublicUser, QuickConnectState, RatingsStatus, SeerrAccountStatus,
+    SeerrItem, SeerrMediaType, SeerrRequest, SeerrSeason, ServerId, ServerInfo, ServerProfile,
+    SessionSummary, UserId, account_vault_key,
 };
 use finsh_player::{MediaPlayer, MockPlayer, PlaybackSource, PlayerError};
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,7 +35,7 @@ use finsh_seerr::SeerrError;
 pub use finsh_seerr::{DiscoverKind as SeerrDiscoverKind, HttpSeerrClient, PlexPin};
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_store::SqliteStore;
-use finsh_store::{CacheStore, StoreError};
+use finsh_store::{CacheStore, DEFAULT_IMAGE_CACHE_MAX_BYTES, StoreError};
 #[cfg(not(target_arch = "wasm32"))]
 use finsh_vault::EncryptedVault;
 use finsh_vault::{SecretVault, VaultError};
@@ -43,13 +47,24 @@ const SEERR_VAULT_KEY: &str = "__finsh_seerr_config__";
 const RATINGS_VAULT_KEY: &str = "__finsh_ratings_config__";
 
 #[cfg(not(target_arch = "wasm32"))]
+const HOME_HUB_MAX_LIBRARY_WORKERS: usize = 8;
+
+#[cfg(not(target_arch = "wasm32"))]
 fn seerr_account_vault_key(server_id: &ServerId, user_id: &UserId) -> String {
-    format!("seerr:{}:{}", server_id.0, user_id.0)
+    format!(
+        "seerr:{}:{}",
+        encode_vault_key_segment(&server_id.0),
+        encode_vault_key_segment(&user_id.0),
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn ratings_account_vault_key(server_id: &ServerId, user_id: &UserId) -> String {
-    format!("ratings:{}:{}", server_id.0, user_id.0)
+    format!(
+        "ratings:{}:{}",
+        encode_vault_key_segment(&server_id.0),
+        encode_vault_key_segment(&user_id.0),
+    )
 }
 
 /// Errors returned by [`Engine`] operations.
@@ -165,6 +180,13 @@ pub struct Engine<A, S, V, P> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeKeyMode {
+    Default,
+    FileOnly,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl NativeEngine {
     /// Constructs a persistent native [`Engine`] rooted at `data_dir`.
     ///
@@ -172,12 +194,53 @@ impl NativeEngine {
     ///
     /// Returns [`EngineError`] if SQLite or vault initialization fails.
     pub fn open_native(identity: ClientIdentity, data_dir: &Path) -> Result<Self, EngineError> {
-        let store = SqliteStore::open(data_dir.join("cache.db"))?;
-        let mut vault = EncryptedVault::open(data_dir.join("vault.enc"))?;
-        drop(vault.migrate_legacy_json(&data_dir.join("vault.json")));
+        Self::open_native_inner(identity, data_dir, data_dir, NativeKeyMode::Default)
+    }
+
+    /// Constructs a persistent native [`Engine`] with secrets/SQLite in `data_dir` and
+    /// OS-evictable artwork files in `cache_dir/images`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if SQLite or vault initialization fails.
+    pub fn open_native_with_dirs(
+        identity: ClientIdentity,
+        data_dir: &Path,
+        cache_dir: &Path,
+    ) -> Result<Self, EngineError> {
+        Self::open_native_inner(identity, data_dir, cache_dir, NativeKeyMode::Default)
+    }
+
+    /// Constructs a persistent native [`Engine`] rooted at `data_dir` using a file-backed master
+    /// key (`vault.key`) instead of the OS keyring.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if SQLite, vault initialization, migration, or session restore fails.
+    pub fn open_native_with_file_key(
+        identity: ClientIdentity,
+        data_dir: &Path,
+    ) -> Result<Self, EngineError> {
+        Self::open_native_inner(identity, data_dir, data_dir, NativeKeyMode::FileOnly)
+    }
+
+    fn open_native_inner(
+        identity: ClientIdentity,
+        data_dir: &Path,
+        cache_dir: &Path,
+        key_mode: NativeKeyMode,
+    ) -> Result<Self, EngineError> {
+        let store =
+            SqliteStore::open_with_image_dir(data_dir.join("cache.db"), cache_dir.join("images"))?;
+        let vault_path = data_dir.join("vault.enc");
+        let mut vault = match key_mode {
+            NativeKeyMode::Default => EncryptedVault::open(vault_path)?,
+            NativeKeyMode::FileOnly => EncryptedVault::open_with_file_key(vault_path)?,
+        };
+        vault.migrate_legacy_json(&data_dir.join("vault.json"))?;
         let api = HttpJellyfinClient::new(identity);
         let mut engine = Self::new(api, store, vault, MockPlayer::new());
-        drop(engine.restore_session());
+        engine.restore_session()?;
         engine.restore_integrations();
         Ok(engine)
     }
@@ -222,27 +285,43 @@ pub fn fetch_home_hub<A: JellyfinClient + Sync>(
     row_limit: usize,
 ) -> Result<HomeHub, EngineError> {
     let libraries = api.get_library_views(server, token, user_id)?;
+    let next_idx = AtomicUsize::new(0);
     let (continue_watching, next_up, recently_added, latest_by_library) =
         std::thread::scope(|s| {
             let cw_handle = s.spawn(|| api.get_resume_items(server, token, user_id, row_limit));
             let nu_handle = s.spawn(|| api.get_next_up(server, token, user_id, row_limit));
             let ra_handle =
                 s.spawn(|| api.get_latest_items(server, token, user_id, None, row_limit));
-            #[expect(
-                clippy::needless_collect,
-                reason = "spawn all library requests before joining"
-            )]
-            let lib_handles: Vec<_> = libraries
-                .iter()
-                .map(|library| {
+            let worker_count = libraries.len().min(HOME_HUB_MAX_LIBRARY_WORKERS);
+            let lib_handles: Vec<_> = (0..worker_count)
+                .map(|_| {
+                    let libraries = &libraries;
+                    let next_idx = &next_idx;
                     s.spawn(move || {
-                        api.get_latest_items(server, token, user_id, Some(&library.id), row_limit)
-                            .ok()
-                            .filter(|items| !items.is_empty())
-                            .map(|items| LibraryLatest {
-                                library: library.clone(),
-                                items,
-                            })
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                            let Some(library) = libraries.get(idx) else {
+                                break;
+                            };
+                            if let Ok(items) = api.get_latest_items(
+                                server,
+                                token,
+                                user_id,
+                                Some(&library.id),
+                                row_limit,
+                            ) && !items.is_empty()
+                            {
+                                local.push((
+                                    idx,
+                                    LibraryLatest {
+                                        library: library.clone(),
+                                        items,
+                                    },
+                                ));
+                            }
+                        }
+                        local
                     })
                 })
                 .collect();
@@ -256,10 +335,15 @@ pub fn fetch_home_hub<A: JellyfinClient + Sync>(
             let ra = ra_handle.join().map_err(|_panic| {
                 EngineError::Api(ApiError::Network("home hub task panicked".to_owned()))
             })??;
-            let latest: Vec<LibraryLatest> = lib_handles
-                .into_iter()
-                .filter_map(|h| h.join().ok().flatten())
-                .collect();
+            let mut indexed_latest: Vec<(usize, LibraryLatest)> = Vec::new();
+            for handle in lib_handles {
+                if let Ok(batch) = handle.join() {
+                    indexed_latest.extend(batch);
+                }
+            }
+            indexed_latest.sort_by_key(|(idx, _)| *idx);
+            let latest: Vec<LibraryLatest> =
+                indexed_latest.into_iter().map(|(_, entry)| entry).collect();
 
             Ok::<_, EngineError>((cw, nu, ra, latest))
         })?;
@@ -389,14 +473,15 @@ where
             self.vault
                 .delete(&ratings_account_vault_key(server_id, user_id))?;
         }
+        self.store.clear_account_cache(server_id, user_id)?;
         self.store.remove_account(server_id, user_id)?;
         if self
             .session
             .as_ref()
             .is_some_and(|s| s.server.id == *server_id && s.user_id == *user_id)
         {
-            self.session = None;
             self.store.save_active_session(None)?;
+            self.session = None;
             self.player.stop();
             #[cfg(not(target_arch = "wasm32"))]
             self.clear_integrations_in_memory();
@@ -437,24 +522,7 @@ where
     ) -> Result<SessionSummary, EngineError> {
         let server = self.resolve_server_profile(server);
         let auth = self.api.authenticate_by_name(&server, username, password)?;
-        let summary = SessionSummary {
-            server: server.clone(),
-            user_id: auth.user_id,
-            username: auth.username,
-        };
-        self.vault.put(&summary.vault_key(), &auth.access_token)?;
-        self.store.upsert_server(server)?;
-        self.store.upsert_account(AccountProfile {
-            server: summary.server.clone(),
-            user_id: summary.user_id.clone(),
-            username: summary.username.clone(),
-            avatar_tag: auth.primary_image_tag,
-        })?;
-        self.store.save_active_session(Some(&summary))?;
-        self.session = Some(summary.clone());
-        #[cfg(not(target_arch = "wasm32"))]
-        self.restore_integrations();
-        Ok(summary)
+        self.finish_sign_in(server, auth)
     }
 
     /// Initiates a Quick Connect challenge on `server`.
@@ -494,24 +562,7 @@ where
     ) -> Result<SessionSummary, EngineError> {
         let server = self.resolve_server_profile(server);
         let auth = self.api.authenticate_quick_connect(&server, secret)?;
-        let summary = SessionSummary {
-            server: server.clone(),
-            user_id: auth.user_id,
-            username: auth.username,
-        };
-        self.vault.put(&summary.vault_key(), &auth.access_token)?;
-        self.store.upsert_server(server)?;
-        self.store.upsert_account(AccountProfile {
-            server: summary.server.clone(),
-            user_id: summary.user_id.clone(),
-            username: summary.username.clone(),
-            avatar_tag: auth.primary_image_tag,
-        })?;
-        self.store.save_active_session(Some(&summary))?;
-        self.session = Some(summary.clone());
-        #[cfg(not(target_arch = "wasm32"))]
-        self.restore_integrations();
-        Ok(summary)
+        self.finish_sign_in(server, auth)
     }
 
     /// Signs out of the active session and clears its stored access token and integration secrets.
@@ -520,9 +571,8 @@ where
     ///
     /// Returns [`EngineError`] if clearing token or session fails.
     pub fn sign_out(&mut self) -> Result<(), EngineError> {
-        if let Some(session) = self.session.take() {
+        if let Some(session) = self.session.clone() {
             self.vault.delete(&session.vault_key())?;
-            self.vault.delete(&session.server.id.0)?;
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.vault.delete(&seerr_account_vault_key(
@@ -537,9 +587,10 @@ where
             self.store
                 .remove_account(&session.server.id, &session.user_id)?;
         }
+        self.store.save_active_session(None)?;
+        self.session = None;
         #[cfg(not(target_arch = "wasm32"))]
         self.clear_integrations_in_memory();
-        self.store.save_active_session(None)?;
         self.player.stop();
         Ok(())
     }
@@ -573,6 +624,7 @@ where
         })?;
         self.store.save_active_session(Some(&summary))?;
         self.session = Some(summary.clone());
+        self.player.stop();
         #[cfg(not(target_arch = "wasm32"))]
         self.restore_integrations();
         Ok(summary)
@@ -586,7 +638,8 @@ where
     pub fn refresh_libraries(&mut self) -> Result<Vec<LibraryView>, EngineError> {
         let (server, user_id, token) = self.active_credentials()?;
         let views = self.api.get_library_views(&server, &token, &user_id)?;
-        self.store.save_library_views(&server.id, &views)?;
+        self.store
+            .save_library_views(&server.id, &user_id, &views)?;
         Ok(views)
     }
 
@@ -600,11 +653,11 @@ where
         let items = self
             .api
             .get_resume_items(&server, &token, &user_id, limit)?;
-        self.store.save_resume_items(&server.id, &items)?;
+        self.store.save_resume_items(&server.id, &user_id, &items)?;
         Ok(items)
     }
 
-    /// Persists Home hub cache rows if the active session still matches `(server_id, user_id)`.
+    /// Persists the full Home hub cache if the active session still matches `(server_id, user_id)`.
     ///
     /// # Errors
     ///
@@ -613,18 +666,207 @@ where
         &mut self,
         server_id: &ServerId,
         user_id: &UserId,
-        libraries: &[LibraryView],
-        continue_watching: &[MediaItem],
+        hub: &HomeHub,
     ) -> Result<(), EngineError> {
         let matches = self
             .session
             .as_ref()
             .is_some_and(|s| s.server.id == *server_id && s.user_id == *user_id);
         if matches {
-            self.store.save_library_views(server_id, libraries)?;
-            self.store.save_resume_items(server_id, continue_watching)?;
+            self.store.save_home_hub(server_id, user_id, hub)?;
         }
         Ok(())
+    }
+
+    /// Loads the cached [`HomeHub`] for the active session without hitting the network.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::NotSignedIn`] or [`EngineError::Store`] on failure.
+    pub fn load_cached_home_hub(&self) -> Result<Option<HomeHub>, EngineError> {
+        let session = self.session.as_ref().ok_or(EngineError::NotSignedIn)?;
+        Ok(self
+            .store
+            .load_home_hub(&session.server.id, &session.user_id)?)
+    }
+
+    /// Persists a fetched [`ItemDetail`] if the active session still matches `(server_id, user_id)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if persistence fails.
+    pub fn save_item_detail_cache(
+        &mut self,
+        server_id: &ServerId,
+        user_id: &UserId,
+        detail: &ItemDetail,
+    ) -> Result<(), EngineError> {
+        let matches = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.server.id == *server_id && s.user_id == *user_id);
+        if matches {
+            self.store.save_item_detail(server_id, user_id, detail)?;
+        }
+        Ok(())
+    }
+
+    /// Loads a cached [`ItemDetail`] for the active session without hitting the network.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::NotSignedIn`] or [`EngineError::Store`] on failure.
+    pub fn load_cached_item_detail(
+        &self,
+        item_id: &ItemId,
+    ) -> Result<Option<ItemDetail>, EngineError> {
+        let session = self.session.as_ref().ok_or(EngineError::NotSignedIn)?;
+        Ok(self
+            .store
+            .load_item_detail(&session.server.id, &session.user_id, item_id)?)
+    }
+
+    /// Persists a batch of [`MediaItem`] cards into the local item & FTS5 search cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if persistence fails.
+    pub fn save_media_items_cache(
+        &mut self,
+        server_id: &ServerId,
+        user_id: &UserId,
+        items: &[MediaItem],
+    ) -> Result<(), EngineError> {
+        let matches = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.server.id == *server_id && s.user_id == *user_id);
+        if matches {
+            self.store.save_media_items(server_id, user_id, items)?;
+        }
+        Ok(())
+    }
+
+    /// Persists an ordered child list (`"seasons"`, `"episodes"`, `"similar"`) into the local cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if persistence fails.
+    pub fn save_children_cache(
+        &mut self,
+        server_id: &ServerId,
+        user_id: &UserId,
+        kind: &str,
+        parent_id: &str,
+        items: &[MediaItem],
+    ) -> Result<(), EngineError> {
+        let matches = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.server.id == *server_id && s.user_id == *user_id);
+        if matches {
+            self.store
+                .save_children(server_id, user_id, kind, parent_id, items)?;
+        }
+        Ok(())
+    }
+
+    /// Loads a cached child list (`"seasons"`, `"episodes"`, `"similar"`) for the active session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::NotSignedIn`] or [`EngineError::Store`] on failure.
+    pub fn load_cached_children(
+        &self,
+        kind: &str,
+        parent_id: &str,
+    ) -> Result<Option<Vec<MediaItem>>, EngineError> {
+        let session = self.session.as_ref().ok_or(EngineError::NotSignedIn)?;
+        Ok(self
+            .store
+            .load_children(&session.server.id, &session.user_id, kind, parent_id)?)
+    }
+
+    /// Searches cached [`MediaItem`] records locally using FTS5 for the active session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::NotSignedIn`] or [`EngineError::Store`] on failure.
+    pub fn search_cached_items(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MediaItem>, EngineError> {
+        let session = self.session.as_ref().ok_or(EngineError::NotSignedIn)?;
+        Ok(self
+            .store
+            .search_cached_items(&session.server.id, &session.user_id, query, limit)?)
+    }
+
+    /// Applies an optimistic user-data update (`played`, `is_favorite`, `resume_ms`) to cached items.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if persistence fails.
+    pub fn update_cached_user_data(
+        &mut self,
+        server_id: &ServerId,
+        user_id: &UserId,
+        item_id: &ItemId,
+        patch: CachedUserDataPatch,
+    ) -> Result<(), EngineError> {
+        let matches = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.server.id == *server_id && s.user_id == *user_id);
+        if matches {
+            self.store
+                .update_cached_user_data(server_id, user_id, item_id, patch)?;
+        }
+        Ok(())
+    }
+
+    /// Returns aggregate counts and disk usage for the local cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if reading fails.
+    pub fn cache_stats(&self) -> Result<CacheStats, EngineError> {
+        Ok(self.store.cache_stats()?)
+    }
+
+    /// Clears all cached metadata and artwork files while keeping saved accounts and sessions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if deletion fails.
+    pub fn clear_cache(&mut self) -> Result<(), EngineError> {
+        Ok(self.store.clear_all_caches()?)
+    }
+
+    /// Looks up a cached artwork file by `cache_key`, returning a `file://` URI if present on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if reading fails.
+    pub fn lookup_image_uri(&mut self, cache_key: &str) -> Result<Option<String>, EngineError> {
+        Ok(self.store.lookup_image_uri(cache_key)?)
+    }
+
+    /// Persists downloaded artwork `bytes` under `cache_key` with LRU eviction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if persistence fails.
+    pub fn save_image_bytes(
+        &mut self,
+        cache_key: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> Result<Option<String>, EngineError> {
+        Ok(self
+            .store
+            .save_image_bytes(cache_key, ext, bytes, DEFAULT_IMAGE_CACHE_MAX_BYTES)?)
     }
 
     /// Aggregates the Home hub rows (libraries, Continue Watching, Next Up, Recently Added).
@@ -639,9 +881,7 @@ where
     {
         let (server, user_id, token) = self.active_credentials()?;
         let hub = fetch_home_hub(&self.api, &server, &user_id, &token, row_limit)?;
-        self.store.save_library_views(&server.id, &hub.libraries)?;
-        self.store
-            .save_resume_items(&server.id, &hub.continue_watching)?;
+        self.store.save_home_hub(&server.id, &user_id, &hub)?;
         Ok(hub)
     }
 
@@ -674,16 +914,15 @@ where
                 });
             }
         }
-        self.store.save_library_views(&server.id, &libraries)?;
-        self.store
-            .save_resume_items(&server.id, &continue_watching)?;
-        Ok(HomeHub {
+        let hub = HomeHub {
             libraries,
             continue_watching,
             next_up,
             recently_added,
             latest_by_library,
-        })
+        };
+        self.store.save_home_hub(&server.id, &user_id, &hub)?;
+        Ok(hub)
     }
 
     /// Queries paginated library items or searches across libraries.
@@ -692,8 +931,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or if the API request fails.
     pub fn query_items(&self, query: &LibraryQuery) -> Result<PagedResult<MediaItem>, EngineError> {
-        let (server, user_id, token) = self.active_credentials()?;
-        Ok(self.api.query_items(&server, &token, &user_id, query)?)
+        self.with_credentials(|api, server, token, user_id| {
+            api.query_items(server, token, user_id, query)
+        })
     }
 
     /// Fetches full details and stream tracks for a single media item.
@@ -702,10 +942,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or if the API request fails.
     pub fn get_item_detail(&self, item_id: &ItemId) -> Result<ItemDetail, EngineError> {
-        let (server, user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .get_item_detail(&server, &token, &user_id, item_id)?)
+        self.with_credentials(|api, server, token, user_id| {
+            api.get_item_detail(server, token, user_id, item_id)
+        })
     }
 
     /// Lists seasons for a TV series.
@@ -714,8 +953,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or if the API request fails.
     pub fn get_seasons(&self, series_id: &ItemId) -> Result<Vec<MediaItem>, EngineError> {
-        let (server, user_id, token) = self.active_credentials()?;
-        Ok(self.api.get_seasons(&server, &token, &user_id, series_id)?)
+        self.with_credentials(|api, server, token, user_id| {
+            api.get_seasons(server, token, user_id, series_id)
+        })
     }
 
     /// Lists episodes for a TV series (optionally scoped to `season_id`).
@@ -728,10 +968,9 @@ where
         series_id: &ItemId,
         season_id: Option<&ItemId>,
     ) -> Result<Vec<MediaItem>, EngineError> {
-        let (server, user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .get_episodes(&server, &token, &user_id, series_id, season_id)?)
+        self.with_credentials(|api, server, token, user_id| {
+            api.get_episodes(server, token, user_id, series_id, season_id)
+        })
     }
 
     /// Negotiates a [`PlaybackPlan`] with Jellyfin `PlaybackInfo`.
@@ -740,10 +979,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or if negotiation fails.
     pub fn resolve_playback(&self, request: &PlaybackRequest) -> Result<PlaybackPlan, EngineError> {
-        let (server, user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .resolve_playback(&server, &token, &user_id, request)?)
+        self.with_credentials(|api, server, token, user_id| {
+            api.resolve_playback(server, token, user_id, request)
+        })
     }
 
     /// Reports playback start to Jellyfin.
@@ -752,8 +990,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or reporting fails.
     pub fn report_playback_start(&self, report: &PlaybackReport) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.report_playback_start(&server, &token, report)?)
+        self.with_server_token(|api, server, token| {
+            api.report_playback_start(server, token, report)
+        })
     }
 
     /// Reports playback progress to Jellyfin.
@@ -762,8 +1001,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or reporting fails.
     pub fn report_playback_progress(&self, report: &PlaybackReport) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.report_playback_progress(&server, &token, report)?)
+        self.with_server_token(|api, server, token| {
+            api.report_playback_progress(server, token, report)
+        })
     }
 
     /// Reports playback stop to Jellyfin.
@@ -772,8 +1012,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or reporting fails.
     pub fn report_playback_stopped(&self, report: &PlaybackReport) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.report_playback_stopped(&server, &token, report)?)
+        self.with_server_token(|api, server, token| {
+            api.report_playback_stopped(server, token, report)
+        })
     }
 
     /// Marks an item played or unplayed.
@@ -782,10 +1023,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn set_played(&self, item_id: &ItemId, mark: PlayedMark) -> Result<(), EngineError> {
-        let (server, user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .set_played(&server, &token, &user_id, item_id, mark)?)
+        self.with_credentials(|api, server, token, user_id| {
+            api.set_played(server, token, user_id, item_id, mark)
+        })
     }
 
     /// Marks an item favorite or unfavorite.
@@ -794,10 +1034,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn set_favorite(&self, item_id: &ItemId, mark: FavoriteMark) -> Result<(), EngineError> {
-        let (server, user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .set_favorite(&server, &token, &user_id, item_id, mark)?)
+        self.with_credentials(|api, server, token, user_id| {
+            api.set_favorite(server, token, user_id, item_id, mark)
+        })
     }
 
     /// Lists similar items ("More Like This") for `item_id`.
@@ -810,10 +1049,9 @@ where
         item_id: &ItemId,
         limit: usize,
     ) -> Result<Vec<MediaItem>, EngineError> {
-        let (server, user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .get_similar_items(&server, &token, &user_id, item_id, limit)?)
+        self.with_credentials(|api, server, token, user_id| {
+            api.get_similar_items(server, token, user_id, item_id, limit)
+        })
     }
 
     /// Lists movies and series featuring `person_id`.
@@ -826,10 +1064,9 @@ where
         person_id: &ItemId,
         limit: usize,
     ) -> Result<Vec<MediaItem>, EngineError> {
-        let (server, user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .get_person_items(&server, &token, &user_id, person_id, limit)?)
+        self.with_credentials(|api, server, token, user_id| {
+            api.get_person_items(server, token, user_id, person_id, limit)
+        })
     }
 
     /// Fetches timed intro/outro/recap segments for `item_id`.
@@ -838,8 +1075,7 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn get_media_segments(&self, item_id: &ItemId) -> Result<Vec<MediaSegment>, EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.get_media_segments(&server, &token, item_id)?)
+        self.with_server_token(|api, server, token| api.get_media_segments(server, token, item_id))
     }
 
     /// Probes admin privileges and auto-discovered plugin config pages for the active account.
@@ -848,15 +1084,81 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn get_admin_capabilities(&self) -> Result<AdminCapabilities, EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.get_admin_capabilities(&server, &token)?)
+        self.with_server_token(JellyfinClient::get_admin_capabilities)
     }
 
     /// Loads the full Admin Dashboard snapshot (capabilities, sessions, activity, tasks, libraries, plugins).
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError`] if not signed in or the request fails.
+    /// Returns [`EngineError`] if not signed in or any admin request fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_admin_dashboard(&self, activity_limit: usize) -> Result<AdminDashboard, EngineError>
+    where
+        A: Sync,
+    {
+        let (server, _user_id, token) = self.active_credentials()?;
+        let capabilities = self.api.get_admin_capabilities(&server, &token)?;
+        if !capabilities.is_admin {
+            return Ok(AdminDashboard {
+                capabilities,
+                ..AdminDashboard::default()
+            });
+        }
+        let (sessions, activity, tasks, libraries, plugins) = std::thread::scope(|s| {
+            let api = &self.api;
+            let server = &server;
+            let token = token.as_str();
+            let sessions_h = s.spawn(|| api.get_admin_sessions(server, token));
+            let activity_h = s.spawn(|| api.get_admin_activity(server, token, activity_limit));
+            let tasks_h = s.spawn(|| api.get_scheduled_tasks(server, token));
+            let libraries_h = s.spawn(|| api.get_virtual_folders(server, token));
+            let plugins_h = s.spawn(|| api.get_plugins(server, token));
+
+            let sessions = sessions_h.join().map_err(|_panic| {
+                EngineError::Api(ApiError::Network(
+                    "admin dashboard task panicked".to_owned(),
+                ))
+            })??;
+            let activity = activity_h.join().map_err(|_panic| {
+                EngineError::Api(ApiError::Network(
+                    "admin dashboard task panicked".to_owned(),
+                ))
+            })??;
+            let tasks = tasks_h.join().map_err(|_panic| {
+                EngineError::Api(ApiError::Network(
+                    "admin dashboard task panicked".to_owned(),
+                ))
+            })??;
+            let libraries = libraries_h.join().map_err(|_panic| {
+                EngineError::Api(ApiError::Network(
+                    "admin dashboard task panicked".to_owned(),
+                ))
+            })??;
+            let plugins = plugins_h.join().map_err(|_panic| {
+                EngineError::Api(ApiError::Network(
+                    "admin dashboard task panicked".to_owned(),
+                ))
+            })??;
+
+            Ok::<_, EngineError>((sessions, activity, tasks, libraries, plugins))
+        })?;
+        Ok(AdminDashboard {
+            capabilities,
+            sessions,
+            activity,
+            tasks,
+            libraries,
+            plugins,
+        })
+    }
+
+    /// Loads the full Admin Dashboard snapshot (capabilities, sessions, activity, tasks, libraries, plugins).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError`] if not signed in or any admin request fails.
+    #[cfg(target_arch = "wasm32")]
     pub fn load_admin_dashboard(
         &self,
         activity_limit: usize,
@@ -869,23 +1171,13 @@ where
                 ..AdminDashboard::default()
             });
         }
-        let sessions = self
-            .api
-            .get_admin_sessions(&server, &token)
-            .unwrap_or_default();
+        let sessions = self.api.get_admin_sessions(&server, &token)?;
         let activity = self
             .api
-            .get_admin_activity(&server, &token, activity_limit)
-            .unwrap_or_default();
-        let tasks = self
-            .api
-            .get_scheduled_tasks(&server, &token)
-            .unwrap_or_default();
-        let libraries = self
-            .api
-            .get_virtual_folders(&server, &token)
-            .unwrap_or_default();
-        let plugins = self.api.get_plugins(&server, &token).unwrap_or_default();
+            .get_admin_activity(&server, &token, activity_limit)?;
+        let tasks = self.api.get_scheduled_tasks(&server, &token)?;
+        let libraries = self.api.get_virtual_folders(&server, &token)?;
+        let plugins = self.api.get_plugins(&server, &token)?;
         Ok(AdminDashboard {
             capabilities,
             sessions,
@@ -902,8 +1194,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_start_task(&self, task_id: &str) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.start_scheduled_task(&server, &token, task_id)?)
+        self.with_server_token(|api, server, token| {
+            api.start_scheduled_task(server, token, task_id)
+        })
     }
 
     /// Stops a running Jellyfin scheduled task by ID.
@@ -912,8 +1205,7 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_stop_task(&self, task_id: &str) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.stop_scheduled_task(&server, &token, task_id)?)
+        self.with_server_token(|api, server, token| api.stop_scheduled_task(server, token, task_id))
     }
 
     /// Triggers a scan of all libraries on the Jellyfin server.
@@ -922,8 +1214,7 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_refresh_libraries(&self) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.refresh_all_libraries(&server, &token)?)
+        self.with_server_token(JellyfinClient::refresh_all_libraries)
     }
 
     /// Requests a Jellyfin server restart.
@@ -932,8 +1223,7 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_restart_server(&self) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.restart_server(&server, &token)?)
+        self.with_server_token(JellyfinClient::restart_server)
     }
 
     /// Stops active playback on a remote client session.
@@ -942,10 +1232,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_stop_session(&self, session_id: &str) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .stop_session_playback(&server, &token, session_id)?)
+        self.with_server_token(|api, server, token| {
+            api.stop_session_playback(server, token, session_id)
+        })
     }
 
     /// Sends a toast message to a remote client session.
@@ -959,10 +1248,9 @@ where
         header: &str,
         text: &str,
     ) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .send_session_message(&server, &token, session_id, header, text)?)
+        self.with_server_token(|api, server, token| {
+            api.send_session_message(server, token, session_id, header, text)
+        })
     }
 
     /// Lists Jellyfin server log files.
@@ -971,8 +1259,7 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_logs(&self) -> Result<Vec<AdminLogFile>, EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.get_server_logs(&server, &token)?)
+        self.with_server_token(JellyfinClient::get_server_logs)
     }
 
     /// Reads the tail of a Jellyfin server log file.
@@ -981,8 +1268,7 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_log_content(&self, name: &str) -> Result<String, EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.get_server_log_content(&server, &token, name)?)
+        self.with_server_token(|api, server, token| api.get_server_log_content(server, token, name))
     }
 
     /// Lists all users on the Jellyfin server.
@@ -991,8 +1277,7 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_users(&self) -> Result<Vec<AdminUser>, EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.get_admin_users(&server, &token)?)
+        self.with_server_token(JellyfinClient::get_admin_users)
     }
 
     /// Lists all registered client devices on the Jellyfin server.
@@ -1001,8 +1286,7 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_devices(&self) -> Result<Vec<AdminDevice>, EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.get_admin_devices(&server, &token)?)
+        self.with_server_token(JellyfinClient::get_admin_devices)
     }
 
     /// Revokes/deletes a registered client device.
@@ -1011,8 +1295,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_delete_device(&self, device_id: &str) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.delete_admin_device(&server, &token, device_id)?)
+        self.with_server_token(|api, server, token| {
+            api.delete_admin_device(server, token, device_id)
+        })
     }
 
     /// Triggers metadata and artwork refresh for a single item.
@@ -1021,8 +1306,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_refresh_item(&self, item_id: &ItemId) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.refresh_item_metadata(&server, &token, item_id)?)
+        self.with_server_token(|api, server, token| {
+            api.refresh_item_metadata(server, token, item_id)
+        })
     }
 
     /// Creates a new Jellyfin user account.
@@ -1031,10 +1317,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_create_user(&self, name: &str, password: &str) -> Result<AdminUser, EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .create_admin_user(&server, &token, name, password)?)
+        self.with_server_token(|api, server, token| {
+            api.create_admin_user(server, token, name, password)
+        })
     }
 
     /// Deletes a Jellyfin user account.
@@ -1043,8 +1328,7 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_delete_user(&self, user_id: &UserId) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.delete_admin_user(&server, &token, user_id)?)
+        self.with_server_token(|api, server, token| api.delete_admin_user(server, token, user_id))
     }
 
     /// Updates a user's admin/disabled policy flags.
@@ -1057,10 +1341,9 @@ where
         user_id: &UserId,
         policy: AdminUserPolicyUpdate,
     ) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .update_admin_user_policy(&server, &token, user_id, policy)?)
+        self.with_server_token(|api, server, token| {
+            api.update_admin_user_policy(server, token, user_id, policy)
+        })
     }
 
     /// Resets or changes a user's password.
@@ -1073,10 +1356,9 @@ where
         user_id: &UserId,
         new_password: &str,
     ) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .reset_admin_user_password(&server, &token, user_id, new_password)?)
+        self.with_server_token(|api, server, token| {
+            api.reset_admin_user_password(server, token, user_id, new_password)
+        })
     }
 
     /// Triggers a Jellyfin server shutdown.
@@ -1085,8 +1367,7 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn admin_shutdown_server(&self) -> Result<(), EngineError> {
-        let (server, _user_id, token) = self.active_credentials()?;
-        Ok(self.api.shutdown_server(&server, &token)?)
+        self.with_server_token(JellyfinClient::shutdown_server)
     }
 
     /// Creates a new Jellyfin playlist containing `item_ids`.
@@ -1095,10 +1376,9 @@ where
     ///
     /// Returns [`EngineError`] if not signed in or the request fails.
     pub fn create_playlist(&self, name: &str, item_ids: &[ItemId]) -> Result<ItemId, EngineError> {
-        let (server, user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .create_playlist(&server, &token, &user_id, name, item_ids)?)
+        self.with_credentials(|api, server, token, user_id| {
+            api.create_playlist(server, token, user_id, name, item_ids)
+        })
     }
 
     /// Adds `item_ids` to an existing Jellyfin playlist.
@@ -1111,10 +1391,9 @@ where
         playlist_id: &ItemId,
         item_ids: &[ItemId],
     ) -> Result<(), EngineError> {
-        let (server, user_id, token) = self.active_credentials()?;
-        Ok(self
-            .api
-            .add_to_playlist(&server, &token, &user_id, playlist_id, item_ids)?)
+        self.with_credentials(|api, server, token, user_id| {
+            api.add_to_playlist(server, token, user_id, playlist_id, item_ids)
+        })
     }
 
     /// Configures a Seerr / Jellyseerr / Overseerr server connection using an API key.
@@ -1210,8 +1489,7 @@ where
         kind: SeerrDiscoverKind,
         page: u32,
     ) -> Result<Vec<SeerrItem>, EngineError> {
-        let client = self.seerr.as_ref().ok_or(EngineError::SeerrNotConfigured)?;
-        Ok(client.discover(kind, page)?)
+        Ok(self.require_seerr()?.discover(kind, page)?)
     }
 
     /// Searches Seerr across movies and TV shows.
@@ -1221,8 +1499,7 @@ where
     /// Returns [`EngineError`] if Seerr is unconfigured or the request fails.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn seerr_search(&self, query: &str, page: u32) -> Result<Vec<SeerrItem>, EngineError> {
-        let client = self.seerr.as_ref().ok_or(EngineError::SeerrNotConfigured)?;
-        Ok(client.search(query, page)?)
+        Ok(self.require_seerr()?.search(query, page)?)
     }
 
     /// Submits a Seerr media request.
@@ -1237,8 +1514,9 @@ where
         tmdb_id: u64,
         seasons: &[u32],
     ) -> Result<SeerrRequest, EngineError> {
-        let client = self.seerr.as_ref().ok_or(EngineError::SeerrNotConfigured)?;
-        Ok(client.request_media(media_type, tmdb_id, seasons)?)
+        Ok(self
+            .require_seerr()?
+            .request_media(media_type, tmdb_id, seasons)?)
     }
 
     /// Lists Seerr media requests.
@@ -1248,8 +1526,7 @@ where
     /// Returns [`EngineError`] if Seerr is unconfigured or the request fails.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn seerr_list_requests(&self, take: u32) -> Result<Vec<SeerrRequest>, EngineError> {
-        let client = self.seerr.as_ref().ok_or(EngineError::SeerrNotConfigured)?;
-        Ok(client.list_requests(take)?)
+        Ok(self.require_seerr()?.list_requests(take)?)
     }
 
     /// Lists seasons for a TV series (`GET /api/v1/tv/{tmdb_id}`) for the Seerr season picker.
@@ -1259,8 +1536,7 @@ where
     /// Returns [`EngineError`] if Seerr is unconfigured or the request fails.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn seerr_tv_seasons(&self, tmdb_id: u64) -> Result<Vec<SeerrSeason>, EngineError> {
-        let client = self.seerr.as_ref().ok_or(EngineError::SeerrNotConfigured)?;
-        Ok(client.get_tv_seasons(tmdb_id)?)
+        Ok(self.require_seerr()?.get_tv_seasons(tmdb_id)?)
     }
 
     /// Returns whether Seerr is configured for the active account, along with base URL and cached user name.
@@ -1322,9 +1598,9 @@ where
     /// Returns [`EngineError::Vault`] if deleting from the vault fails.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn seerr_sign_out(&mut self) -> Result<(), EngineError> {
-        self.seerr = None;
         let key = self.active_seerr_vault_key();
         self.vault.delete(&key)?;
+        self.seerr = None;
         Ok(())
     }
 
@@ -1341,15 +1617,36 @@ where
         tvdb_api_key: Option<String>,
         mdblist_api_key: Option<String>,
     ) {
+        drop(self.try_configure_ratings(tvdb_api_key, mdblist_api_key));
+    }
+
+    /// Configures optional external ratings keys (TVDB v4 and MDBList), persisting them in the
+    /// vault and returning the updated [`RatingsStatus`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Vault`] if serialization or vault persistence fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn try_configure_ratings(
+        &mut self,
+        tvdb_api_key: Option<String>,
+        mdblist_api_key: Option<String>,
+    ) -> Result<RatingsStatus, EngineError> {
         let cfg = RatingsConfig {
             tvdb_api_key,
             mdblist_api_key,
         };
-        if let Ok(json) = serde_json::to_string(&cfg) {
-            let key = self.active_ratings_vault_key();
-            drop(self.vault.put(&key, &json));
-        }
+        let json = serde_json::to_string(&cfg)
+            .map_err(|err| VaultError::Backend(format!("serialize ratings config: {err}")))?;
+        let key = self.active_ratings_vault_key();
+        self.vault.put(&key, &json)?;
         self.ratings = HttpRatingsClient::new(cfg);
+        Ok(self.ratings.status())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn require_seerr(&self) -> Result<&HttpSeerrClient, EngineError> {
+        self.seerr.as_ref().ok_or(EngineError::SeerrNotConfigured)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1370,10 +1667,10 @@ where
 
     #[cfg(not(target_arch = "wasm32"))]
     fn persist_seerr_config(&mut self, cfg: &SeerrConfig) -> Result<(), EngineError> {
-        if let Ok(json) = serde_json::to_string(cfg) {
-            let key = self.active_seerr_vault_key();
-            self.vault.put(&key, &json)?;
-        }
+        let json = serde_json::to_string(cfg)
+            .map_err(|err| VaultError::Backend(format!("serialize seerr config: {err}")))?;
+        let key = self.active_seerr_vault_key();
+        self.vault.put(&key, &json)?;
         Ok(())
     }
 
@@ -1487,18 +1784,27 @@ where
         self.player.state()
     }
 
+    fn with_credentials<T>(
+        &self,
+        f: impl FnOnce(&A, &ServerProfile, &str, &UserId) -> Result<T, ApiError>,
+    ) -> Result<T, EngineError> {
+        let (server, user_id, token) = self.active_credentials()?;
+        Ok(f(&self.api, &server, &token, &user_id)?)
+    }
+
+    fn with_server_token<T>(
+        &self,
+        f: impl FnOnce(&A, &ServerProfile, &str) -> Result<T, ApiError>,
+    ) -> Result<T, EngineError> {
+        let (server, _user_id, token) = self.active_credentials()?;
+        Ok(f(&self.api, &server, &token)?)
+    }
+
     fn read_session_token(&self, session: &SessionSummary) -> Result<Option<String>, EngineError> {
-        if let Some(tok) = self.vault.get(&session.vault_key())?
-            && !tok.is_empty()
-        {
-            return Ok(Some(tok));
-        }
-        if let Some(legacy) = self.vault.get(&session.server.id.0)?
-            && !legacy.is_empty()
-        {
-            return Ok(Some(legacy));
-        }
-        Ok(None)
+        Ok(self
+            .vault
+            .get(&session.vault_key())?
+            .filter(|tok| !tok.is_empty()))
     }
 
     /// Returns the active session credentials `(server, user_id, token)`.

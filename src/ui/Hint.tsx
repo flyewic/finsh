@@ -1,4 +1,4 @@
-import { cleanup, keymap, Overlay, signal, Text, View, type ViewRef } from "nsh";
+import { cleanup, keymap, Overlay, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { Tooltip } from "nsh/base";
 import type { Box } from "../focus";
 import { isTv } from "../layout";
@@ -26,7 +26,7 @@ function Words(props: { hint: HintText }) {
   );
 }
 
-const shown = signal<{ hint: HintText; anchor: Box } | null>(null);
+const shown = signal<{ owner: symbol; hint: HintText; anchor: Box } | null>(null);
 
 /**
  * Says what a control does, and its shortcut, while the mouse rests on it.
@@ -51,14 +51,13 @@ export function useHint(hint: () => HintText | undefined) {
       },
     };
   }
+  const owner = Symbol("hint");
   let node: ViewRef | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let mine = false;
   const hide = () => {
     clearTimeout(timer);
     timer = undefined;
-    if (mine) shown.set(null);
-    mine = false;
+    if (untracked(shown)?.owner === owner) shown.set(null);
   };
   const show = async () => {
     const asked = timer;
@@ -66,8 +65,7 @@ export function useHint(hint: () => HintText | undefined) {
     const own = hint();
     // The mouse may have left meanwhile.
     if (!found || !own || asked === undefined || timer !== asked) return;
-    mine = true;
-    shown.set({ hint: own, anchor: { ...found.pagePosition, ...found.bounds.size } });
+    shown.set({ owner, hint: own, anchor: { ...found.pagePosition, ...found.bounds.size } });
   };
   cleanup(hide);
   return {
@@ -75,14 +73,17 @@ export function useHint(hint: () => HintText | undefined) {
       node = next;
     },
     hide,
-    props: () => ({
-      onMouseEnter: () => {
-        if (!hint() || isTv()) return;
-        clearTimeout(timer);
-        timer = setTimeout(show, DELAY_MS);
-      },
-      onMouseLeave: hide,
-    }),
+    props: () => {
+      if (!hint()) return {};
+      return {
+        onMouseEnter: () => {
+          if (!hint() || isTv()) return;
+          clearTimeout(timer);
+          timer = setTimeout(show, DELAY_MS);
+        },
+        onMouseLeave: hide,
+      };
+    },
   };
 }
 

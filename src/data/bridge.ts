@@ -1,13 +1,14 @@
 // The one place that knows the bridge's wire format: JSON envelopes of snake_case structs.
 import { platform } from "nsh";
 import type { FinshSession } from "finsh-native";
-import { useMpv } from "../player/backend";
+import { useExternalMpv } from "../player/backend";
 import type {
   Art,
   Chapter,
   HomeHub,
   ItemDetail,
   LibraryView,
+  Maybe,
   MediaItem,
   MediaKind,
   PlayMethod,
@@ -20,8 +21,6 @@ import type {
   Track,
 } from "../types";
 import type { Source } from "./source";
-
-type Maybe<T> = T | null | undefined;
 
 interface WireItem {
   id: string;
@@ -156,34 +155,54 @@ function describe(detail: string): string {
   return "Something went wrong. Try again.";
 }
 
-/** Asked each time: GTK sets the locale as it starts, which may be after this file is read. */
+let misreadsFractionsCache: boolean | undefined;
+/** Evaluated lazily once: GTK sets the locale as it starts, which may be after this file is read. */
 const misreadsFractions = () => {
-  if (platform.os !== "linux") return false;
-  try {
-    return JSON.parse("1.5") !== 1.5;
-  } catch {
-    return true;
+  if (misreadsFractionsCache !== undefined) return misreadsFractionsCache;
+  if (platform.os !== "linux") {
+    misreadsFractionsCache = false;
+    return false;
   }
+  try {
+    misreadsFractionsCache = JSON.parse("1.5") !== 1.5;
+  } catch {
+    misreadsFractionsCache = true;
+  }
+  return misreadsFractionsCache;
 };
+
+const normalizeDigits = (whole: string, fraction: string): string => {
+  const negative = whole.startsWith("-");
+  const digits = (negative ? whole.slice(1) : whole) + fraction;
+  const trimmed = digits.replace(/^0+/, "");
+  if (!trimmed) return "0";
+  return negative ? `-${trimmed}` : trimmed;
+};
+
+/** Rewrites JSON decimal numbers into integer+exponent form so locale-affected parsers read them. */
+export const rewriteFractions = (json: string): string =>
+  json.replace(/"(?:[^"\\]|\\.)*"|(-?\d+)\.(\d+)(?:[eE]([+-]?\d+))?/g, (token, whole: string, fraction: string, exponent?: string) =>
+    token.startsWith('"') ? token : `${normalizeDigits(whole, fraction)}e${Number(exponent ?? 0) - fraction.length}`,
+  );
 
 /**
  * `JSON.parse` for numbers with a fraction. Under GTK the runtime's parser expects the
  * locale's decimal mark, so `8.5` reads as 8 where that's a comma. `85e-1` reads right anywhere.
  */
-const parseJson = (json: string): unknown =>
-  JSON.parse(
-    misreadsFractions()
-      ? json.replace(/"(?:[^"\\]|\\.)*"|(-?\d+)\.(\d+)(?:[eE]([+-]?\d+))?/g, (token, whole, fraction, exponent) =>
-          token.startsWith('"') ? token : `${Number(whole + fraction)}e${Number(exponent ?? 0) - fraction.length}`,
-        )
-      : json,
-  );
+const parseJson = (json: string): unknown => JSON.parse(misreadsFractions() ? rewriteFractions(json) : json);
 
 /** Unwraps `{ ok: "true", data } | { ok: "false", error }`. */
 export function decode<T>(json: string): T {
-  const envelope = parseJson(json) as { ok: "true"; data: T } | { ok: "false"; error: string };
-  if (envelope.ok === "true") return envelope.data;
-  throw new BridgeError(describe(envelope.error), envelope.error);
+  const envelope = parseJson(json);
+  if (typeof envelope !== "object" || envelope === null) {
+    throw new BridgeError(describe("protocol error"), "invalid bridge envelope");
+  }
+  const record = envelope as Record<string, unknown>;
+  if (record.ok === "true") return record.data as T;
+  if (record.ok === "false" && typeof record.error === "string") {
+    throw new BridgeError(describe(record.error), record.error);
+  }
+  throw new BridgeError(describe("protocol error"), "invalid bridge envelope");
 }
 
 export const call = async <T>(request: Promise<string>): Promise<T> => decode<T>(await request);
@@ -330,7 +349,7 @@ export function databaseLinks(kind: MediaKind, ids: Record<string, string>): Ite
 
 const avatarUrl = (server: string, userId: string, tag: Maybe<string>) =>
   tag
-    ? `${server}/Users/${encodeURIComponent(userId)}/Images/Primary?tag=${encodeURIComponent(tag)}&maxWidth=${AVATAR_WIDTH * 2}`
+    ? `${server.replace(/\/+$/, "")}/Users/${encodeURIComponent(userId)}/Images/Primary?tag=${encodeURIComponent(tag)}&maxWidth=${AVATAR_WIDTH * 2}`
     : undefined;
 
 export const toPublicUser = (wire: WirePublicUser, server: string): PublicUser => ({
@@ -385,15 +404,20 @@ export function liveSource(session: FinshSession): Source {
   };
   const item = (wire: WireItem) => toItem(wire, images);
 
+  const toHub = (hub: WireHub): HomeHub => ({
+    libraries: hub.libraries,
+    continueWatching: hub.continue_watching.map(item),
+    nextUp: hub.next_up.map(item),
+    latest: hub.latest_by_library.map(({ library, items }) => ({ library, items: items.map(item) })),
+  });
+
   return {
     async home(): Promise<HomeHub> {
-      const hub = await call<WireHub>(session.loadHomeHubJson(HOME_ROW_LIMIT));
-      return {
-        libraries: hub.libraries,
-        continueWatching: hub.continue_watching.map(item),
-        nextUp: hub.next_up.map(item),
-        latest: hub.latest_by_library.map(({ library, items }) => ({ library, items: items.map(item) })),
-      };
+      return toHub(await call<WireHub>(session.loadHomeHubJson(HOME_ROW_LIMIT)));
+    },
+    async cachedHome(): Promise<HomeHub | null> {
+      const hub = await call<WireHub | null>(session.loadCachedHomeHubJson());
+      return hub ? toHub(hub) : null;
     },
     async items({ parentId, search, kinds = [], genre, watched = "all", favorites, sort, start, limit }) {
       const [by, order] = SORTS[sort];
@@ -415,8 +439,39 @@ export function liveSource(session: FinshSession): Source {
       return { items: page.items.map(item), total: page.total_count };
     },
     detail: async (id) => toDetail(await call<WireDetail>(session.getItemDetailJson(id)), images),
+    cachedDetail: async (id) => {
+      const wire = await call<WireDetail | null>(session.loadCachedItemDetailJson(id));
+      return wire ? toDetail(wire, images) : null;
+    },
     seasons: async (id) => (await call<WireItem[]>(session.getSeasonsJson(id))).map(item),
+    cachedSeasons: async (id) => {
+      const wire = await call<WireItem[] | null>(session.loadCachedSeasonsJson(id));
+      return wire ? wire.map(item) : null;
+    },
     episodes: async (id, seasonId) => (await call<WireItem[]>(session.getEpisodesJson(id, seasonId))).map(item),
+    cachedEpisodes: async (id, seasonId) => {
+      const wire = await call<WireItem[] | null>(session.loadCachedEpisodesJson(id, seasonId));
+      return wire ? wire.map(item) : null;
+    },
+    cachedSearch: async (query, limit = 20) =>
+      (await call<WireItem[]>(session.searchCachedItemsJson(query, limit))).map(item),
+    cacheStats: async () => {
+      const stats = await call<{
+        item_count: number;
+        detail_count: number;
+        image_count: number;
+        image_bytes: number;
+      }>(session.cacheStatsJson());
+      return {
+        itemCount: stats.item_count,
+        detailCount: stats.detail_count,
+        imageCount: stats.image_count,
+        imageBytes: stats.image_bytes,
+      };
+    },
+    clearCache: async () => {
+      await call(session.clearCacheJson());
+    },
     async setPlayed(id, played) {
       await call(session.setPlayedJson(id, played ? "played" : "unplayed"));
     },
@@ -440,7 +495,7 @@ export function liveSource(session: FinshSession): Source {
         await call<WirePlan>(
           session.resolvePlaybackWithBitrateJson(
             id,
-            useMpv() ? "mpv" : platform.os,
+            useExternalMpv() ? "mpv" : platform.os,
             startMs,
             audioIndex,
             burnIn ?? NO_SUBTITLES,

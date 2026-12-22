@@ -8,12 +8,13 @@ mod artwork;
 mod catalog;
 
 use std::collections::BTreeMap;
+use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
@@ -23,6 +24,9 @@ use crate::catalog::{MockCatalog, MockItem, MockQuickConnect};
 
 const SAMPLE_MP4: &[u8] = include_bytes!("../assets/sample.mp4");
 const SAMPLE_TS: &[u8] = include_bytes!("../assets/sample.mpegts");
+const MAX_WORKERS: usize = 8;
+const MAX_BODY_BYTES: u64 = 1024 * 1024;
+const MOCK_SERVER_VERSION: &str = "10.10.7";
 
 /// Errors returned by [`MockJellyfinServer`].
 #[derive(Debug, Error)]
@@ -118,6 +122,13 @@ impl MockJellyfinServer {
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
+
+    /// Blocks the current thread until the background server thread exits.
+    pub fn wait(mut self) {
+        if let Some(handle) = self.handle.take() {
+            drop(handle.join());
+        }
+    }
 }
 
 impl Drop for MockJellyfinServer {
@@ -135,28 +146,69 @@ fn serve_loop(
     config: &MockConfig,
     shutdown: &AtomicBool,
 ) {
+    let (tx, rx) = mpsc::sync_channel::<Request>(MAX_WORKERS * 8);
+    let rx = Arc::new(Mutex::new(rx));
+    let mut workers = Vec::with_capacity(MAX_WORKERS);
+
+    for _ in 0..MAX_WORKERS {
+        let worker_rx = Arc::clone(&rx);
+        let worker_state = Arc::clone(state);
+        let worker_config = config.clone();
+        workers.push(thread::spawn(move || {
+            loop {
+                let req = {
+                    let Ok(guard) = worker_rx.lock() else {
+                        break;
+                    };
+                    guard.recv()
+                };
+                let Ok(req) = req else {
+                    break;
+                };
+                if worker_config.latency_ms > 0 {
+                    thread::sleep(Duration::from_millis(worker_config.latency_ms));
+                }
+                handle_request(req, &worker_state, &worker_config);
+            }
+        }));
+    }
+
     while !shutdown.load(Ordering::SeqCst) {
         match server.recv_timeout(Duration::from_millis(50)) {
             Ok(Some(req)) => {
-                let state = Arc::clone(state);
-                let config = config.clone();
-                drop(thread::spawn(move || {
-                    if config.latency_ms > 0 {
-                        thread::sleep(Duration::from_millis(config.latency_ms));
-                    }
-                    handle_request(req, &state, &config);
-                }));
+                if tx.send(req).is_err() {
+                    break;
+                }
             }
             Ok(None) => {}
             Err(_) => break,
         }
+    }
+
+    drop(tx);
+    for worker in workers {
+        drop(worker.join());
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CorsPolicy<'a> {
+    Wildcard,
+    Credentialed(Option<&'a str>),
+    None,
+}
+
+fn cors_policy_for<'a>(segments: &[&str], origin: Option<&'a str>) -> CorsPolicy<'a> {
+    match segments {
+        ["_mock", ..] => CorsPolicy::None,
+        ["api", "v1", "auth", ..] => CorsPolicy::Credentialed(origin),
+        _ => CorsPolicy::Wildcard,
     }
 }
 
 #[expect(clippy::too_many_lines, reason = "central HTTP route dispatch table")]
 fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &MockConfig) {
     let method = req.method().clone();
-    let is_head = method == Method::Head;
     let is_post = method == Method::Post;
     let full_url = req.url().to_owned();
     let range_header = req
@@ -164,18 +216,37 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
         .iter()
         .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case("Range"))
         .map(|h| h.value.as_str().to_owned());
+    let origin_header = req
+        .headers()
+        .iter()
+        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case("Origin"))
+        .map(|h| h.value.as_str().to_owned());
     let (path, query_str) = full_url.split_once('?').unwrap_or((full_url.as_str(), ""));
     let query = parse_query(query_str);
 
+    let decoded_segments: Vec<String> = path
+        .trim_matches('/')
+        .split('/')
+        .map(|seg| {
+            urlencoding::decode(seg).map_or_else(|_| seg.to_owned(), std::borrow::Cow::into_owned)
+        })
+        .collect();
+    let segments: Vec<&str> = decoded_segments.iter().map(String::as_str).collect();
+    let cors = cors_policy_for(&segments, origin_header.as_deref());
+
     if method == Method::Options {
-        respond_empty(req, 204);
+        respond_empty_with_cors(req, 204, cors);
         return;
     }
 
     let mut body = String::new();
-    drop(req.as_reader().read_to_string(&mut body));
-
-    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    if matches!(method, Method::Post | Method::Put | Method::Patch) {
+        drop(
+            req.as_reader()
+                .take(MAX_BODY_BYTES)
+                .read_to_string(&mut body),
+        );
+    }
 
     match (method, segments.as_slice()) {
         (Method::Get, ["System", "Info", "Public"]) => {
@@ -185,21 +256,30 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                 &json!({
                     "Id": "finsh-mock-server",
                     "ServerName": "Finsh Mock Server",
-                    "Version": "10.10.3",
+                    "Version": MOCK_SERVER_VERSION,
                     "QuickConnectEnabled": true
                 }),
             );
         }
         (Method::Get, ["Users", "Public"]) => {
-            respond_json(
-                req,
-                200,
-                &json!([
-                    { "Id": "user-alice", "Name": "Alice", "PrimaryImageTag": "tag-alice", "HasPassword": true },
-                    { "Id": "user-bob", "Name": "Bob", "PrimaryImageTag": "tag-bob", "HasPassword": true },
-                    { "Id": "user-kids", "Name": "Kids", "PrimaryImageTag": "tag-kids", "HasPassword": false }
-                ]),
-            );
+            let users: Vec<Value> = state
+                .lock()
+                .map(|g| {
+                    g.admin_users
+                        .iter()
+                        .filter(|u| !u.is_disabled)
+                        .map(|u| {
+                            json!({
+                                "Id": u.id,
+                                "Name": u.name,
+                                "PrimaryImageTag": u.primary_image_tag,
+                                "HasPassword": u.has_password
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            respond_json(req, 200, &json!(users));
         }
         (Method::Post, ["Users", "AuthenticateByName"]) => {
             handle_auth_by_name(req, &body);
@@ -219,77 +299,60 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                 && let Some(entry) = guard.quick_connect.get_mut(secret)
             {
                 entry.authenticated = true;
-                respond_empty(req, 204);
+                respond_empty_with_cors(req, 204, cors);
                 return;
             }
-            respond_empty(req, 404);
+            respond_empty_with_cors(req, 404, cors);
         }
         (Method::Post, ["_mock", "reset"]) => {
             if let Ok(mut guard) = state.lock() {
                 *guard = MockCatalog::default_seed();
             }
-            respond_empty(req, 204);
+            respond_empty_with_cors(req, 204, cors);
         }
         (Method::Get, ["Users", _user_id, "Views"]) => {
             let libs = state
                 .lock()
                 .map(|g| g.libraries.clone())
                 .unwrap_or_default();
-            respond_json(
-                req,
-                200,
-                &json!({
-                    "Items": libs,
-                    "TotalRecordCount": libs.len(),
-                    "StartIndex": 0
-                }),
-            );
+            let total = libs.len();
+            respond_paged(req, &libs, total, 0);
         }
         (Method::Get, ["Users", _user_id, "Items", "Resume"]) => {
             let limit = parse_usize(query.get("Limit"), 12);
-            let items: Vec<MockItem> = state
-                .lock()
-                .map(|g| {
-                    g.items
+            let (items, total) = state.lock().map_or_else(
+                |_| (Vec::new(), 0),
+                |g| {
+                    let matching: Vec<MockItem> = g
+                        .items
                         .iter()
                         .filter(|i| i.user_data.playback_position_ticks > 0 && !i.user_data.played)
-                        .take(limit)
                         .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            respond_json(
-                req,
-                200,
-                &json!({
-                    "Items": items,
-                    "TotalRecordCount": items.len(),
-                    "StartIndex": 0
-                }),
+                        .collect();
+                    let total = matching.len();
+                    let page: Vec<MockItem> = matching.into_iter().take(limit).collect();
+                    (page, total)
+                },
             );
+            respond_paged(req, &items, total, 0);
         }
         (Method::Get, ["Shows", "NextUp"]) => {
             let limit = parse_usize(query.get("Limit"), 12);
-            let items: Vec<MockItem> = state
-                .lock()
-                .map(|g| {
-                    g.items
+            let (items, total) = state.lock().map_or_else(
+                |_| (Vec::new(), 0),
+                |g| {
+                    let matching: Vec<MockItem> = g
+                        .items
                         .iter()
                         .filter(|i| i.item_type == "Episode" && !i.user_data.played)
-                        .take(limit)
                         .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            respond_json(
-                req,
-                200,
-                &json!({
-                    "Items": items,
-                    "TotalRecordCount": items.len(),
-                    "StartIndex": 0
-                }),
+                        .collect();
+                    let total = matching.len();
+                    let page: Vec<MockItem> = matching.into_iter().take(limit).collect();
+                    (page, total)
+                },
             );
+            respond_paged(req, &items, total, 0);
         }
         (Method::Get, ["Users", _user_id, "Items", "Latest"]) => {
             let limit = parse_usize(query.get("Limit"), 12);
@@ -360,15 +423,8 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                         .collect()
                 })
                 .unwrap_or_default();
-            respond_json(
-                req,
-                200,
-                &json!({
-                    "Items": items,
-                    "TotalRecordCount": items.len(),
-                    "StartIndex": 0
-                }),
-            );
+            let total = items.len();
+            respond_paged(req, &items, total, 0);
         }
         (Method::Get, ["Shows", series_id, "Episodes"]) => {
             let season_filter = query.get("SeasonId").map(String::as_str);
@@ -386,15 +442,8 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
                         .collect()
                 })
                 .unwrap_or_default();
-            respond_json(
-                req,
-                200,
-                &json!({
-                    "Items": items,
-                    "TotalRecordCount": items.len(),
-                    "StartIndex": 0
-                }),
-            );
+            let total = items.len();
+            respond_paged(req, &items, total, 0);
         }
         (Method::Post, ["Items", item_id, "PlaybackInfo"]) => {
             handle_playback_info(req, state, item_id, &body);
@@ -426,28 +475,23 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
         }
         (Method::Get, ["Items", item_id, "Similar"]) => {
             let limit = parse_usize(query.get("Limit"), 12);
-            let items: Vec<MockItem> = state
-                .lock()
-                .map(|g| {
-                    g.items
+            let (items, total) = state.lock().map_or_else(
+                |_| (Vec::new(), 0),
+                |g| {
+                    let matching: Vec<MockItem> = g
+                        .items
                         .iter()
                         .filter(|i| {
                             i.id != *item_id && matches!(i.item_type.as_str(), "Movie" | "Series")
                         })
-                        .take(limit)
                         .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            respond_json(
-                req,
-                200,
-                &json!({
-                    "Items": items,
-                    "TotalRecordCount": items.len(),
-                    "StartIndex": 0
-                }),
+                        .collect();
+                    let total = matching.len();
+                    let page: Vec<MockItem> = matching.into_iter().take(limit).collect();
+                    (page, total)
+                },
             );
+            respond_paged(req, &items, total, 0);
         }
         (Method::Get, ["MediaSegments", _item_id]) => {
             respond_json(
@@ -462,21 +506,20 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
             );
         }
         (Method::Post, ["api", "v1", "auth", "plex" | "local" | "jellyfin"]) => {
-            let mut resp = Response::from_string(r#"{"id":1,"displayName":"Alice"}"#)
-                .with_status_code(StatusCode(200));
-            if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]) {
-                resp = resp.with_header(h);
-            }
-            if let Ok(h) = Header::from_bytes(
-                &b"Set-Cookie"[..],
-                &b"connect.sid=mock-seerr-sid; Path=/; HttpOnly"[..],
-            ) {
-                resp = resp.with_header(h);
-            }
-            for h in cors_headers() {
-                resp = resp.with_header(h);
-            }
-            drop(req.respond(resp));
+            let mut headers = response_headers(cors, Some("application/json"));
+            push_header(
+                &mut headers,
+                "Set-Cookie",
+                "connect.sid=mock-seerr-sid; Path=/; HttpOnly",
+            );
+            let body_bytes = br#"{"id":1,"displayName":"Alice"}"#;
+            send_response(
+                req,
+                200,
+                headers,
+                Cursor::new(&body_bytes[..]),
+                Some(body_bytes.len()),
+            );
         }
         (
             Method::Get,
@@ -516,7 +559,7 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
             respond_json(req, 200, &json!({ "results": results }));
         }
         (Method::Get, ["api", "v1", "auth", "me"]) => {
-            respond_json(req, 200, &json!({ "id": 1, "displayName": "Alice" }));
+            respond_json_with_cors(req, 200, &json!({ "id": 1, "displayName": "Alice" }), cors);
         }
         (Method::Get, ["api", "v1", "tv", tmdb_id]) => {
             let id = tmdb_id.parse::<u64>().unwrap_or(139_912);
@@ -598,35 +641,37 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
             } else {
                 ArtworkKind::Poster
             };
-            respond_png(req, &render_png(item_id, kind));
+            respond_png(req, render_png(item_id, kind));
         }
         (
             Method::Get,
             ["Items", item_id, "Images", "Backdrop", _] | ["Items", item_id, "Images", "Thumb"],
         ) => {
             let seed = format!("backdrop-{item_id}");
-            respond_png(req, &render_png(&seed, ArtworkKind::Backdrop));
+            respond_png(req, render_png(&seed, ArtworkKind::Backdrop));
         }
         (Method::Get, ["Videos", item_id, "Trickplay", _width, tile]) => {
             let seed = format!("trickplay-{item_id}-{tile}");
-            respond_png(req, &render_png(&seed, ArtworkKind::Backdrop));
+            respond_png(req, render_png(&seed, ArtworkKind::Backdrop));
         }
-        (Method::Get | Method::Head, ["Videos", _item_id, file]) if file.starts_with("stream.") => {
+        (ref req_method @ (Method::Get | Method::Head), ["Videos", _item_id, file])
+            if file.starts_with("stream.") =>
+        {
             respond_range_bytes(
                 req,
                 "video/mp4",
                 SAMPLE_MP4,
                 range_header.as_deref(),
-                is_head,
+                req_method,
             );
         }
-        (Method::Get | Method::Head, ["Audio", _item_id, "universal"]) => {
+        (ref req_method @ (Method::Get | Method::Head), ["Audio", _item_id, "universal"]) => {
             respond_range_bytes(
                 req,
                 "video/mp4",
                 SAMPLE_MP4,
                 range_header.as_deref(),
-                is_head,
+                req_method,
             );
         }
         (Method::Get, ["Videos", item_id, "master.m3u8"]) => {
@@ -650,13 +695,13 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<MockCatalog>>, config: &Mo
             playlist.push_str("#EXT-X-ENDLIST\n");
             respond_text(req, 200, "application/vnd.apple.mpegurl", &playlist);
         }
-        (Method::Get | Method::Head, ["Videos", _item_id, "seg0.ts"]) => {
+        (ref req_method @ (Method::Get | Method::Head), ["Videos", _item_id, "seg0.ts"]) => {
             respond_range_bytes(
                 req,
                 "video/mp2t",
                 SAMPLE_TS,
                 range_header.as_deref(),
-                is_head,
+                req_method,
             );
         }
         (Method::Get, ["Videos", _item_id, _ms_id, "Subtitles", _idx, "0", file]) => {
@@ -707,7 +752,7 @@ fn handle_admin_or_not_found(
                 200,
                 &json!({
                     "ServerName": "Finsh Mock Server",
-                    "Version": "10.10.7",
+                    "Version": MOCK_SERVER_VERSION,
                     "OperatingSystemDisplayName": "Linux 6.12 (Mock)",
                     "CanSelfRestart": true,
                     "SupportsLibraryMonitor": true
@@ -854,14 +899,19 @@ fn handle_create_admin_user(req: Request, state: &Arc<Mutex<MockCatalog>>, body:
         .filter(|s| !s.is_empty())
         .unwrap_or("New User")
         .to_owned();
+    let has_password = parsed
+        .get("Password")
+        .and_then(Value::as_str)
+        .is_none_or(|p| !p.is_empty());
     let created = state.lock().ok().map(|mut g| {
         let id = format!("user-custom-{}", g.next_user_seq);
-        g.next_user_seq += 1;
+        g.next_user_seq = g.next_user_seq.saturating_add(1);
         let user = catalog::MockAdminUser {
             id,
             name,
             is_admin: false,
             is_disabled: false,
+            has_password,
             last_activity_date: None,
             primary_image_tag: None,
         };
@@ -930,8 +980,9 @@ fn handle_create_playlist(req: Request, state: &Arc<Mutex<MockCatalog>>, body: &
     let name = val
         .get("Name")
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .unwrap_or("New Playlist")
-        .trim()
         .to_owned();
     let ids: Vec<String> = val
         .get("Ids")
@@ -1313,15 +1364,7 @@ fn handle_query_items(
     let total = filtered.len();
     let page: Vec<MockItem> = filtered.into_iter().skip(start_index).take(limit).collect();
 
-    respond_json(
-        req,
-        200,
-        &json!({
-            "Items": page,
-            "TotalRecordCount": total,
-            "StartIndex": start_index
-        }),
-    );
+    respond_paged(req, &page, total, start_index);
 }
 
 fn parse_bool_query(query: &BTreeMap<String, String>, keys: &[&str]) -> Option<bool> {
@@ -1449,141 +1492,487 @@ fn parse_usize(val: Option<&String>, default: usize) -> usize {
     val.and_then(|s| s.parse::<usize>().ok()).unwrap_or(default)
 }
 
-fn cors_headers() -> Vec<Header> {
+fn push_header(headers: &mut Vec<Header>, name: &str, value: &str) {
+    if let Ok(h) = Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+        headers.push(h);
+    }
+}
+
+fn response_headers(cors: CorsPolicy<'_>, content_type: Option<&str>) -> Vec<Header> {
     let mut headers = Vec::new();
-    if let Ok(h) = Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]) {
-        headers.push(h);
+    match cors {
+        CorsPolicy::Wildcard => {
+            push_header(&mut headers, "Access-Control-Allow-Origin", "*");
+            push_header(
+                &mut headers,
+                "Access-Control-Allow-Headers",
+                "Authorization, Content-Type, Accept, X-Api-Key, X-Emby-Token, X-Emby-Authorization",
+            );
+            push_header(
+                &mut headers,
+                "Access-Control-Allow-Methods",
+                "GET, POST, DELETE, OPTIONS",
+            );
+        }
+        CorsPolicy::Credentialed(origin) => {
+            if let Some(origin) = origin {
+                push_header(&mut headers, "Access-Control-Allow-Origin", origin);
+                push_header(&mut headers, "Access-Control-Allow-Credentials", "true");
+                push_header(&mut headers, "Vary", "Origin");
+                push_header(
+                    &mut headers,
+                    "Access-Control-Allow-Headers",
+                    "Authorization, Content-Type, Accept, X-Api-Key, X-Emby-Token, X-Emby-Authorization",
+                );
+                push_header(
+                    &mut headers,
+                    "Access-Control-Allow-Methods",
+                    "GET, POST, DELETE, OPTIONS",
+                );
+            }
+        }
+        CorsPolicy::None => {}
     }
-    if let Ok(h) = Header::from_bytes(
-        &b"Access-Control-Allow-Headers"[..],
-        &b"Authorization, Content-Type, Accept, X-Api-Key, X-Emby-Token, X-Emby-Authorization"[..],
-    ) {
-        headers.push(h);
-    }
-    if let Ok(h) = Header::from_bytes(
-        &b"Access-Control-Allow-Methods"[..],
-        &b"GET, POST, DELETE, OPTIONS"[..],
-    ) {
-        headers.push(h);
-    }
-    if let Ok(h) = Header::from_bytes(&b"Connection"[..], &b"close"[..]) {
-        headers.push(h);
+    push_header(&mut headers, "Connection", "close");
+    if let Some(ct) = content_type {
+        push_header(&mut headers, "Content-Type", ct);
     }
     headers
 }
 
-fn respond_json(req: Request, status: u16, value: &Value) {
-    let body = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned());
-    let mut resp = Response::from_string(body).with_status_code(StatusCode(status));
-    if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]) {
-        resp = resp.with_header(h);
-    }
-    for h in cors_headers() {
-        resp = resp.with_header(h);
-    }
+fn send_response<R: Read>(
+    req: Request,
+    status: u16,
+    headers: Vec<Header>,
+    body: R,
+    len: Option<usize>,
+) {
+    let resp = Response::new(StatusCode(status), headers, body, len, None)
+        .with_chunked_threshold(usize::MAX);
     drop(req.respond(resp));
+}
+
+fn respond_json_with_cors(req: Request, status: u16, value: &Value, cors: CorsPolicy<'_>) {
+    let body = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned());
+    let len = body.len();
+    let headers = response_headers(cors, Some("application/json"));
+    send_response(
+        req,
+        status,
+        headers,
+        Cursor::new(body.into_bytes()),
+        Some(len),
+    );
+}
+
+fn respond_json(req: Request, status: u16, value: &Value) {
+    respond_json_with_cors(req, status, value, CorsPolicy::Wildcard);
+}
+
+fn respond_paged<T: Serialize>(req: Request, items: &[T], total: usize, start_index: usize) {
+    respond_json(
+        req,
+        200,
+        &json!({
+            "Items": items,
+            "TotalRecordCount": total,
+            "StartIndex": start_index
+        }),
+    );
 }
 
 fn respond_text(req: Request, status: u16, content_type: &str, body: &str) {
-    let mut resp = Response::from_string(body).with_status_code(StatusCode(status));
-    if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes()) {
-        resp = resp.with_header(h);
-    }
-    for h in cors_headers() {
-        resp = resp.with_header(h);
-    }
-    drop(req.respond(resp));
+    let bytes = body.as_bytes().to_vec();
+    let len = bytes.len();
+    let headers = response_headers(CorsPolicy::Wildcard, Some(content_type));
+    send_response(req, status, headers, Cursor::new(bytes), Some(len));
 }
 
-fn respond_png(req: Request, bytes: &[u8]) {
-    let mut resp = Response::from_data(bytes.to_vec()).with_status_code(StatusCode(200));
-    if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], &b"image/png"[..]) {
-        resp = resp.with_header(h);
-    }
-    if let Ok(h) = Header::from_bytes(&b"Cache-Control"[..], &b"public, max-age=3600"[..]) {
-        resp = resp.with_header(h);
-    }
-    for h in cors_headers() {
-        resp = resp.with_header(h);
-    }
-    drop(req.respond(resp));
+fn respond_png(req: Request, bytes: Arc<[u8]>) {
+    let len = bytes.len();
+    let mut headers = response_headers(CorsPolicy::Wildcard, Some("image/png"));
+    push_header(&mut headers, "Cache-Control", "public, max-age=3600");
+    send_response(req, 200, headers, Cursor::new(bytes), Some(len));
+}
+
+fn respond_empty_with_cors(req: Request, status: u16, cors: CorsPolicy<'_>) {
+    let headers = response_headers(cors, None);
+    send_response(req, status, headers, std::io::empty(), Some(0));
 }
 
 fn respond_empty(req: Request, status: u16) {
-    let mut resp = Response::empty(StatusCode(status));
-    for h in cors_headers() {
-        resp = resp.with_header(h);
-    }
-    drop(req.respond(resp));
+    respond_empty_with_cors(req, status, CorsPolicy::Wildcard);
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "internal helper taking head_only flag"
-)]
+enum ByteRange {
+    Full,
+    Partial(usize, usize),
+    Unsatisfiable,
+}
+
+fn parse_byte_range(range_header: Option<&str>, total: usize) -> ByteRange {
+    let Some(spec) = range_header.and_then(|h| h.strip_prefix("bytes=")) else {
+        return ByteRange::Full;
+    };
+    let first = spec.split(',').next().unwrap_or(spec).trim();
+    let Some((start_raw, end_raw)) = first.split_once('-') else {
+        return ByteRange::Unsatisfiable;
+    };
+    let start_s = start_raw.trim();
+    let end_s = end_raw.trim();
+
+    if total == 0 {
+        return ByteRange::Unsatisfiable;
+    }
+
+    if start_s.is_empty() {
+        let Ok(suffix) = end_s.parse::<usize>() else {
+            return ByteRange::Unsatisfiable;
+        };
+        if suffix == 0 {
+            return ByteRange::Unsatisfiable;
+        }
+        let start = total.saturating_sub(suffix);
+        return ByteRange::Partial(start, total.saturating_sub(1));
+    }
+
+    let Ok(start) = start_s.parse::<usize>() else {
+        return ByteRange::Unsatisfiable;
+    };
+    if start >= total {
+        return ByteRange::Unsatisfiable;
+    }
+
+    let end = if end_s.is_empty() {
+        total.saturating_sub(1)
+    } else {
+        let Ok(parsed_end) = end_s.parse::<usize>() else {
+            return ByteRange::Unsatisfiable;
+        };
+        if parsed_end < start {
+            return ByteRange::Unsatisfiable;
+        }
+        parsed_end.min(total.saturating_sub(1))
+    };
+
+    ByteRange::Partial(start, end)
+}
+
 fn respond_range_bytes(
     req: Request,
     content_type: &str,
-    data: &[u8],
+    data: &'static [u8],
     range_header: Option<&str>,
-    head_only: bool,
+    method: &Method,
 ) {
     let total = data.len();
-    let parsed_range = range_header
-        .and_then(|h| h.strip_prefix("bytes="))
-        .and_then(|spec| spec.split_once('-'))
-        .and_then(|(start_s, end_s)| {
-            let start = start_s.trim().parse::<usize>().ok()?;
-            let end = if end_s.trim().is_empty() {
-                total.saturating_sub(1)
-            } else {
-                end_s
-                    .trim()
-                    .parse::<usize>()
-                    .ok()?
-                    .min(total.saturating_sub(1))
-            };
-            (start <= end && start < total).then_some((start, end))
-        });
+    let mut headers = response_headers(CorsPolicy::Wildcard, Some(content_type));
+    push_header(&mut headers, "Accept-Ranges", "bytes");
 
-    let (status, slice, content_range) = match parsed_range {
-        Some((start, end)) => {
-            let slice = data.get(start..=end).unwrap_or(&[]);
-            (206, slice, Some(format!("bytes {start}-{end}/{total}")))
+    let (status, slice): (u16, &'static [u8]) = match parse_byte_range(range_header, total) {
+        ByteRange::Full => (200, data),
+        ByteRange::Partial(start, end) => {
+            push_header(
+                &mut headers,
+                "Content-Range",
+                &format!("bytes {start}-{end}/{total}"),
+            );
+            (206, data.get(start..=end).unwrap_or(&[]))
         }
-        None => (200, data, None),
+        ByteRange::Unsatisfiable => {
+            push_header(&mut headers, "Content-Range", &format!("bytes */{total}"));
+            send_response(req, 416, headers, std::io::empty(), Some(0));
+            return;
+        }
     };
 
-    let mut headers = cors_headers();
-    if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes()) {
-        headers.push(h);
+    if *method == Method::Head {
+        send_response(req, status, headers, std::io::empty(), Some(slice.len()));
+    } else {
+        send_response(req, status, headers, Cursor::new(slice), Some(slice.len()));
     }
-    if let Ok(h) = Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]) {
-        headers.push(h);
-    }
-    if let Some(cr) = content_range
-        && let Ok(h) = Header::from_bytes(&b"Content-Range"[..], cr.as_bytes())
-    {
-        headers.push(h);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+    use std::net::TcpStream;
+
+    use super::*;
+
+    fn spawn_test_server() -> MockJellyfinServer {
+        MockJellyfinServer::spawn(MockConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            latency_ms: 0,
+            quick_connect_auto_approve_polls: 2,
+        })
+        .expect("spawn mock server")
     }
 
-    if head_only {
-        let resp = Response::new(
-            StatusCode(status),
-            headers,
-            std::io::empty(),
-            Some(slice.len()),
-            None,
-        )
-        .with_chunked_threshold(usize::MAX);
-        drop(req.respond(resp));
-    } else {
-        let mut resp = Response::from_data(slice.to_vec())
-            .with_status_code(StatusCode(status))
-            .with_chunked_threshold(usize::MAX);
-        for h in headers {
-            resp = resp.with_header(h);
+    fn http_request(
+        base_url: &str,
+        method: &str,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> (u16, String, Vec<u8>) {
+        let addr = base_url.strip_prefix("http://").expect("http url");
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        let body_bytes = body.map_or(&[][..], str::as_bytes);
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+        for (k, v) in extra_headers {
+            write!(req, "{k}: {v}\r\n").expect("format header");
         }
-        drop(req.respond(resp));
+        if !body_bytes.is_empty() {
+            write!(req, "Content-Length: {}\r\n", body_bytes.len()).expect("format content-length");
+        }
+        req.push_str("\r\n");
+        stream.write_all(req.as_bytes()).expect("write headers");
+        if !body_bytes.is_empty() {
+            stream.write_all(body_bytes).expect("write body");
+        }
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).expect("read response");
+
+        let split = buf
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("header/body separator");
+        let header_str = String::from_utf8_lossy(&buf[..split]).into_owned();
+        let status: u16 = header_str
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse().ok())
+            .expect("status code");
+        (status, header_str, buf[split + 4..].to_vec())
+    }
+
+    #[test]
+    fn system_info_versions_match() {
+        let srv = spawn_test_server();
+        let (s1, _, b1) = http_request(srv.base_url(), "GET", "/System/Info/Public", &[], None);
+        let (s2, _, b2) = http_request(srv.base_url(), "GET", "/System/Info", &[], None);
+        assert_eq!(s1, 200);
+        assert_eq!(s2, 200);
+        let v1: Value = serde_json::from_slice(&b1).expect("json");
+        let v2: Value = serde_json::from_slice(&b2).expect("json");
+        assert_eq!(v1["Version"], "10.10.7");
+        assert_eq!(v2["Version"], "10.10.7");
+    }
+
+    #[test]
+    fn cors_policy_for_mock_and_auth_endpoints() {
+        let srv = spawn_test_server();
+
+        let (reset_status, reset_headers, _) =
+            http_request(srv.base_url(), "POST", "/_mock/reset", &[], None);
+        assert_eq!(reset_status, 204);
+        assert!(
+            !reset_headers
+                .to_lowercase()
+                .contains("access-control-allow-origin")
+        );
+
+        let (auth_status, auth_headers, _) = http_request(
+            srv.base_url(),
+            "POST",
+            "/api/v1/auth/local",
+            &[("Origin", "http://localhost:3000")],
+            Some("{}"),
+        );
+        assert_eq!(auth_status, 200);
+        let lower = auth_headers.to_lowercase();
+        assert!(lower.contains("access-control-allow-origin: http://localhost:3000"));
+        assert!(lower.contains("access-control-allow-credentials: true"));
+        assert!(lower.contains("set-cookie: connect.sid="));
+
+        let (no_origin_status, no_origin_headers, _) = http_request(
+            srv.base_url(),
+            "POST",
+            "/api/v1/auth/local",
+            &[],
+            Some("{}"),
+        );
+        assert_eq!(no_origin_status, 200);
+        assert!(
+            !no_origin_headers
+                .to_lowercase()
+                .contains("access-control-allow-origin")
+        );
+    }
+
+    #[test]
+    fn paged_endpoints_report_total_before_limit() {
+        let srv = spawn_test_server();
+
+        let (s1, _, b1) = http_request(
+            srv.base_url(),
+            "GET",
+            "/Users/user-alice/Items/Resume?Limit=1",
+            &[],
+            None,
+        );
+        assert_eq!(s1, 200);
+        let v1: Value = serde_json::from_slice(&b1).expect("json");
+        assert_eq!(v1["Items"].as_array().expect("arr").len(), 1);
+        assert!(v1["TotalRecordCount"].as_u64().expect("total") > 1);
+
+        let (s2, _, b2) = http_request(srv.base_url(), "GET", "/Shows/NextUp?Limit=1", &[], None);
+        assert_eq!(s2, 200);
+        let v2: Value = serde_json::from_slice(&b2).expect("json");
+        assert_eq!(v2["Items"].as_array().expect("arr").len(), 1);
+        assert!(v2["TotalRecordCount"].as_u64().expect("total") > 1);
+
+        let (s3, _, b3) = http_request(
+            srv.base_url(),
+            "GET",
+            "/Items/mov-dune-part-two/Similar?Limit=1",
+            &[],
+            None,
+        );
+        assert_eq!(s3, 200);
+        let v3: Value = serde_json::from_slice(&b3).expect("json");
+        assert_eq!(v3["Items"].as_array().expect("arr").len(), 1);
+        assert!(v3["TotalRecordCount"].as_u64().expect("total") > 1);
+    }
+
+    #[test]
+    fn public_users_unified_with_admin_users() {
+        let srv = spawn_test_server();
+
+        let (s1, _, b1) = http_request(srv.base_url(), "GET", "/Users/Public", &[], None);
+        assert_eq!(s1, 200);
+        let initial_users: Vec<Value> = serde_json::from_slice(&b1).expect("json");
+        assert_eq!(initial_users.len(), 3);
+        assert_eq!(initial_users[0]["PrimaryImageTag"], "avatar-alice");
+        assert_eq!(initial_users[2]["Name"], "Kids");
+        assert_eq!(initial_users[2]["HasPassword"], false);
+
+        let (s2, _, created_body) = http_request(
+            srv.base_url(),
+            "POST",
+            "/Users/New",
+            &[("Content-Type", "application/json")],
+            Some(r#"{"Name":"Charlie","Password":"secret"}"#),
+        );
+        assert_eq!(s2, 200);
+        let created: Value = serde_json::from_slice(&created_body).expect("json");
+        let new_id = created["Id"].as_str().expect("id");
+
+        let (_, _, b3) = http_request(srv.base_url(), "GET", "/Users/Public", &[], None);
+        let after_create: Vec<Value> = serde_json::from_slice(&b3).expect("json");
+        assert_eq!(after_create.len(), 4);
+
+        let (s4, _, _) = http_request(
+            srv.base_url(),
+            "DELETE",
+            &format!("/Users/{new_id}"),
+            &[],
+            None,
+        );
+        assert_eq!(s4, 204);
+
+        let (_, _, b5) = http_request(srv.base_url(), "GET", "/Users/Public", &[], None);
+        let after_delete: Vec<Value> = serde_json::from_slice(&b5).expect("json");
+        assert_eq!(after_delete.len(), 3);
+    }
+
+    #[test]
+    fn percent_decoded_path_segments_work() {
+        let srv = spawn_test_server();
+        let (status, _, body) = http_request(
+            srv.base_url(),
+            "GET",
+            "/Users/user-alice/Items/mov%2Ddune%2Dpart%2Dtwo",
+            &[],
+            None,
+        );
+        assert_eq!(status, 200);
+        let item: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(item["Id"], "mov-dune-part-two");
+    }
+
+    #[test]
+    fn range_requests_follow_rfc9110() {
+        let srv = spawn_test_server();
+        let total = SAMPLE_MP4.len();
+
+        let (s1, h1, b1) = http_request(
+            srv.base_url(),
+            "GET",
+            "/Videos/mov-dune-part-two/stream.mp4",
+            &[("Range", "bytes=0-15")],
+            None,
+        );
+        assert_eq!(s1, 206);
+        assert_eq!(b1.len(), 16);
+        assert!(h1.contains(&format!("Content-Range: bytes 0-15/{total}")));
+
+        let (s2, h2, b2) = http_request(
+            srv.base_url(),
+            "GET",
+            "/Videos/mov-dune-part-two/stream.mp4",
+            &[("Range", "bytes=-16")],
+            None,
+        );
+        assert_eq!(s2, 206);
+        assert_eq!(b2.len(), 16);
+        assert!(h2.contains(&format!(
+            "Content-Range: bytes {}-{}/{total}",
+            total - 16,
+            total - 1
+        )));
+
+        let (s3, h3, b3) = http_request(
+            srv.base_url(),
+            "GET",
+            "/Videos/mov-dune-part-two/stream.mp4",
+            &[("Range", "bytes=999999999-")],
+            None,
+        );
+        assert_eq!(s3, 416);
+        assert_eq!(b3, Vec::<u8>::new());
+        assert!(h3.contains(&format!("Content-Range: bytes */{total}")));
+    }
+
+    #[test]
+    fn whitespace_playlist_name_falls_back_to_default() {
+        let srv = spawn_test_server();
+        let (create_status, _, body) = http_request(
+            srv.base_url(),
+            "POST",
+            "/Playlists",
+            &[("Content-Type", "application/json")],
+            Some(r#"{"Name":"   ","Ids":[]}"#),
+        );
+        assert_eq!(create_status, 200);
+        let created: Value = serde_json::from_slice(&body).expect("json");
+        let id = created["Id"].as_str().expect("id");
+
+        let (get_status, _, item_body) = http_request(
+            srv.base_url(),
+            "GET",
+            &format!("/Users/user-alice/Items/{id}"),
+            &[],
+            None,
+        );
+        assert_eq!(get_status, 200);
+        let item: Value = serde_json::from_slice(&item_body).expect("json");
+        assert_eq!(item["Name"], "New Playlist");
+    }
+
+    #[test]
+    fn season_is_not_favorite_and_artwork_is_cached() {
+        let cat = MockCatalog::default_seed();
+        for item in &cat.items {
+            if item.item_type == "Season" {
+                assert!(!item.user_data.is_favorite);
+            }
+        }
+        let a = render_png("cache-test-seed", ArtworkKind::Poster);
+        let b = render_png("cache-test-seed", ArtworkKind::Poster);
+        assert!(Arc::ptr_eq(&a, &b));
     }
 }

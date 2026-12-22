@@ -6,39 +6,41 @@ use finsh_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::dto::{deserialize_null_default, deserialize_opt_ticks};
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct CurrentUserDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) policy: UserPolicyDto,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct UserPolicyDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) is_administrator: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct SystemInfoDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) server_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) version: String,
     #[serde(default)]
     pub(crate) operating_system_display_name: Option<String>,
     #[serde(default)]
     pub(crate) operating_system: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) can_self_restart: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct ConfigPageDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) display_name: Option<String>,
@@ -48,7 +50,7 @@ pub(crate) struct ConfigPageDto {
     pub(crate) menu_icon: Option<String>,
     #[serde(default)]
     pub(crate) plugin_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) enable_in_main_menu: bool,
 }
 
@@ -82,13 +84,13 @@ impl ConfigPageDto {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct SessionInfoDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) id: String,
     #[serde(default)]
     pub(crate) user_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) client: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) device_name: String,
     #[serde(default)]
     pub(crate) last_activity_date: Option<String>,
@@ -101,22 +103,22 @@ pub(crate) struct SessionInfoDto {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct NowPlayingItemDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) series_name: Option<String>,
     #[serde(default)]
     pub(crate) production_year: Option<u16>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_ticks")]
     pub(crate) run_time_ticks: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct SessionPlayStateDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_ticks")]
     pub(crate) position_ticks: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) is_paused: bool,
     #[serde(default)]
     pub(crate) play_method: Option<String>,
@@ -164,24 +166,28 @@ impl From<SessionInfoDto> for AdminSession {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct ActivityLogEnvelopeDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) items: Vec<ActivityEntryDto>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct ActivityEntryDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) id: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) short_overview: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) severity: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) date: String,
-    #[serde(rename = "Type", default)]
+    #[serde(
+        rename = "Type",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub(crate) kind: String,
 }
 
@@ -205,15 +211,15 @@ impl From<ActivityEntryDto> for AdminActivityEntry {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct ScheduledTaskDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) category: String,
     #[serde(default)]
     pub(crate) description: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) state: String,
     #[serde(default)]
     pub(crate) current_progress_percentage: Option<f32>,
@@ -260,13 +266,13 @@ impl From<ScheduledTaskDto> for AdminScheduledTask {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct VirtualFolderDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) item_id: Option<String>,
     #[serde(default)]
     pub(crate) collection_type: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) locations: Vec<String>,
     #[serde(default)]
     pub(crate) refresh_status: Option<String>,
@@ -290,13 +296,13 @@ impl From<VirtualFolderDto> for AdminVirtualFolder {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct PluginInfoDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) version: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) status: String,
     #[serde(default)]
     pub(crate) description: Option<String>,
@@ -329,11 +335,11 @@ pub(crate) struct SessionMessageRequest<'a> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct LogFileDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) size: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) date_modified: String,
 }
 
@@ -350,24 +356,24 @@ impl From<LogFileDto> for AdminLogFile {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct AdminUserDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) last_activity_date: Option<String>,
     #[serde(default)]
     pub(crate) primary_image_tag: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) policy: AdminUserPolicyDto,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct AdminUserPolicyDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) is_administrator: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) is_disabled: bool,
 }
 
@@ -387,20 +393,20 @@ impl From<AdminUserDto> for AdminUser {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct DevicesEnvelopeDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) items: Vec<DeviceInfoDto>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct DeviceInfoDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) app_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) app_version: String,
     #[serde(default)]
     pub(crate) last_user_name: Option<String>,
@@ -419,4 +425,25 @@ impl From<DeviceInfoDto> for AdminDevice {
             date_last_activity: dto.date_last_activity,
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct CreateUserReq<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) password: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct ClearPasswordReq {
+    pub(crate) reset_password: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct SetPasswordReq<'a> {
+    pub(crate) current_pw: &'a str,
+    pub(crate) new_pw: &'a str,
+    pub(crate) reset_password: bool,
 }

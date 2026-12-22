@@ -1,13 +1,16 @@
 //! External ratings client (TVDB v4 + MDBList) keyed by Jellyfin `ProviderIds`.
 
 use std::collections::BTreeMap;
+use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
 #[cfg(not(target_arch = "wasm32"))]
 const TVDB_TOKEN_TTL: Duration = Duration::from_hours(24);
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,7 +35,7 @@ pub enum RatingsError {
 }
 
 /// Optional API credentials for external ratings providers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RatingsConfig {
     /// TVDB v4 API key (optional).
     pub tvdb_api_key: Option<String>,
@@ -40,11 +43,48 @@ pub struct RatingsConfig {
     pub mdblist_api_key: Option<String>,
 }
 
+impl fmt::Debug for RatingsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RatingsConfig")
+            .field(
+                "tvdb_api_key",
+                &self.tvdb_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "mdblist_api_key",
+                &self.mdblist_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug)]
 struct CachedToken {
-    token: String,
+    auth_header: String,
     fetched_at: Instant,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl fmt::Debug for CachedToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CachedToken")
+            .field("auth_header", &"[REDACTED]")
+            .field("fetched_at", &self.fetched_at)
+            .finish()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn default_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let cfg = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(12)))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .build();
+        ureq::Agent::new_with_config(cfg)
+    })
 }
 
 /// Native HTTP ratings aggregator backed by `ureq`.
@@ -60,12 +100,8 @@ pub struct HttpRatingsClient {
 impl HttpRatingsClient {
     /// Creates a new [`HttpRatingsClient`] with optional TVDB / MDBList keys.
     pub fn new(config: RatingsConfig) -> Self {
-        let cfg = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(12)))
-            .http_status_as_error(false)
-            .build();
         Self {
-            agent: ureq::Agent::new_with_config(cfg),
+            agent: default_agent().clone(),
             config,
             tvdb_token: Arc::new(Mutex::new(None)),
         }
@@ -89,9 +125,8 @@ impl HttpRatingsClient {
 
     /// Fetches merged [`ExternalRatings`] from configured providers using Jellyfin `provider_ids`.
     ///
-    /// # Errors
-    ///
-    /// Returns [`RatingsError`] only if all configured lookups fail due to network errors.
+    /// Unconfigured providers, missing provider IDs, and individual provider lookup errors are
+    /// silently skipped so partial ratings can still be returned.
     pub fn fetch(
         &self,
         kind: MediaKind,
@@ -103,10 +138,9 @@ impl HttpRatingsClient {
             .config
             .mdblist_api_key
             .as_deref()
+            .map(str::trim)
             .filter(|k| !k.is_empty())
-            && let Some(imdb_id) = provider_ids
-                .get("Imdb")
-                .or_else(|| provider_ids.get("imdb"))
+            && let Some(imdb_id) = find_provider_id(provider_ids, "imdb")
             && let Ok(mdb) = self.fetch_mdblist_by_imdb(imdb_id, mdblist_key)
         {
             merge_mdblist(&mut out, &mdb);
@@ -116,10 +150,9 @@ impl HttpRatingsClient {
             .config
             .tvdb_api_key
             .as_deref()
+            .map(str::trim)
             .filter(|k| !k.is_empty())
-            && let Some(tvdb_id) = provider_ids
-                .get("Tvdb")
-                .or_else(|| provider_ids.get("tvdb"))
+            && let Some(tvdb_id) = find_provider_id(provider_ids, "tvdb")
             && let Ok(score) = self.fetch_tvdb_score(kind, tvdb_id, tvdb_key)
         {
             out.tvdb_score = Some(score);
@@ -154,11 +187,14 @@ impl HttpRatingsClient {
                 resp.status().as_u16()
             )));
         }
-        serde_json::from_reader(resp.body_mut().as_reader())
-            .map_err(|err| RatingsError::Protocol(err.to_string()))
+        read_json(&mut resp)
     }
 
-    fn tvdb_token(&self, api_key: &str, lookup: TokenLookup) -> Result<String, RatingsError> {
+    fn tvdb_token(
+        &self,
+        api_key: &str,
+        lookup: TokenLookup,
+    ) -> Result<(String, bool), RatingsError> {
         if lookup == TokenLookup::Cached {
             let guard = self
                 .tvdb_token
@@ -167,7 +203,7 @@ impl HttpRatingsClient {
             if let Some(cached) = guard.as_ref()
                 && cached.fetched_at.elapsed() < TVDB_TOKEN_TTL
             {
-                return Ok(cached.token.clone());
+                return Ok((cached.auth_header.clone(), true));
             }
         }
         let login_payload = serde_json::to_string(&TvdbLoginRequest { apikey: api_key })
@@ -184,18 +220,23 @@ impl HttpRatingsClient {
                 "TVDB login HTTP {login_status}"
             )));
         }
-        let login: TvdbLoginDto = serde_json::from_reader(login_resp.body_mut().as_reader())
-            .map_err(|err| RatingsError::Protocol(err.to_string()))?;
-        let token = login.data.token;
+        let login: TvdbLoginDto = read_json(&mut login_resp)?;
+        let token = login.data.token.trim();
+        if token.is_empty() {
+            return Err(RatingsError::Protocol(
+                "TVDB login returned empty token".to_owned(),
+            ));
+        }
+        let auth_header = format!("Bearer {token}");
         let mut guard = self
             .tvdb_token
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *guard = Some(CachedToken {
-            token: token.clone(),
+            auth_header: auth_header.clone(),
             fetched_at: Instant::now(),
         });
-        Ok(token)
+        Ok((auth_header, false))
     }
 
     fn fetch_tvdb_score(
@@ -224,23 +265,22 @@ impl HttpRatingsClient {
             urlencoding::encode(tvdb_id)
         );
         for lookup in [TokenLookup::Cached, TokenLookup::Refresh] {
-            let token = self.tvdb_token(api_key, lookup)?;
+            let (auth_header, from_cache) = self.tvdb_token(api_key, lookup)?;
             let mut resp = self
                 .agent
                 .get(&url)
-                .header("Authorization", format!("Bearer {token}"))
+                .header("Authorization", &auth_header)
                 .header("Accept", "application/json")
                 .call()
                 .map_err(|err| RatingsError::Network(err.to_string()))?;
             let status = resp.status().as_u16();
-            if status == 401 && lookup == TokenLookup::Cached {
+            if status == 401 && from_cache {
                 continue;
             }
             if !(200..300).contains(&status) {
                 return Err(RatingsError::Protocol(format!("TVDB HTTP {status}")));
             }
-            let parsed: TvdbItemDto = serde_json::from_reader(resp.body_mut().as_reader())
-                .map_err(|err| RatingsError::Protocol(err.to_string()))?;
+            let parsed: TvdbItemDto = read_json(&mut resp)?;
             return parsed
                 .data
                 .score
@@ -248,6 +288,35 @@ impl HttpRatingsClient {
         }
         Err(RatingsError::Protocol("TVDB HTTP 401".to_owned()))
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_json<T: serde::de::DeserializeOwned>(
+    resp: &mut ureq::http::Response<ureq::Body>,
+) -> Result<T, RatingsError> {
+    let bytes = resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_JSON_BYTES)
+        .read_to_vec()
+        .map_err(|err| RatingsError::Network(err.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|err| RatingsError::Protocol(err.to_string()))
+}
+
+fn find_provider_id<'a>(provider_ids: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    provider_ids
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+}
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -263,6 +332,7 @@ struct TvdbLoginDto {
 
 #[derive(Deserialize)]
 struct TvdbLoginDataDto {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     token: String,
 }
 
@@ -279,13 +349,13 @@ struct TvdbItemDataDto {
 
 #[derive(Deserialize)]
 struct MdbListResponseDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     ratings: Vec<MdbListRatingDto>,
 }
 
 #[derive(Deserialize)]
 struct MdbListRatingDto {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     source: String,
     #[serde(default)]
     value: Option<f32>,
@@ -294,17 +364,7 @@ struct MdbListRatingDto {
 }
 
 fn clamp_pct(v: f32) -> Option<u8> {
-    if v.is_finite() && (0.0..=100.0).contains(&v) {
-        #[expect(
-            clippy::as_conversions,
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "clamped finite 0..=100 score to u8"
-        )]
-        Some(v.round() as u8)
-    } else {
-        None
-    }
+    finsh_core::clamp_score_0_100(v)
 }
 
 fn merge_mdblist(out: &mut ExternalRatings, mdb: &MdbListResponseDto) {
@@ -351,5 +411,49 @@ mod tests {
         assert_eq!(out.rotten_tomatoes_audience, Some(91));
         assert_eq!(out.metacritic, Some(83));
         assert_eq!(out.anilist_score, Some(92));
+    }
+
+    #[test]
+    fn tolerates_null_ratings_and_source() {
+        let json = r#"{ "ratings": null }"#;
+        let dto: MdbListResponseDto = serde_json::from_str(json).expect("null ratings");
+        assert!(dto.ratings.is_empty());
+
+        let json2 = r#"{ "ratings": [{ "source": null, "value": 8.0 }] }"#;
+        let dto2: MdbListResponseDto = serde_json::from_str(json2).expect("null source");
+        assert_eq!(dto2.ratings.len(), 1);
+        assert_eq!(dto2.ratings[0].source, "");
+    }
+
+    #[test]
+    fn redacts_secrets_in_debug() {
+        let cfg = RatingsConfig {
+            tvdb_api_key: Some("tvdb-secret".to_owned()),
+            mdblist_api_key: Some("mdb-secret".to_owned()),
+        };
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("tvdb-secret"));
+        assert!(!dbg.contains("mdb-secret"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let tok = CachedToken {
+                auth_header: "Bearer super-secret-jwt".to_owned(),
+                fetched_at: Instant::now(),
+            };
+            let tok_dbg = format!("{tok:?}");
+            assert!(!tok_dbg.contains("super-secret-jwt"));
+            assert!(tok_dbg.contains("[REDACTED]"));
+        }
+    }
+
+    #[test]
+    fn finds_provider_ids_case_insensitively_and_ignores_blank() {
+        let mut ids = BTreeMap::new();
+        ids.insert("IMDB".to_owned(), "  tt1234567  ".to_owned());
+        ids.insert("TvDb".to_owned(), "   ".to_owned());
+        assert_eq!(find_provider_id(&ids, "imdb"), Some("tt1234567"));
+        assert_eq!(find_provider_id(&ids, "tvdb"), None);
     }
 }

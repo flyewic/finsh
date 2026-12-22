@@ -13,18 +13,27 @@ export function Pill(props: {
   accessibilityLabel?: string;
   onPress?: () => void;
 }) {
-  const text = <Text class="text-xs font-medium text-foreground">{props.label}</Text>;
+  const content = (
+    <>
+      <If when={props.icon}>{(name) => <Icon name={name()} class={`size-3 ${props.iconClass ?? ""}`} />}</If>
+      <Text class="text-xs font-medium text-foreground">{props.label}</Text>
+    </>
+  );
   if (props.onPress) {
     return (
-      <Press onPress={props.onPress} hitSlop={8} class={`${look} hover:bg-accent active:bg-secondary ${focusRing}`}>
-        {text}
+      <Press
+        accessibilityLabel={props.accessibilityLabel}
+        onPress={props.onPress}
+        hitSlop={8}
+        class={`${look} hover:bg-accent active:bg-secondary ${focusRing}`}
+      >
+        {content}
       </Press>
     );
   }
   return (
     <View accessibilityLabel={props.accessibilityLabel} class={look}>
-      <If when={props.icon}>{(name) => <Icon name={name()} class={`size-3 ${props.iconClass ?? ""}`} />}</If>
-      {text}
+      {content}
     </View>
   );
 }

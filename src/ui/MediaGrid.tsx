@@ -1,7 +1,8 @@
-import { type JSX, List, signal, View, windowSize } from "nsh";
+import { computed, type JSX, List, platform, signal, View, windowSize } from "nsh";
 import type { Pager } from "../data/pager";
+import { layout } from "../layout";
 import { openItem } from "../store";
-import { cardGap, gridColumns, pageInset, railCardWidth } from "../theme";
+import { cardGap, gridColumns, pageInset, railCardWidth, SIDEBAR_WIDTH } from "../theme";
 import { PosterCard } from "./Cards";
 import { ErrorState, LoadingState, SkeletonRow, Spinner } from "./Status";
 
@@ -10,14 +11,21 @@ const HEADER_GAP = 4;
 
 /** A virtualized grid of poster cards that fits its columns to its width and loads pages as it scrolls. */
 export function MediaGrid(props: { pager: Pager; header: JSX.Element; empty: JSX.Element; testID?: string }) {
-  const width = signal(windowSize().width);
+  const initialWidth = () => {
+    const w = windowSize().width;
+    const mode = layout();
+    return mode === "desktop" ? Math.max(0, w - SIDEBAR_WIDTH) : mode === "tablet" ? Math.max(0, w - 72) : w;
+  };
+  const width = signal(initialWidth());
+  const columns = computed(() => gridColumns(width()));
   return (
     <View class="flex-1" style={{ paddingTop: "env(safe-area-inset-top)" }}>
       <List
         testID={props.testID}
+        bounces={!platform.desktop}
         each={props.pager.items()}
         keyExtractor={(item) => item.id}
-        numColumns={gridColumns(width())}
+        numColumns={columns()}
         estimatedItemSize={280}
         onLoadMore={props.pager.loadMore}
         onLayout={({ bounds }) => width.set(bounds.size.width)}

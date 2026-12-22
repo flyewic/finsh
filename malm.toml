@@ -28,10 +28,18 @@ if ! curl -fsS "$url" >/dev/null 2>&1; then
   cargo build -p finsh-mock-cli
   ./target/debug/finsh-mock &
   mock_pid=$!
+  ready=0
   for _ in $(seq 1 50); do
-    curl -fsS "$url" >/dev/null 2>&1 && break
+    if curl -fsS "$url" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
     sleep 0.1
   done
+  if [ "$ready" -ne 1 ]; then
+    echo "finsh-mock failed to become ready at $url within 5s" >&2
+    exit 1
+  fi
 fi
 if [ -n "$target" ]; then
   nsh run --target "$target" "$@"
@@ -71,7 +79,7 @@ run = "cargo test --workspace"
 [tasks.package]
 desc = "Package an installable app (web, linux, macos, windows, ios, android)"
 args = [{ name = "target", default = "web", desc = "Platform to package for" }]
-run = "nsh package --target {{target}}"
+run = 'nsh package --target {{target}}'
 
 [tasks.install]
 desc = "Build and install Finsh to the host (~/.local on Linux with .desktop + icons, ~/Applications on macOS)"
@@ -182,3 +190,7 @@ esac
 [tasks.clean]
 desc = "Clean Cargo and NSH build artifacts"
 run = ["cargo clean", "rm -rf .nsh/out"]
+
+[tools]
+gcc = "latest"
+pkg-config = "latest"
