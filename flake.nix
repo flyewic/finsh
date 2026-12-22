@@ -34,7 +34,7 @@
       finshSources = {
         x86_64-linux = {
           asset = "finsh-${finshVersion}-linux-x86_64.tar.gz";
-          sha256 = "bf7b46bd1b79e0aeff19f929c83be488ef0b874a04c21c6addc786ccb07c8164";
+          sha256 = "15bb9702e0e893e3f47b8e16b22c2a7d86130caa319812edd1cc42de8773ec30";
         };
       };
 
