@@ -30,31 +30,130 @@
         };
       };
 
+      finshVersion = "0.2.0";
+      finshSources = {
+        x86_64-linux = {
+          asset = "finsh-${finshVersion}-linux-x86_64.tar.gz";
+          sha256 = "bf7b46bd1b79e0aeff19f929c83be488ef0b874a04c21c6addc786ccb07c8164";
+        };
+      };
+
+      mkLinuxRuntimeLibs = pkgs: with pkgs; [
+        stdenv.cc.cc.lib
+        zlib
+        openssl
+        gtk4
+        libadwaita
+        glib
+        cairo
+        pango
+        gdk-pixbuf
+        graphene
+        gst_all_1.gstreamer
+        gst_all_1.gst-plugins-base
+        gst_all_1.gst-plugins-good
+        gst_all_1.gst-plugins-bad
+        gst_all_1.gst-plugins-ugly
+        gst_all_1.gst-libav
+        libGL
+        vulkan-loader
+        wayland
+        libxkbcommon
+      ];
+
+      mkFinsh = pkgs:
+        let
+          srcInfo = finshSources.${pkgs.stdenv.hostPlatform.system};
+          gstPluginPath = pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (with pkgs.gst_all_1; [
+            gstreamer
+            gst-plugins-base
+            gst-plugins-good
+            gst-plugins-bad
+            gst-plugins-ugly
+            gst-libav
+          ]);
+        in
+        pkgs.stdenv.mkDerivation {
+          pname = "finsh";
+          version = finshVersion;
+
+          src = pkgs.fetchurl {
+            url = "https://github.com/flyewic/finsh/releases/download/v${finshVersion}/${srcInfo.asset}";
+            sha256 = srcInfo.sha256;
+          };
+
+          nativeBuildInputs = [
+            pkgs.autoPatchelfHook
+            pkgs.wrapGAppsHook4
+            pkgs.makeWrapper
+          ];
+          buildInputs = (mkLinuxRuntimeLibs pkgs) ++ [
+            pkgs.glib-networking
+          ];
+
+          dontBuild = true;
+          dontStrip = true;
+          dontWrapGApps = true;
+
+          installPhase = ''
+            runHook preInstall
+            mkdir -p \
+              "$out/lib/finsh" \
+              "$out/bin" \
+              "$out/share/applications" \
+              "$out/share/icons/hicolor/256x256/apps" \
+              "$out/share/icons/hicolor/scalable/apps" \
+              "$out/share/metainfo"
+
+            cp -a . "$out/lib/finsh/"
+            chmod +x "$out/lib/finsh/Finsh"
+
+            if [ -f "$out/lib/finsh/dev.finsh.app.png" ]; then
+              cp "$out/lib/finsh/dev.finsh.app.png" "$out/share/icons/hicolor/256x256/apps/dev.finsh.app.png"
+            fi
+            cp ${./assets/icon/rounded.svg} "$out/share/icons/hicolor/scalable/apps/dev.finsh.app.svg"
+            if [ -f "$out/lib/finsh/dev.finsh.app.metainfo.xml" ]; then
+              cp "$out/lib/finsh/dev.finsh.app.metainfo.xml" "$out/share/metainfo/dev.finsh.app.metainfo.xml"
+            fi
+
+            cat > "$out/share/applications/dev.finsh.app.desktop" <<EOF
+            [Desktop Entry]
+            Type=Application
+            Name=Finsh
+            GenericName=Media Player
+            Comment=Native Jellyfin media client
+            Exec=finsh %U
+            Icon=dev.finsh.app
+            StartupWMClass=dev.finsh.app
+            Terminal=false
+            Categories=AudioVideo;Video;Player;TV;
+            Keywords=jellyfin;media;video;movies;shows;music;
+            EOF
+
+            runHook postInstall
+          '';
+
+          preFixup = ''
+            makeWrapper "$out/lib/finsh/Finsh" "$out/bin/finsh" \
+              "''${gappsWrapperArgs[@]}" \
+              --prefix GIO_EXTRA_MODULES : "${pkgs.glib-networking}/lib/gio/modules" \
+              --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${gstPluginPath}" \
+              --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.mpv ]}"
+          '';
+
+          meta = with pkgs.lib; {
+            description = "Cross-platform native Jellyfin client built on NSH and Rust";
+            homepage = "https://github.com/flyewic/finsh";
+            license = licenses.asl20;
+            platforms = [ "x86_64-linux" ];
+            mainProgram = "finsh";
+          };
+        };
+
       mkNsh = pkgs:
         let
           srcInfo = nshSources.${pkgs.stdenv.hostPlatform.system};
-          linuxRuntimeLibs = with pkgs; [
-            stdenv.cc.cc.lib
-            zlib
-            openssl
-            gtk4
-            libadwaita
-            glib
-            cairo
-            pango
-            gdk-pixbuf
-            graphene
-            gst_all_1.gstreamer
-            gst_all_1.gst-plugins-base
-            gst_all_1.gst-plugins-good
-            gst_all_1.gst-plugins-bad
-            gst_all_1.gst-plugins-ugly
-            gst_all_1.gst-libav
-            libGL
-            vulkan-loader
-            wayland
-            libxkbcommon
-          ];
+          linuxRuntimeLibs = mkLinuxRuntimeLibs pkgs;
         in
         pkgs.stdenv.mkDerivation {
           pname = "nsh";
@@ -84,9 +183,16 @@
         };
     in
     {
-      packages = forAllSystems (pkgs: {
-        nsh = mkNsh pkgs;
-      });
+      packages = forAllSystems (pkgs:
+        let
+          hasFinsh = builtins.hasAttr pkgs.stdenv.hostPlatform.system finshSources;
+        in
+        {
+          nsh = mkNsh pkgs;
+        } // pkgs.lib.optionalAttrs hasFinsh {
+          finsh = mkFinsh pkgs;
+          default = mkFinsh pkgs;
+        });
 
       devShells = forAllSystems (pkgs:
         let
