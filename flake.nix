@@ -118,7 +118,7 @@
               cp "$out/lib/finsh/dev.finsh.app.metainfo.xml" "$out/share/metainfo/dev.finsh.app.metainfo.xml"
             fi
 
-            cat > "$out/share/applications/dev.finsh.app.desktop" <<EOF
+            cat > "$out/share/applications/finsh.desktop" <<EOF
             [Desktop Entry]
             Type=Application
             Name=Finsh

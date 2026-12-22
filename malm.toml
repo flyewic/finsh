@@ -3,7 +3,19 @@
 
 [tasks.dev]
 desc = "Run Finsh in the native development host (-- --target web|ios|android|macos|linux|windows|gpui)"
-run = 'nsh run "$@"'
+run = '''
+set -eu
+cleanup() {
+  dev_desktop="${XDG_DATA_HOME:-$HOME/.local/share}/applications/dev.finsh.app.desktop"
+  if [ -f "$dev_desktop" ] && grep -q '^X-NSH-Development=true$' "$dev_desktop" 2>/dev/null; then
+    rm -f "$dev_desktop"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+nsh run "$@"
+'''
 
 [tasks.mock]
 desc = "Start the mock Jellyfin server and launch Finsh (optional target: web, gpui, linux, macos, windows, ios, android, tui)"
@@ -18,6 +30,10 @@ cleanup() {
     kill "$mock_pid" 2>/dev/null || true
     wait "$mock_pid" 2>/dev/null || true
     mock_pid=""
+  fi
+  dev_desktop="${XDG_DATA_HOME:-$HOME/.local/share}/applications/dev.finsh.app.desktop"
+  if [ -f "$dev_desktop" ] && grep -q '^X-NSH-Development=true$' "$dev_desktop" 2>/dev/null; then
+    rm -f "$dev_desktop"
   fi
 }
 trap cleanup EXIT
