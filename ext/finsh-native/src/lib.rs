@@ -28,11 +28,10 @@ mod bridge;
 use bridge::WASM_UNAVAILABLE;
 #[cfg(not(target_arch = "wasm32"))]
 use bridge::{
-    default_identity, device_profile_for_host, encode_result, enqueue_image_prefetch,
-    finish_auth_blocking, image_cache_key, install_seerr_auth, offload_blocking,
-    parse_csv_item_ids, parse_positive_u64, resolve_cache_dir, resolve_data_dir,
-    run_engine_blocking, run_with_creds, run_with_public_server, run_with_seerr, snapshot_creds,
-    snapshot_ratings, with_server_meta,
+    default_identity, device_profile_for_host, encode_result, finish_auth_blocking,
+    install_seerr_auth, offload_blocking, parse_csv_item_ids, parse_positive_u64,
+    resolve_cache_dir, resolve_data_dir, run_engine_blocking, run_with_creds,
+    run_with_public_server, run_with_seerr, snapshot_creds, snapshot_ratings, with_server_meta,
 };
 use bridge::{encode_err, encode_ok};
 
@@ -637,6 +636,53 @@ impl FinshSession {
         }
     }
 
+    /// Loads a cached first-page library query result from SQLite without hitting the network.
+    pub async fn load_cached_items_query_json(this: Instance<Self>, query_json: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            run_engine_blocking(clone_engine(&this), move |guard| {
+                let Ok(mut query) = serde_json::from_str::<LibraryQuery>(&query_json) else {
+                    return encode_ok(Option::<finsh_core::PagedResult<finsh_core::MediaItem>>::None);
+                };
+                if query.start_index != 0
+                    || query
+                        .search_term
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                {
+                    return encode_ok(Option::<finsh_core::PagedResult<finsh_core::MediaItem>>::None);
+                }
+                if query.include_item_types.is_empty() {
+                    query.include_item_types =
+                        vec![MediaKind::Movie, MediaKind::Series, MediaKind::Album];
+                }
+                let bucket = library_page_cache_bucket(&query);
+                match guard.load_account_json_cache(&bucket, None) {
+                    Ok(Some(json)) => {
+                        match serde_json::from_str::<
+                            finsh_core::PagedResult<finsh_core::MediaItem>,
+                        >(&json)
+                        {
+                            Ok(page) => encode_ok(Some(page)),
+                            Err(_) => encode_ok(
+                                Option::<finsh_core::PagedResult<finsh_core::MediaItem>>::None,
+                            ),
+                        }
+                    }
+                    Ok(None) | Err(_) => {
+                        encode_ok(Option::<finsh_core::PagedResult<finsh_core::MediaItem>>::None)
+                    }
+                }
+            })
+            .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (this, query_json);
+            encode_ok(Option::<()>::None)
+        }
+    }
+
     /// Queries paginated library items using a JSON-encoded [`LibraryQuery`].
     pub async fn query_items_query_json(this: Instance<Self>, query_json: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
@@ -662,6 +708,22 @@ impl FinshSession {
                     Ok(page) => {
                         if let Ok(mut guard) = engine.lock() {
                             drop(guard.save_media_items_cache(&server.id, &user_id, &page.items));
+                            let is_browse_first_page = query.start_index == 0
+                                && query
+                                    .search_term
+                                    .as_deref()
+                                    .is_none_or(|s| s.trim().is_empty());
+                            if is_browse_first_page
+                                && let Ok(serialized) = serde_json::to_string(&page)
+                            {
+                                let bucket = library_page_cache_bucket(&query);
+                                drop(guard.save_account_json_cache(
+                                    &server.id,
+                                    &user_id,
+                                    &bucket,
+                                    &serialized,
+                                ));
+                            }
                         }
                         encode_ok(page)
                     }
@@ -1045,12 +1107,44 @@ impl FinshSession {
         }
     }
 
-    /// Fetches Jellyfin 10.10+ intro/outro/recap segments (`GET /MediaSegments/{itemId}`) as JSON.
+    /// Fetches Jellyfin 10.10+ intro/outro/recap segments (`GET /MediaSegments/{itemId}`) as JSON,
+    /// serving from SQLite cache for 24 hours.
     pub async fn get_media_segments_json(this: Instance<Self>, item_id: String) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            run_with_creds(clone_engine(&this), move |api, server, _user_id, token| {
-                encode_result(api.get_media_segments(server, token, &ItemId(item_id)))
+            let engine = match clone_engine(&this) {
+                Ok(e) => e,
+                Err(err) => return encode_err(err),
+            };
+            offload_blocking(move || {
+                let bucket = format!("segments:{item_id}");
+                if let Ok(guard) = engine.lock()
+                    && let Ok(Some(cached)) = guard.load_account_json_cache(&bucket, Some(86_400))
+                    && let Ok(segments) =
+                        serde_json::from_str::<Vec<finsh_core::MediaSegment>>(&cached)
+                {
+                    return encode_ok(segments);
+                }
+                let (api, server, user_id, token) = match snapshot_creds(&engine) {
+                    Ok(c) => c,
+                    Err(err) => return encode_err(err),
+                };
+                match api.get_media_segments(&server, &token, &ItemId(item_id)) {
+                    Ok(segments) => {
+                        if let Ok(serialized) = serde_json::to_string(&segments)
+                            && let Ok(mut guard) = engine.lock()
+                        {
+                            drop(guard.save_account_json_cache(
+                                &server.id,
+                                &user_id,
+                                &bucket,
+                                &serialized,
+                            ));
+                        }
+                        encode_ok(segments)
+                    }
+                    Err(err) => encode_err(err.to_string()),
+                }
             })
             .await
         }
@@ -1827,7 +1921,8 @@ impl FinshSession {
         }
     }
 
-    /// Fetches merged external ratings (TVDB, IMDb, RT, Metacritic, AniList) for `provider_ids_json`.
+    /// Fetches merged external ratings (TVDB, IMDb, RT, Metacritic, AniList) for `provider_ids_json`,
+    /// serving from SQLite cache for 24 hours.
     pub async fn get_external_ratings_json(
         this: Instance<Self>,
         kind: String,
@@ -1850,11 +1945,34 @@ impl FinshSession {
                 } else {
                     MediaKind::Series
                 };
+                let ratings_bucket = external_ratings_cache_bucket(&kind, &provider_ids);
+                if let Ok(guard) = engine.lock()
+                    && let Ok(Some(cached)) = guard.load_global_json_cache(
+                        "__external_ratings__",
+                        &ratings_bucket,
+                        Some(86_400),
+                    )
+                    && let Ok(ratings) =
+                        serde_json::from_str::<finsh_core::ExternalRatings>(&cached)
+                {
+                    return encode_ok(ratings);
+                }
                 let client = match snapshot_ratings(&engine) {
                     Ok(c) => c,
                     Err(err) => return encode_err(err),
                 };
-                encode_ok(client.fetch(media_kind, &provider_ids))
+                let ratings = client.fetch(media_kind, &provider_ids);
+                if ratings != finsh_core::ExternalRatings::default()
+                    && let Ok(serialized) = serde_json::to_string(&ratings)
+                    && let Ok(mut guard) = engine.lock()
+                {
+                    drop(guard.save_global_json_cache(
+                        "__external_ratings__",
+                        &ratings_bucket,
+                        &serialized,
+                    ));
+                }
+                encode_ok(ratings)
             })
             .await
         }
@@ -1865,26 +1983,14 @@ impl FinshSession {
         }
     }
 
-    /// Returns a primary poster image URL for `item_id` (returns local `file://` URI on disk cache hit,
-    /// or HTTP URL while enqueueing a non-blocking background cache fill).
+    /// Returns a primary poster image URL for `item_id` (cached on disk by NSH's native image cache).
     pub fn primary_image_url(&self, item_id: String, tag: String, max_width: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
             with_server_meta(&self.meta, |server, _token| {
                 let tag_opt = (!tag.is_empty()).then_some(tag.as_str());
                 let width_opt = (max_width > 0).then_some(max_width);
-                let http_url =
-                    urls::primary_image_url(server, &ItemId(item_id.clone()), tag_opt, width_opt);
-                if let (Some(t), Ok(engine)) = (tag_opt, &self.engine) {
-                    let key = image_cache_key(&server.id.0, &item_id, "primary", t, max_width);
-                    if let Ok(mut guard) = engine.try_lock() {
-                        if let Ok(Some(uri)) = guard.lookup_image_uri(&key) {
-                            return uri;
-                        }
-                        enqueue_image_prefetch(Arc::clone(engine), key, http_url.clone());
-                    }
-                }
-                http_url
+                urls::primary_image_url(server, &ItemId(item_id), tag_opt, width_opt)
             })
         }
         #[cfg(target_arch = "wasm32")]
@@ -1894,26 +2000,14 @@ impl FinshSession {
         }
     }
 
-    /// Returns a backdrop image URL for `item_id` (returns local `file://` URI on disk cache hit,
-    /// or HTTP URL while enqueueing a non-blocking background cache fill).
+    /// Returns a backdrop image URL for `item_id` (cached on disk by NSH's native image cache).
     pub fn backdrop_image_url(&self, item_id: String, tag: String, max_width: u32) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         {
             with_server_meta(&self.meta, |server, _token| {
                 let tag_opt = (!tag.is_empty()).then_some(tag.as_str());
                 let width_opt = (max_width > 0).then_some(max_width);
-                let http_url =
-                    urls::backdrop_image_url(server, &ItemId(item_id.clone()), tag_opt, width_opt);
-                if let (Some(t), Ok(engine)) = (tag_opt, &self.engine) {
-                    let key = image_cache_key(&server.id.0, &item_id, "backdrop", t, max_width);
-                    if let Ok(mut guard) = engine.try_lock() {
-                        if let Ok(Some(uri)) = guard.lookup_image_uri(&key) {
-                            return uri;
-                        }
-                        enqueue_image_prefetch(Arc::clone(engine), key, http_url.clone());
-                    }
-                }
-                http_url
+                urls::backdrop_image_url(server, &ItemId(item_id), tag_opt, width_opt)
             })
         }
         #[cfg(target_arch = "wasm32")]
@@ -1987,4 +2081,43 @@ impl FinshSession {
             String::new()
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn library_page_cache_bucket(query: &LibraryQuery) -> String {
+    let parent = query.parent_id.as_ref().map_or("", |id| id.0.as_str());
+    let kinds = query
+        .include_item_types
+        .iter()
+        .map(|k| format!("{k:?}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let genres = query.genres.join(",");
+    let played = match query.is_played {
+        Some(true) => "1",
+        Some(false) => "0",
+        None => "_",
+    };
+    let fav = match query.is_favorite {
+        Some(true) => "1",
+        Some(false) => "0",
+        None => "_",
+    };
+    format!(
+        "library_page:{parent}:{kinds}:{genres}:{played}:{fav}:{:?}:{:?}",
+        query.sort_by, query.sort_order
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn external_ratings_cache_bucket(
+    kind: &str,
+    provider_ids: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let ids = provider_ids
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("ratings:{kind}:{ids}")
 }

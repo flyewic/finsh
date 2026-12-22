@@ -255,6 +255,35 @@ pub trait CacheStore {
         Ok(None)
     }
 
+    /// Saves an opaque JSON payload under `(scope, bucket)` with a creation timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if persistence fails.
+    fn save_scoped_json(
+        &mut self,
+        _scope: &str,
+        _bucket: &str,
+        _payload_json: &str,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Loads a previously saved JSON payload under `(scope, bucket)`, returning `None` if missing
+    /// or older than `max_age_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if reading fails.
+    fn load_scoped_json(
+        &self,
+        _scope: &str,
+        _bucket: &str,
+        _max_age_secs: Option<u64>,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(None)
+    }
+
     /// Persists or clears the active signed-in session summary for restart recovery.
     ///
     /// # Errors
@@ -346,6 +375,7 @@ pub struct MemoryStore {
     items: BTreeMap<(String, String), MediaItem>,
     details: BTreeMap<(String, String), ItemDetail>,
     children: BTreeMap<(String, String, String), Vec<MediaItem>>,
+    scoped_json: BTreeMap<(String, String), String>,
     active_session: Option<SessionSummary>,
 }
 
@@ -596,6 +626,7 @@ impl CacheStore for MemoryStore {
         self.items.retain(|(s, _), _| s != &scope);
         self.details.retain(|(s, _), _| s != &scope);
         self.children.retain(|(s, _, _), _| s != &scope);
+        self.scoped_json.retain(|(s, _), _| s != &scope);
         Ok(())
     }
 
@@ -606,7 +637,33 @@ impl CacheStore for MemoryStore {
         self.items.clear();
         self.details.clear();
         self.children.clear();
+        self.scoped_json.clear();
         Ok(())
+    }
+
+    fn save_scoped_json(
+        &mut self,
+        scope: &str,
+        bucket: &str,
+        payload_json: &str,
+    ) -> Result<(), StoreError> {
+        self.scoped_json.insert(
+            (scope.to_owned(), bucket.to_owned()),
+            payload_json.to_owned(),
+        );
+        Ok(())
+    }
+
+    fn load_scoped_json(
+        &self,
+        scope: &str,
+        bucket: &str,
+        _max_age_secs: Option<u64>,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .scoped_json
+            .get(&(scope.to_owned(), bucket.to_owned()))
+            .cloned())
     }
 
     fn cache_stats(&self) -> Result<CacheStats, StoreError> {

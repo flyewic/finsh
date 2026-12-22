@@ -7,6 +7,7 @@ import type {
   Chapter,
   HomeHub,
   ItemDetail,
+  ItemQuery,
   LibraryView,
   Maybe,
   MediaItem,
@@ -411,6 +412,32 @@ export function liveSource(session: FinshSession): Source {
     latest: hub.latest_by_library.map(({ library, items }) => ({ library, items: items.map(item) })),
   });
 
+  const toWireQuery = ({
+    parentId,
+    search,
+    kinds = [],
+    genre,
+    watched = "all",
+    favorites,
+    sort,
+    start,
+    limit,
+  }: ItemQuery) => {
+    const [by, order] = SORTS[sort];
+    return {
+      parent_id: parentId || null,
+      search_term: search || null,
+      include_item_types: kinds,
+      genres: genre ? [genre] : [],
+      is_played: watched === "all" ? null : watched === "watched",
+      is_favorite: favorites ? true : null,
+      sort_by: by,
+      sort_order: order,
+      start_index: start,
+      limit,
+    };
+  };
+
   return {
     async home(): Promise<HomeHub> {
       return toHub(await call<WireHub>(session.loadHomeHubJson(HOME_ROW_LIMIT)));
@@ -419,24 +446,18 @@ export function liveSource(session: FinshSession): Source {
       const hub = await call<WireHub | null>(session.loadCachedHomeHubJson());
       return hub ? toHub(hub) : null;
     },
-    async items({ parentId, search, kinds = [], genre, watched = "all", favorites, sort, start, limit }) {
-      const [by, order] = SORTS[sort];
-      const query = {
-        parent_id: parentId || null,
-        search_term: search || null,
-        include_item_types: kinds,
-        genres: genre ? [genre] : [],
-        is_played: watched === "all" ? null : watched === "watched",
-        is_favorite: favorites ? true : null,
-        sort_by: by,
-        sort_order: order,
-        start_index: start,
-        limit,
-      };
+    async items(q) {
       const page = await call<{ items: WireItem[]; total_count: number }>(
-        session.queryItemsQueryJson(JSON.stringify(query)),
+        session.queryItemsQueryJson(JSON.stringify(toWireQuery(q))),
       );
       return { items: page.items.map(item), total: page.total_count };
+    },
+    async cachedItems(q) {
+      if (q.start !== 0 || q.search?.trim()) return null;
+      const page = await call<{ items: WireItem[]; total_count: number } | null>(
+        session.loadCachedItemsQueryJson(JSON.stringify(toWireQuery(q))),
+      );
+      return page ? { items: page.items.map(item), total: page.total_count } : null;
     },
     detail: async (id) => toDetail(await call<WireDetail>(session.getItemDetailJson(id)), images),
     cachedDetail: async (id) => {

@@ -17,6 +17,7 @@ export interface Source {
   home(): Promise<HomeHub>;
   cachedHome?(): Promise<HomeHub | null>;
   items(query: ItemQuery): Promise<ItemPage>;
+  cachedItems?(query: ItemQuery): Promise<ItemPage | null>;
   detail(id: string): Promise<ItemDetail>;
   cachedDetail?(id: string): Promise<ItemDetail | null>;
   seasons(seriesId: string): Promise<MediaItem[]>;

@@ -248,7 +248,11 @@ export function Player(props: { request: PlayRequest }) {
     }
   });
 
-  const close = () => rootNav.pop();
+  const close = () => {
+    muted.set(true);
+    playback.stop();
+    rootNav.pop();
+  };
   const toggleFullScreen = () => window?.setMode(fullScreen() ? "normal" : "fullScreen");
   cleanup(() => {
     disposed = true;

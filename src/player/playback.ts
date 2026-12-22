@@ -361,6 +361,19 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     caption: computed(() => cueAt(cues(), positionMs())),
 
     retry: () => void open(),
+    stop() {
+      disposed = true;
+      cueAbort?.abort();
+      cueAbort = undefined;
+      settleLoad();
+      clearInterval(timer);
+      clearTimeout(messageTimer);
+      batch(() => {
+        paused.set(true);
+        url.set("");
+      });
+      report("stopped");
+    },
     togglePaused() {
       if (status() !== "ready") return;
       const nextPaused = !paused();

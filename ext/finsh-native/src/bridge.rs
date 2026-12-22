@@ -1,7 +1,5 @@
 //! Shared JSON encoding, blocking worker pool, and engine-dispatch helpers for `finsh-native`.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::HashSet;
 use std::fmt::Display;
 #[cfg(not(target_arch = "wasm32"))]
 use std::future::Future;
@@ -142,99 +140,6 @@ fn complete_slot(slot: &Mutex<BlockingSlot>, value: String) {
     if let Some(w) = waker {
         w.wake();
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct ImagePrefetchQueue {
-    tx: mpsc::SyncSender<(Arc<Mutex<NativeEngine>>, String, String)>,
-    in_flight: Arc<Mutex<HashSet<String>>>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn image_prefetch_queue() -> Option<&'static ImagePrefetchQueue> {
-    static QUEUE: OnceLock<Option<ImagePrefetchQueue>> = OnceLock::new();
-    QUEUE
-        .get_or_init(|| {
-            let (tx, rx) = mpsc::sync_channel::<(Arc<Mutex<NativeEngine>>, String, String)>(64);
-            let rx = Arc::new(Mutex::new(rx));
-            let in_flight = Arc::new(Mutex::new(HashSet::<String>::new()));
-            let mut spawned = 0usize;
-            for idx in 0..2usize {
-                let worker_rx = Arc::clone(&rx);
-                let worker_in_flight = Arc::clone(&in_flight);
-                let res = thread::Builder::new()
-                    .name(format!("finsh-img-{idx}"))
-                    .spawn(move || {
-                        loop {
-                            let item = {
-                                let Ok(guard) = worker_rx.lock() else {
-                                    break;
-                                };
-                                match guard.recv() {
-                                    Ok(item) => item,
-                                    Err(_) => break,
-                                }
-                            };
-                            let (engine, key, url) = item;
-                            let run =
-                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    let api = {
-                                        let Ok(guard) = engine.lock() else {
-                                            return;
-                                        };
-                                        guard.clone_http_client()
-                                    };
-                                    if let Ok((bytes, ext)) = api.fetch_image_bytes(&url)
-                                        && let Ok(mut guard) = engine.lock()
-                                    {
-                                        drop(guard.save_image_bytes(&key, ext, &bytes));
-                                    }
-                                }));
-                            drop(run);
-                            if let Ok(mut set) = worker_in_flight.lock() {
-                                set.remove(&key);
-                            }
-                        }
-                    });
-                if res.is_ok() {
-                    spawned += 1;
-                }
-            }
-            (spawned > 0).then_some(ImagePrefetchQueue { tx, in_flight })
-        })
-        .as_ref()
-}
-
-/// Enqueues a non-blocking, deduplicated background image download into the local disk cache.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn enqueue_image_prefetch(engine: Arc<Mutex<NativeEngine>>, key: String, url: String) {
-    let Some(queue) = image_prefetch_queue() else {
-        return;
-    };
-    let Ok(mut set) = queue.in_flight.lock() else {
-        return;
-    };
-    if !set.insert(key.clone()) {
-        return;
-    }
-    if let Err(
-        mpsc::TrySendError::Full((_, key, _)) | mpsc::TrySendError::Disconnected((_, key, _)),
-    ) = queue.tx.try_send((engine, key, url))
-    {
-        set.remove(&key);
-    }
-}
-
-/// Builds a deterministic immutable cache key for a tagged Jellyfin artwork URL.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn image_cache_key(
-    server_id: &str,
-    item_id: &str,
-    kind: &str,
-    tag: &str,
-    max_width: u32,
-) -> String {
-    format!("{server_id}:{item_id}:{kind}:{tag}:{max_width}")
 }
 
 /// Runs a blocking JSON-producing closure on the shared fixed-size I/O worker pool

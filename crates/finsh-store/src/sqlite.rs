@@ -823,6 +823,49 @@ impl CacheStore for SqliteStore {
         Ok(Some(path_to_file_uri(&final_path)))
     }
 
+    fn save_scoped_json(
+        &mut self,
+        scope: &str,
+        bucket: &str,
+        payload_json: &str,
+    ) -> Result<(), StoreError> {
+        #[derive(serde::Serialize)]
+        struct Entry<'a> {
+            saved_at_ms: i64,
+            payload: &'a str,
+        }
+        let entry = Entry {
+            saved_at_ms: unix_now_ms(),
+            payload: payload_json,
+        };
+        self.save_bucket(scope, bucket, &entry)
+    }
+
+    fn load_scoped_json(
+        &self,
+        scope: &str,
+        bucket: &str,
+        max_age_secs: Option<u64>,
+    ) -> Result<Option<String>, StoreError> {
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            saved_at_ms: i64,
+            payload: String,
+        }
+        let Some(entry): Option<Entry> = self.load_bucket_opt(scope, bucket)? else {
+            return Ok(None);
+        };
+        if let Some(ttl_secs) = max_age_secs {
+            let now = unix_now_ms();
+            let age_ms = now.saturating_sub(entry.saved_at_ms);
+            let ttl_ms = i64::try_from(ttl_secs.saturating_mul(1_000)).unwrap_or(i64::MAX);
+            if age_ms > ttl_ms {
+                return Ok(None);
+            }
+        }
+        Ok(Some(entry.payload))
+    }
+
     fn save_active_session(&mut self, session: Option<&SessionSummary>) -> Result<(), StoreError> {
         if let Some(summary) = session {
             self.save_bucket(META_SCOPE, "active_session", summary)

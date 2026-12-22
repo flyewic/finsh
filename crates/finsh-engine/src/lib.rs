@@ -835,6 +835,72 @@ where
         Ok(self.store.cache_stats()?)
     }
 
+    /// Persists a cached JSON payload scoped to `(server_id, user_id)` if the active session matches.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if persistence fails.
+    pub fn save_account_json_cache(
+        &mut self,
+        server_id: &ServerId,
+        user_id: &UserId,
+        bucket: &str,
+        payload_json: &str,
+    ) -> Result<(), EngineError> {
+        let matches = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.server.id == *server_id && s.user_id == *user_id);
+        if matches {
+            let scope = account_vault_key(server_id, user_id);
+            self.store.save_scoped_json(&scope, bucket, payload_json)?;
+        }
+        Ok(())
+    }
+
+    /// Loads a cached JSON payload scoped to the active session, honoring an optional TTL in seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::NotSignedIn`] or [`EngineError::Store`] on failure.
+    pub fn load_account_json_cache(
+        &self,
+        bucket: &str,
+        max_age_secs: Option<u64>,
+    ) -> Result<Option<String>, EngineError> {
+        let session = self.session.as_ref().ok_or(EngineError::NotSignedIn)?;
+        let scope = account_vault_key(&session.server.id, &session.user_id);
+        Ok(self.store.load_scoped_json(&scope, bucket, max_age_secs)?)
+    }
+
+    /// Persists a global (server-independent) cached JSON payload under `(scope, bucket)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] if persistence fails.
+    pub fn save_global_json_cache(
+        &mut self,
+        scope: &str,
+        bucket: &str,
+        payload_json: &str,
+    ) -> Result<(), EngineError> {
+        Ok(self.store.save_scoped_json(scope, bucket, payload_json)?)
+    }
+
+    /// Loads a global (server-independent) cached JSON payload under `(scope, bucket)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::Store`] on failure.
+    pub fn load_global_json_cache(
+        &self,
+        scope: &str,
+        bucket: &str,
+        max_age_secs: Option<u64>,
+    ) -> Result<Option<String>, EngineError> {
+        Ok(self.store.load_scoped_json(scope, bucket, max_age_secs)?)
+    }
+
     /// Clears all cached metadata and artwork files while keeping saved accounts and sessions.
     ///
     /// # Errors

@@ -22,12 +22,38 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
 
   async function load(current: PagerQuery, start: number, limit = pageSize) {
     const id = ++run;
+    const lib = source();
     batch(() => {
       state.set("loading");
       error.set(undefined);
     });
+
+    // Stale-while-revalidate: hydrate first page of a library/genre/favorites browse from SQLite.
+    let liveDone = false;
+    if (start === 0 && !current.search?.trim() && lib.cachedItems) {
+      void lib
+        .cachedItems({ ...current, start: 0, limit })
+        .then((cached) => {
+          if (id !== run || liveDone || !cached || cached.items.length === 0) return;
+          seen.clear();
+          const hydrated: MediaItem[] = [];
+          for (const item of cached.items) {
+            if (seen.has(item.id)) continue;
+            seen.add(item.id);
+            hydrated.push(item);
+          }
+          next = hydrated.length;
+          batch(() => {
+            items.set(hydrated);
+            total.set(cached.total);
+          });
+        })
+        .catch(() => {});
+    }
+
     try {
-      const page = await source().items({ ...current, start, limit });
+      const page = await lib.items({ ...current, start, limit });
+      liveDone = true;
       if (id !== run) return;
       next = start + page.items.length;
       const kept = start ? items() : [];
