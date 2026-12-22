@@ -30,11 +30,11 @@
         };
       };
 
-      finshVersion = "0.2.1";
+      finshVersion = "0.2.2";
       finshSources = {
         x86_64-linux = {
           asset = "finsh-${finshVersion}-linux-x86_64.tar.gz";
-          sha256 = "b08ee2bc657d785e84d218b168b6244957fb3af7a390ec47a21531386a336283";
+          sha256 = "44fd1285359f38361af2e67ac1b6a41aa79fad1a70ef0b1a86bb21344436511d";
         };
       };
 
