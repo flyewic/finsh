@@ -72,12 +72,12 @@ test("decode rejects malformed envelopes", () => {
 
 test("an episode's still is its wide picture", () => {
   const item = toItem(wireEpisode, images);
-  expect(item.wideUrl).toBe("primary/ep/p/480");
+  expect(item.wideUrl).toBe("primary/ep/p/300");
   expect(item.seasonNumber).toBe(1);
   expect(item.seriesId).toBe("ser");
   expect(item.overview).toBe("The team trains Helly.");
   expect(item.year).toBeUndefined();
-  expect(toItem({ ...wireEpisode, kind: "series" }, images).wideUrl).toBe("backdrop/ep/b/1280");
+  expect(toItem({ ...wireEpisode, kind: "series" }, images).wideUrl).toBe("backdrop/ep/b/720");
   expect(toItem({ ...wireEpisode, primary_image_tag: null }, images).posterUrl).toBeUndefined();
 });
 

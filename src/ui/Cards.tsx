@@ -90,21 +90,22 @@ function PlayButton(props: { item: MediaItem; class: string }) {
 }
 
 /** 2:3 for movies and shows, square for albums. A mouse over a movie also gets a play button. */
-export function PosterCard(props: { item: MediaItem; onPress: () => void }) {
+export function PosterCard(props: { item: MediaItem; onPress: () => void; hidePlay?: boolean }) {
+  if (props.hidePlay || props.item.kind !== "movie" || !platform.desktop || isTv()) {
+    return <Poster item={props.item} onPress={props.onPress} grouped={false} />;
+  }
   return (
     <View class="group">
-      <Poster item={props.item} onPress={props.onPress} />
-      <If when={props.item.kind === "movie" && platform.desktop && !isTv()}>
-        <PlayButton
-          item={props.item}
-          class="left-2 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
-        />
-      </If>
+      <Poster item={props.item} onPress={props.onPress} grouped />
+      <PlayButton
+        item={props.item}
+        class="left-2 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
+      />
     </View>
   );
 }
 
-function Poster(props: { item: MediaItem; onPress: () => void }) {
+function Poster(props: { item: MediaItem; onPress: () => void; grouped: boolean }) {
   const watched = () => progress(props.item);
   const title = () => cardTitle(props.item);
   return (
@@ -112,7 +113,7 @@ function Poster(props: { item: MediaItem; onPress: () => void }) {
       item={props.item}
       title={title()}
       shape={props.item.kind === "album" ? "square" : "poster"}
-      grouped
+      grouped={props.grouped}
       onPress={props.onPress}
     >
       <If when={!props.item.posterUrl}>

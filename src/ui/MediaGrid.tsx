@@ -18,6 +18,13 @@ export function MediaGrid(props: { pager: Pager; header: JSX.Element; empty: JSX
   };
   const width = signal(initialWidth());
   const columns = computed(() => gridColumns(width()));
+  const estimatedRowHeight = computed(() => {
+    const cols = Math.max(1, columns());
+    const inset = pageInset();
+    const gap = cardGap();
+    const usable = Math.max(120, width() - inset * 2 - gap * (cols - 1));
+    return Math.round((usable / cols) * 1.5 + 48);
+  });
   return (
     <View class="flex-1" style={{ paddingTop: "env(safe-area-inset-top)" }}>
       <List
@@ -26,7 +33,7 @@ export function MediaGrid(props: { pager: Pager; header: JSX.Element; empty: JSX
         each={props.pager.items()}
         keyExtractor={(item) => item.id}
         numColumns={columns()}
-        estimatedItemSize={280}
+        estimatedItemSize={estimatedRowHeight()}
         onLoadMore={props.pager.loadMore}
         onLayout={({ bounds }) => width.set(bounds.size.width)}
         style={{ flex: 1 }}
@@ -58,7 +65,7 @@ export function MediaGrid(props: { pager: Pager; header: JSX.Element; empty: JSX
           </If>
         }
       >
-        {(item) => <PosterCard item={item()} onPress={() => openItem(item())} />}
+        {(item) => <PosterCard item={item()} hidePlay onPress={() => openItem(item())} />}
       </List>
     </View>
   );

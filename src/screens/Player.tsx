@@ -248,14 +248,23 @@ export function Player(props: { request: PlayRequest }) {
     }
   });
 
+  let closing = false;
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
   const close = () => {
+    if (closing) return;
+    closing = true;
+    // Flush muted=true + paused=true to the live GTK4/GStreamer <Video> before unmounting it.
     muted.set(true);
-    playback.stop();
-    rootNav.pop();
+    playback.pauseForClose();
+    closeTimer = setTimeout(() => {
+      playback.stop();
+      rootNav.pop();
+    }, 0);
   };
   const toggleFullScreen = () => window?.setMode(fullScreen() ? "normal" : "fullScreen");
   cleanup(() => {
     disposed = true;
+    clearTimeout(closeTimer);
     clearTimeout(hideTimer);
     clearInterval(countdownTimer);
     if (window && !wasFullScreen && fullScreen()) window.setMode("normal");

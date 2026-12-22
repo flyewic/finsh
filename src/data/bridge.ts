@@ -230,8 +230,9 @@ export interface ImageUrls {
   backdrop(id: string, tag: string, maxWidth: number): string;
 }
 
-const POSTER_WIDTH = 480;
-const WIDE_WIDTH = 1280;
+const POSTER_WIDTH = 300;
+const WIDE_WIDTH = 720;
+const HERO_WIDTH = 1280;
 const AVATAR_WIDTH = 160;
 
 export function toItem(wire: WireItem, images: ImageUrls): MediaItem {
@@ -272,8 +273,13 @@ const toTrack = (wire: WireTrack): Track => ({
 
 const toChapter = (wire: WireChapter): Chapter => ({ name: wire.name, startMs: wire.start_ms });
 
-export const toDetail = (wire: WireDetail, images: ImageUrls): ItemDetail => ({
-  ...toItem(wire.item, images),
+export const toDetail = (wire: WireDetail, images: ImageUrls): ItemDetail => {
+  const base = toItem(wire.item, images);
+  return {
+    ...base,
+    wideUrl: wire.item.backdrop_image_tag
+      ? images.backdrop(wire.item.id, wire.item.backdrop_image_tag, HERO_WIDTH)
+      : base.wideUrl,
   overview: wire.overview ?? undefined,
   tagline: wire.tagline ?? undefined,
   officialRating: wire.official_rating ?? undefined,
@@ -306,7 +312,8 @@ export const toDetail = (wire: WireDetail, images: ImageUrls): ItemDetail => ({
         intervalMs: wire.trickplay.interval_ms,
       }
     : undefined,
-});
+  };
+};
 
 export const toPlan = (wire: WirePlan): PlaybackPlan => ({
   itemId: wire.item_id,

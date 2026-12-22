@@ -64,14 +64,16 @@
       mkFinsh = pkgs:
         let
           srcInfo = finshSources.${pkgs.stdenv.hostPlatform.system};
-          gstPluginPath = pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (with pkgs.gst_all_1; [
+          gstPluginPath = pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" ([
+            pkgs.pipewire
+          ] ++ (with pkgs.gst_all_1; [
             gstreamer
             gst-plugins-base
             gst-plugins-good
             gst-plugins-bad
             gst-plugins-ugly
             gst-libav
-          ]);
+          ]));
         in
         pkgs.stdenv.mkDerivation {
           pname = "finsh";
@@ -202,6 +204,10 @@
           default = pkgs.mkShell {
             packages = with pkgs; [
               nsh
+              cargo
+              rustc
+              rustfmt
+              clippy
               pkg-config
               ffmpeg
               mpv
@@ -210,6 +216,10 @@
               gtk4
               libadwaita
               glib-networking
+              harfbuzz
+              fontconfig
+              vulkan-loader
+              pipewire
               gst_all_1.gstreamer
               gst_all_1.gst-plugins-base
               gst_all_1.gst-plugins-good
@@ -220,14 +230,16 @@
 
             shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules''${GIO_EXTRA_MODULES:+:$GIO_EXTRA_MODULES}"
-              export GST_PLUGIN_SYSTEM_PATH_1_0="${pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (with pkgs.gst_all_1; [
+              export GST_PLUGIN_SYSTEM_PATH_1_0="${pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" ([
+                pkgs.pipewire
+              ] ++ (with pkgs.gst_all_1; [
                 gstreamer
                 gst-plugins-base
                 gst-plugins-good
                 gst-plugins-bad
                 gst-plugins-ugly
                 gst-libav
-              ])}"
+              ]))}"
             '';
           };
         });

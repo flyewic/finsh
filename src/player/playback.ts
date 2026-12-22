@@ -361,6 +361,9 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     caption: computed(() => cueAt(cues(), positionMs())),
 
     retry: () => void open(),
+    pauseForClose() {
+      paused.set(true);
+    },
     stop() {
       disposed = true;
       cueAbort?.abort();
