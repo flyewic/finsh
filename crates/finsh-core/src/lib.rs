@@ -686,10 +686,22 @@ pub struct LinuxGStreamerCaps {
     pub qtdemux: bool,
     /// `matroskademux` (MKV/WebM container demuxer, from `gst-plugins-good`).
     pub matroskademux: bool,
-    /// `avdec_h265` (HEVC software/hardware decoder).
+    /// `avdec_h265` / `vah265dec` (HEVC software/hardware decoder).
     pub hevc: bool,
+    /// `vp9dec` / `avdec_vp9` / `vavp9dec` (VP9 decoder).
+    pub vp9: bool,
+    /// `dav1ddec` / `av1dec` / `vaav1dec` (AV1 decoder).
+    pub av1: bool,
     /// `flacdec` (FLAC audio decoder, from `gst-plugins-good`).
     pub flac: bool,
+    /// `avdec_ac3` / `a52dec` (Dolby Digital AC-3 decoder).
+    pub ac3: bool,
+    /// `avdec_eac3` (Dolby Digital Plus E-AC-3 decoder).
+    pub eac3: bool,
+    /// `avdec_dca` / `dtsdec` (DTS audio decoder).
+    pub dts: bool,
+    /// `avdec_truehd` (Dolby TrueHD decoder, from `gst-libav`).
+    pub truehd: bool,
 }
 
 impl DeviceProfile {
@@ -714,9 +726,27 @@ impl DeviceProfile {
         if caps.hevc {
             video_codecs.push("hevc".to_owned());
         }
+        if caps.vp9 {
+            video_codecs.push("vp9".to_owned());
+        }
+        if caps.av1 {
+            video_codecs.push("av1".to_owned());
+        }
         let mut audio_codecs = vec!["aac".to_owned(), "mp3".to_owned(), "opus".to_owned()];
         if caps.flac {
             audio_codecs.push("flac".to_owned());
+        }
+        if caps.ac3 {
+            audio_codecs.push("ac3".to_owned());
+        }
+        if caps.eac3 {
+            audio_codecs.push("eac3".to_owned());
+        }
+        if caps.dts {
+            audio_codecs.push("dts".to_owned());
+        }
+        if caps.truehd {
+            audio_codecs.push("truehd".to_owned());
         }
         Self {
             name: "Finsh Linux".to_owned(),
@@ -1571,5 +1601,35 @@ mod tests {
         assert_eq!(clamp_score_0_100(f32::NAN), None);
         assert_eq!(clamp_score_0_100(f32::INFINITY), None);
         assert_eq!(clamp_score_0_100(f32::NEG_INFINITY), None);
+    }
+
+    #[test]
+    fn linux_device_profile_advertises_probed_4k_and_surround_codecs() {
+        let profile = DeviceProfile::for_linux(LinuxGStreamerCaps {
+            qtdemux: true,
+            matroskademux: true,
+            hevc: true,
+            vp9: true,
+            av1: true,
+            flac: true,
+            ac3: true,
+            eac3: true,
+            dts: true,
+            truehd: true,
+        });
+        assert!(profile.direct_play_containers.contains(&"mp4".to_owned()));
+        assert!(profile.direct_play_containers.contains(&"mkv".to_owned()));
+        for codec in ["h264", "hevc", "vp9", "av1"] {
+            assert!(
+                profile.video_codecs.iter().any(|c| c == codec),
+                "missing video codec {codec}"
+            );
+        }
+        for codec in ["aac", "mp3", "opus", "flac", "ac3", "eac3", "dts", "truehd"] {
+            assert!(
+                profile.audio_codecs.iter().any(|c| c == codec),
+                "missing audio codec {codec}"
+            );
+        }
     }
 }

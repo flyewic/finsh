@@ -531,6 +531,7 @@ mod tests {
                     matroskademux: true,
                     hevc: true,
                     flac: true,
+                    ..Default::default()
                 }),
                 start_position_ms: 0,
                 audio_stream_index: None,

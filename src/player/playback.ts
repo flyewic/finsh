@@ -25,6 +25,8 @@ const isImage = (track: Track | undefined) => !!track && IMAGE_CODECS.has(track.
 const QUALITY_KEY = "finsh.quality";
 export const QUALITY_OPTIONS: { value: number; title: string }[] = [
   { value: 0, title: "Auto (Original)" },
+  { value: 120_000_000, title: "4K · 120 Mbps" },
+  { value: 80_000_000, title: "4K · 80 Mbps" },
   { value: 40_000_000, title: "4K · 40 Mbps" },
   { value: 20_000_000, title: "1080p · 20 Mbps" },
   { value: 10_000_000, title: "1080p · 10 Mbps" },
