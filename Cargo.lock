@@ -512,7 +512,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "finsh-api"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "finsh-core",
  "serde",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "finsh-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "serde",
  "thiserror",
@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "finsh-engine"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "finsh-api",
  "finsh-core",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "finsh-mock"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "finsh-core",
  "png",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "finsh-mock-cli"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "finsh-mock",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "finsh-native"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "finsh-core",
  "finsh-engine",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "finsh-player"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "finsh-core",
  "serde",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "finsh-ratings"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "finsh-core",
  "serde",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "finsh-seerr"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "finsh-core",
  "serde",
@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "finsh-store"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "finsh-core",
  "rusqlite",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "finsh-vault"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -2229,7 +2229,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "cargo_metadata",
