@@ -28,8 +28,13 @@ export function persistedSignal<T>(
       () => null,
     ).then((result) => {
       if (dirty || !result.ok) return;
-      const parsed = Opt.andThen(Opt.fromNullable(result.value), (raw) => Opt.fromNullable(parse(raw)));
-      if (parsed.some) value.set(parsed.value);
+      const stored = Opt.fromNullable(result.value);
+      if (!stored.some) return;
+      const parsed = Res.tryCatch(
+        () => parse(stored.value),
+        () => undefined,
+      );
+      if (parsed.ok && parsed.value !== undefined) value.set(parsed.value);
     });
     return hydration;
   };
