@@ -14,7 +14,7 @@ export function Artwork(props: { art: Art; url?: string; class?: string; style?:
           ? props.style
           : {
               ...props.style,
-              backgroundImage: `radial-gradient(circle at ${props.art.x}% ${props.art.y}%, ${props.art.glow}, ${props.art.glow}00 60%), linear-gradient(160deg, ${props.art.base}, #121214)`,
+              backgroundImage: `radial-gradient(circle at ${props.art.x}% ${props.art.y}%, ${props.art.glow}, ${props.art.glow}00 60%), linear-gradient(160deg, ${props.art.base}, #0d0d0f)`,
             }
       }
     >
