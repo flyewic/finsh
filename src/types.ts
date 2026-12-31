@@ -54,6 +54,7 @@ export interface Track {
   language?: string;
   codec: string;
   isDefault: boolean;
+  isExternal?: boolean;
 }
 
 /** Someone who can sign in on a server, as its sign-in page lists them. */
@@ -198,6 +199,9 @@ export interface PlaybackPlan {
   subtitleTracks: Track[];
   /** Often empty: servers may only list chapters on the item. */
   chapters: Chapter[];
+  sourceWidth?: number;
+  sourceHeight?: number;
+  sourceBitrateBps?: number;
 }
 
 export interface PlaybackReport {

@@ -3,7 +3,7 @@ import { FinshMeta, type FinshSession } from "finsh-native";
 import { call, decode, decodeResult } from "../data/bridge";
 import { persistedSignal } from "../data/persisted";
 
-export type PlayerBackendChoice = "system" | "external_mpv";
+export type PlayerBackendChoice = "system" | "embedded_mpv" | "external_mpv";
 
 export interface ExternalMpvStatus {
   active: boolean;
@@ -16,22 +16,38 @@ export interface ExternalMpvStatus {
 
 const BACKEND_KEY = "finsh.playerBackend";
 
-const choice = persistedSignal<PlayerBackendChoice>(BACKEND_KEY, "system", (saved) => {
-  if (saved === "system" || saved === "auto") return "system";
+/** Whether the host machine can embed `libmpv` directly in a native GL surface. */
+export const embeddedMpvAvailable = (): boolean =>
+  platform.os === "linux" && FinshMeta.embeddedMpvAvailable();
+
+/** Whether the host machine has the `mpv` CLI available on `PATH`. */
+export const externalMpvAvailable = (): boolean => platform.desktop && FinshMeta.externalMpvAvailable();
+
+const defaultBackend = (): PlayerBackendChoice => (embeddedMpvAvailable() ? "embedded_mpv" : "system");
+
+const choice = persistedSignal<PlayerBackendChoice>(BACKEND_KEY, defaultBackend(), (saved) => {
+  if (saved === "system") return "system";
+  if (saved === "auto") return defaultBackend();
+  if (saved === "embedded_mpv") return "embedded_mpv";
   if (saved === "external_mpv" || saved === "mpv") return "external_mpv";
   return undefined;
 });
 void choice.load();
 
-/** Whether the host machine has the `mpv` CLI available on `PATH`. */
-export const externalMpvAvailable = (): boolean => platform.desktop && FinshMeta.externalMpvAvailable();
-
-export const playerBackendChoice = (): PlayerBackendChoice => choice();
+export const playerBackendChoice = (): PlayerBackendChoice => {
+  const saved = choice();
+  if (saved === "embedded_mpv" && !embeddedMpvAvailable()) return "system";
+  if (saved === "external_mpv" && !externalMpvAvailable()) return defaultBackend();
+  return saved;
+};
 
 export const setPlayerBackendChoice = (next: PlayerBackendChoice) => choice.set(next);
 
+/** Whether playback should render through the in-process `libmpv` GL surface. */
+export const useEmbeddedMpv = (): boolean => embeddedMpvAvailable() && playerBackendChoice() === "embedded_mpv";
+
 /** Whether playback should launch out-of-process `mpv` with JSON-IPC tracking. */
-export const useExternalMpv = (): boolean => externalMpvAvailable() && choice() === "external_mpv";
+export const useExternalMpv = (): boolean => externalMpvAvailable() && playerBackendChoice() === "external_mpv";
 
 interface WireExternalMpvStatus {
   active: boolean;

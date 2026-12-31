@@ -1,7 +1,7 @@
 // The one place that knows the bridge's wire format: JSON envelopes of snake_case structs.
 import { platform } from "nsh";
 import type { FinshSession } from "finsh-native";
-import { useExternalMpv } from "../player/backend";
+import { useEmbeddedMpv, useExternalMpv } from "../player/backend";
 import { err, ok, type Result } from "../std";
 import * as Res from "../std/result";
 import type {
@@ -269,6 +269,7 @@ const toTrack = (wire: WireTrack): Track => ({
   language: wire.language ?? undefined,
   codec: wire.codec,
   isDefault: wire.is_default,
+  isExternal: wire.is_external,
 });
 
 const toChapter = (wire: ChapterInfo): Chapter => ({ name: wire.name, startMs: wire.start_ms });
@@ -325,6 +326,9 @@ export const toPlan = (wire: WirePlan): PlaybackPlan => ({
   audioTracks: wire.audio_tracks.map(toTrack),
   subtitleTracks: wire.subtitle_tracks.map(toTrack),
   chapters: wire.chapters.map(toChapter),
+  sourceWidth: wire.source_width ?? undefined,
+  sourceHeight: wire.source_height ?? undefined,
+  sourceBitrateBps: wire.source_bitrate_bps ?? undefined,
 });
 
 const DATABASES: { key: string; label: string; url: (kind: MediaKind, id: string) => string | undefined }[] = [
@@ -538,7 +542,7 @@ export function liveSource(session: FinshSession): Source {
         await call<WirePlan>(
           session.resolvePlaybackWithBitrateJson(
             id,
-            useExternalMpv() ? "mpv" : platform.os,
+            useExternalMpv() || useEmbeddedMpv() ? "mpv" : platform.os,
             startMs,
             audioIndex,
             burnIn ?? NO_SUBTITLES,

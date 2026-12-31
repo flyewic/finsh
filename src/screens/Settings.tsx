@@ -5,6 +5,7 @@ import { formatBytes, host, plural } from "../format";
 import { adminCapabilities, disconnectSeerr, isAdmin, savedRatingKeys, seerrUser } from "../integrations";
 import { chooseLayout, layoutChoice, layoutChoices, scale } from "../layout";
 import {
+  embeddedMpvAvailable,
   externalMpvAvailable,
   playerBackendChoice,
   setPlayerBackendChoice,
@@ -20,10 +21,12 @@ import { Notice } from "../ui/Notice";
 import { OptionSwitch } from "../ui/OptionSwitch";
 import { Page } from "../ui/Page";
 
-const VIDEO_ENGINE_OPTIONS: { value: PlayerBackendChoice; label: string }[] = [
-  { value: "system", label: "Built-in" },
-  { value: "external_mpv", label: "External mpv" },
-];
+const videoEngineOptions = (): { value: PlayerBackendChoice; label: string }[] => {
+  const options: { value: PlayerBackendChoice; label: string }[] = [{ value: "system", label: "Built-in" }];
+  if (embeddedMpvAvailable()) options.push({ value: "embedded_mpv", label: "Embedded mpv" });
+  if (externalMpvAvailable()) options.push({ value: "external_mpv", label: "External mpv" });
+  return options;
+};
 
 function Service(props: { label: string; value: string; children?: JSX.Element }) {
   return (
@@ -130,15 +133,15 @@ export function Settings() {
             <KeyValueRow
               label="Video Engine"
               detail={
-                externalMpvAvailable()
-                  ? "Built-in hardware video or external mpv window with IPC progress sync"
-                  : "Using built-in hardware video player (install mpv for external direct-play)"
+                embeddedMpvAvailable() || externalMpvAvailable()
+                  ? "Built-in video, embedded libmpv OpenGL surface, or external mpv window"
+                  : "Using built-in hardware video player (install libmpv or mpv for direct-play)"
               }
             >
-              <If when={externalMpvAvailable()}>
+              <If when={embeddedMpvAvailable() || externalMpvAvailable()}>
                 <OptionSwitch<PlayerBackendChoice>
                   label="Video Engine"
-                  options={VIDEO_ENGINE_OPTIONS}
+                  options={videoEngineOptions()}
                   value={playerBackendChoice()}
                   onChange={setPlayerBackendChoice}
                 />

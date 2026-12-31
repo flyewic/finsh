@@ -605,6 +605,9 @@ pub struct TrackInfo {
     pub codec: String,
     /// Whether this track is marked default by the container.
     pub is_default: bool,
+    /// Whether this track is an external sidecar file (not muxed inside the container).
+    #[serde(default)]
+    pub is_external: bool,
 }
 
 /// High-level playback transport state.
@@ -673,6 +676,10 @@ pub struct DeviceProfile {
     /// receive a stream-copied HLS remux without text tracks.
     #[serde(default)]
     pub strip_embedded_subtitles: bool,
+    /// When `true`, the player renders embedded container subtitles (e.g. `libmpv`)
+    /// so `SubtitleProfiles` may advertise `method: "Embed"`.
+    #[serde(default)]
+    pub supports_embedded_subtitles: bool,
 }
 
 /// Probed GStreamer demuxer and decoder capabilities on Linux.
@@ -762,6 +769,7 @@ impl DeviceProfile {
             ],
             max_bitrate_bps: None,
             strip_embedded_subtitles: true,
+            supports_embedded_subtitles: false,
         }
     }
 
@@ -781,6 +789,7 @@ impl DeviceProfile {
             ],
             max_bitrate_bps: None,
             strip_embedded_subtitles: false,
+            supports_embedded_subtitles: false,
         }
     }
 
@@ -795,6 +804,7 @@ impl DeviceProfile {
                 subtitle_formats: vec!["vtt".to_owned()],
                 max_bitrate_bps: Some(40_000_000),
                 strip_embedded_subtitles: false,
+                supports_embedded_subtitles: false,
             },
             "mpv" => Self {
                 name: "Finsh mpv".to_owned(),
@@ -826,12 +836,17 @@ impl DeviceProfile {
                     "ass".to_owned(),
                     "ssa".to_owned(),
                     "srt".to_owned(),
+                    "subrip".to_owned(),
                     "vtt".to_owned(),
                     "pgssub".to_owned(),
+                    "pgs".to_owned(),
                     "dvdsub".to_owned(),
+                    "dvbsub".to_owned(),
+                    "vobsub".to_owned(),
                 ],
                 max_bitrate_bps: None,
                 strip_embedded_subtitles: false,
+                supports_embedded_subtitles: true,
             },
             "ios" | "macos" => Self {
                 name: format!("Finsh {platform}"),
@@ -847,6 +862,7 @@ impl DeviceProfile {
                 subtitle_formats: vec!["vtt".to_owned(), "srt".to_owned()],
                 max_bitrate_bps: None,
                 strip_embedded_subtitles: false,
+                supports_embedded_subtitles: false,
             },
             _ => Self::baseline(format!("Finsh {platform}")),
         }
@@ -1364,6 +1380,16 @@ pub struct PlaybackPlan {
     pub subtitle_tracks: Vec<TrackInfo>,
     /// Chapter markers, if available.
     pub chapters: Vec<ChapterInfo>,
+    /// Source video width in pixels, if reported by Jellyfin.
+    #[serde(default)]
+    pub source_width: Option<u32>,
+    /// Source video height in pixels, if reported by Jellyfin.
+    #[serde(default)]
+    pub source_height: Option<u32>,
+    /// Source media bitrate in bits per second, if reported by Jellyfin.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "number | null"))]
+    pub source_bitrate_bps: Option<u64>,
 }
 
 fn redact_url_query(url: &str) -> Cow<'_, str> {
@@ -1385,6 +1411,9 @@ impl std::fmt::Debug for PlaybackPlan {
             .field("audio_tracks", &self.audio_tracks)
             .field("subtitle_tracks", &self.subtitle_tracks)
             .field("chapters", &self.chapters)
+            .field("source_width", &self.source_width)
+            .field("source_height", &self.source_height)
+            .field("source_bitrate_bps", &self.source_bitrate_bps)
             .finish()
     }
 }
@@ -1587,6 +1616,9 @@ mod tests {
             audio_tracks: vec![],
             subtitle_tracks: vec![],
             chapters: vec![],
+            source_width: None,
+            source_height: None,
+            source_bitrate_bps: None,
         };
         let plan_dbg = format!("{plan:?}");
         assert!(!plan_dbg.contains("secret-tok"));
