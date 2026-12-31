@@ -173,6 +173,7 @@ pub struct Engine<A, S, V, P> {
     vault: V,
     player: P,
     session: Option<SessionSummary>,
+    cache_epoch: u64,
     #[cfg(not(target_arch = "wasm32"))]
     seerr: Option<HttpSeerrClient>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -372,6 +373,7 @@ where
             vault,
             player,
             session: None,
+            cache_epoch: 0,
             #[cfg(not(target_arch = "wasm32"))]
             seerr: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -382,6 +384,12 @@ where
     /// Returns the currently active authenticated session, if any.
     pub fn session(&self) -> Option<&SessionSummary> {
         self.session.as_ref()
+    }
+
+    /// Monotonic counter bumped on cache clears and optimistic user-data writes
+    /// so delayed background page-cache writes can skip stale snapshots.
+    pub const fn cache_epoch(&self) -> u64 {
+        self.cache_epoch
     }
 
     /// Returns the active session's Jellyfin access token from the vault, if signed in.
@@ -820,6 +828,7 @@ where
             .as_ref()
             .is_some_and(|s| s.server.id == *server_id && s.user_id == *user_id);
         if matches {
+            self.cache_epoch = self.cache_epoch.wrapping_add(1);
             self.store
                 .update_cached_user_data(server_id, user_id, item_id, patch)?;
         }
@@ -907,6 +916,7 @@ where
     ///
     /// Returns [`EngineError::Store`] if deletion fails.
     pub fn clear_cache(&mut self) -> Result<(), EngineError> {
+        self.cache_epoch = self.cache_epoch.wrapping_add(1);
         Ok(self.store.clear_all_caches()?)
     }
 

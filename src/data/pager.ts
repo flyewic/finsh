@@ -1,4 +1,4 @@
-import { batch, effect, signal, untracked } from "nsh";
+import { batch, effect, type ReadonlyListSource, signal, untracked } from "nsh";
 import { dataVersion, source } from "../store";
 import type { ItemQuery, MediaItem } from "../types";
 
@@ -6,12 +6,57 @@ const PAGE_SIZE = 60;
 
 export type PagerQuery = Omit<ItemQuery, "start" | "limit">;
 
+let nextSourceId = 0;
+
+/** Immutable list snapshot so NSH `<List>` can append pages in O(1) without scanning all keys. */
+class PagerListSource implements ReadonlyListSource<MediaItem> {
+  readonly length: number;
+  private readonly id = ++nextSourceId;
+  constructor(
+    private readonly data: readonly MediaItem[],
+    private readonly appendedFromId?: number,
+  ) {
+    this.length = data.length;
+  }
+  get snapshotId(): number {
+    return this.id;
+  }
+  at(index: number): MediaItem {
+    return this.data[index]!;
+  }
+  spliceFrom(
+    previous: readonly MediaItem[] | ReadonlyListSource<MediaItem>,
+  ): readonly [at: number, removed: number, inserted: number] | undefined {
+    if (
+      this.appendedFromId !== undefined &&
+      previous instanceof PagerListSource &&
+      previous.id === this.appendedFromId
+    ) {
+      return [previous.length, 0, this.length - previous.length];
+    }
+    return undefined;
+  }
+}
+
+export interface Pager {
+  items: () => MediaItem[];
+  listSource?: () => ReadonlyListSource<MediaItem>;
+  total: () => number;
+  loading: () => boolean;
+  /** The first page of the first query is still on its way. */
+  starting: () => boolean;
+  error: () => unknown;
+  loadMore: () => void;
+  retry: () => void;
+}
+
 /**
  * Pages of a library or a search, loaded as the user scrolls. A new query keeps
  * the old items until its first page arrives. Answers to an older query are dropped.
  */
-export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE) {
+export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE): Pager {
   const items = signal<MediaItem[]>([]);
+  const listSource = signal<PagerListSource>(new PagerListSource([]));
   const total = signal(0);
   const state = signal<"idle" | "loading" | "ready">("idle");
   const error = signal<unknown>(undefined);
@@ -19,6 +64,19 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
   let run = 0;
   const seen = new Set<string>();
   let version = untracked(dataVersion);
+
+  const replaceItems = (nextItems: MediaItem[]) => {
+    items.set(nextItems);
+    listSource.set(new PagerListSource(nextItems));
+  };
+
+  const appendItems = (kept: MediaItem[], added: MediaItem[]) => {
+    if (added.length === 0) return;
+    const nextItems = [...kept, ...added];
+    const prevSourceId = untracked(listSource).snapshotId;
+    items.set(nextItems);
+    listSource.set(new PagerListSource(nextItems, prevSourceId));
+  };
 
   async function load(current: PagerQuery, start: number, limit = pageSize) {
     const id = ++run;
@@ -44,7 +102,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
           }
           next = hydrated.length;
           batch(() => {
-            items.set(hydrated);
+            replaceItems(hydrated);
             total.set(cached.total);
           });
         })
@@ -66,7 +124,8 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
       }
       batch(() => {
         // A library that changed between pages can repeat an item.
-        items.set(kept.length ? [...kept, ...added] : added);
+        if (kept.length) appendItems(kept, added);
+        else replaceItems(added);
         total.set(page.items.length ? page.total : next);
         state.set("ready");
       });
@@ -74,7 +133,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
       if (id !== run) return;
       batch(() => {
         // Items of another query would contradict the filters on screen.
-        if (!start) items.set([]);
+        if (!start) replaceItems([]);
         error.set(cause);
         state.set("ready");
       });
@@ -94,7 +153,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
       run++;
       seen.clear();
       batch(() => {
-        items.set([]);
+        replaceItems([]);
         total.set(0);
         error.set(undefined);
         state.set("idle");
@@ -104,6 +163,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
 
   return {
     items: () => items(),
+    listSource: () => listSource(),
     total: () => total(),
     loading: () => state() === "loading",
     /** The first page of the first query is still on its way. */
@@ -119,4 +179,3 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
     },
   };
 }
-export type Pager = ReturnType<typeof createPager>;

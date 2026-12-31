@@ -1,4 +1,6 @@
-import { type JSX, platform, Text, View } from "nsh";
+import { type JSX, platform, Text, View, type ViewRef, type ViewStyle } from "nsh";
+import { Button as BaseButton } from "nsh/base";
+import { useFocusStop } from "../focus";
 import { play } from "../store";
 import { cardSubtitle, cardTitle, percent, runtime } from "../format";
 import { isTv } from "../layout";
@@ -11,6 +13,12 @@ import { ProgressBar } from "./ProgressBar";
 import { Press } from "./Press";
 
 const progress = (item: MediaItem) => percent(item.resumeMs, item.runtimeMs);
+const ASPECT_STYLE: Record<CardShape, ViewStyle> = {
+  poster: { aspectRatio: ASPECT.poster },
+  wide: { aspectRatio: ASPECT.wide },
+  square: { aspectRatio: ASPECT.square },
+  person: { aspectRatio: ASPECT.person },
+};
 
 /** Artwork with two lines under it. The whole card is one button. */
 export function CardFrame(props: {
@@ -25,13 +33,15 @@ export function CardFrame(props: {
   grouped?: boolean;
   children?: JSX.Element;
 }) {
+  const stop = useFocusStop();
   return (
-    <Press
+    <BaseButton
       accessibilityLabel={props.accessibilityLabel}
       onPress={props.onPress}
-      class={`${props.grouped ? "" : "group "}gap-2 rounded-lg ${focusRing} ${isTv() ? focusLift : ""}`}
+      ref={(ref: { node: ViewRef } | ViewRef) => stop(ref)}
+      class={`cursor-pointer ${props.grouped ? "" : "group "}gap-2 rounded-lg ${focusRing} ${isTv() ? focusLift : ""}`}
     >
-      <View style={{ aspectRatio: ASPECT[props.shape] }}>
+      <View style={ASPECT_STYLE[props.shape]}>
         <Artwork
           art={props.art}
           url={props.url}
@@ -44,7 +54,7 @@ export function CardFrame(props: {
         <Text class="truncate text-sm font-medium text-foreground-strong">{props.title}</Text>
         <Text class="truncate text-xs text-muted-foreground">{props.subtitle}</Text>
       </View>
-    </Press>
+    </BaseButton>
   );
 }
 
@@ -91,16 +101,18 @@ function PlayButton(props: { item: MediaItem; class: string }) {
 
 /** 2:3 for movies and shows, square for albums. A mouse over a movie also gets a play button. */
 export function PosterCard(props: { item: MediaItem; onPress: () => void; hidePlay?: boolean }) {
-  if (props.hidePlay || props.item.kind !== "movie" || !platform.desktop || isTv()) {
+  if (props.hidePlay || !platform.desktop) {
     return <Poster item={props.item} onPress={props.onPress} grouped={false} />;
   }
   return (
     <View class="group">
       <Poster item={props.item} onPress={props.onPress} grouped />
-      <PlayButton
-        item={props.item}
-        class="left-2 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
-      />
+      <If when={props.item.kind === "movie" && !isTv()}>
+        <PlayButton
+          item={props.item}
+          class="left-2 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
+        />
+      </If>
     </View>
   );
 }

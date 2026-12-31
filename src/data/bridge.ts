@@ -404,11 +404,27 @@ const PERSON_LIMIT = 100;
 const SERVER_DEFAULT = -1;
 const NO_SUBTITLES = -2;
 
+/** Builds a deterministic Jellyfin image URL without an FFI round-trip per item. */
+const imageUrl = (base: string, id: string, kind: "Primary" | "Backdrop/0", tag: string, maxWidth: number) => {
+  if (!base) return "";
+  let url = `${base}/Items/${encodeURIComponent(id)}/Images/${kind}`;
+  let hasQuery = false;
+  if (tag) {
+    url += `?tag=${encodeURIComponent(tag)}`;
+    hasQuery = true;
+  }
+  if (maxWidth > 0) {
+    url += `${hasQuery ? "&" : "?"}maxWidth=${maxWidth}`;
+  }
+  return url;
+};
+
 /** The server's data through `session`, which must be signed in. */
 export function liveSource(session: FinshSession): Source {
+  const baseUrl = session.serverUrl.replace(/\/+$/, "");
   const images: ImageUrls = {
-    primary: (id, tag, width) => session.primaryImageUrl(id, tag, width),
-    backdrop: (id, tag, width) => session.backdropImageUrl(id, tag, width),
+    primary: (id, tag, width) => imageUrl(baseUrl, id, "Primary", tag, width),
+    backdrop: (id, tag, width) => imageUrl(baseUrl, id, "Backdrop/0", tag, width),
   };
   const item = (wire: WireItem) => toItem(wire, images);
 
