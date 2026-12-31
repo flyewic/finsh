@@ -23,4 +23,8 @@ codec: string,
 /**
  * Whether this track is marked default by the container.
  */
-is_default: boolean, };
+is_default: boolean, 
+/**
+ * Whether this track is an external sidecar file (not muxed inside the container).
+ */
+is_external: boolean, };

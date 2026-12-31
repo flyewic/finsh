@@ -605,6 +605,9 @@ pub struct TrackInfo {
     pub codec: String,
     /// Whether this track is marked default by the container.
     pub is_default: bool,
+    /// Whether this track is an external sidecar file (not muxed inside the container).
+    #[serde(default)]
+    pub is_external: bool,
 }
 
 /// High-level playback transport state.
@@ -673,6 +676,10 @@ pub struct DeviceProfile {
     /// receive a stream-copied HLS remux without text tracks.
     #[serde(default)]
     pub strip_embedded_subtitles: bool,
+    /// When `true`, the player renders embedded container subtitles (e.g. `libmpv`)
+    /// so `SubtitleProfiles` may advertise `method: "Embed"`.
+    #[serde(default)]
+    pub supports_embedded_subtitles: bool,
 }
 
 /// Probed GStreamer demuxer and decoder capabilities on Linux.
@@ -686,10 +693,22 @@ pub struct LinuxGStreamerCaps {
     pub qtdemux: bool,
     /// `matroskademux` (MKV/WebM container demuxer, from `gst-plugins-good`).
     pub matroskademux: bool,
-    /// `avdec_h265` (HEVC software/hardware decoder).
+    /// `avdec_h265` / `vah265dec` (HEVC software/hardware decoder).
     pub hevc: bool,
+    /// `vp9dec` / `avdec_vp9` / `vavp9dec` (VP9 decoder).
+    pub vp9: bool,
+    /// `dav1ddec` / `av1dec` / `vaav1dec` (AV1 decoder).
+    pub av1: bool,
     /// `flacdec` (FLAC audio decoder, from `gst-plugins-good`).
     pub flac: bool,
+    /// `avdec_ac3` / `a52dec` (Dolby Digital AC-3 decoder).
+    pub ac3: bool,
+    /// `avdec_eac3` (Dolby Digital Plus E-AC-3 decoder).
+    pub eac3: bool,
+    /// `avdec_dca` / `dtsdec` (DTS audio decoder).
+    pub dts: bool,
+    /// `avdec_truehd` (Dolby TrueHD decoder, from `gst-libav`).
+    pub truehd: bool,
 }
 
 impl DeviceProfile {
@@ -714,9 +733,27 @@ impl DeviceProfile {
         if caps.hevc {
             video_codecs.push("hevc".to_owned());
         }
+        if caps.vp9 {
+            video_codecs.push("vp9".to_owned());
+        }
+        if caps.av1 {
+            video_codecs.push("av1".to_owned());
+        }
         let mut audio_codecs = vec!["aac".to_owned(), "mp3".to_owned(), "opus".to_owned()];
         if caps.flac {
             audio_codecs.push("flac".to_owned());
+        }
+        if caps.ac3 {
+            audio_codecs.push("ac3".to_owned());
+        }
+        if caps.eac3 {
+            audio_codecs.push("eac3".to_owned());
+        }
+        if caps.dts {
+            audio_codecs.push("dts".to_owned());
+        }
+        if caps.truehd {
+            audio_codecs.push("truehd".to_owned());
         }
         Self {
             name: "Finsh Linux".to_owned(),
@@ -732,6 +769,7 @@ impl DeviceProfile {
             ],
             max_bitrate_bps: None,
             strip_embedded_subtitles: true,
+            supports_embedded_subtitles: false,
         }
     }
 
@@ -751,6 +789,7 @@ impl DeviceProfile {
             ],
             max_bitrate_bps: None,
             strip_embedded_subtitles: false,
+            supports_embedded_subtitles: false,
         }
     }
 
@@ -765,6 +804,7 @@ impl DeviceProfile {
                 subtitle_formats: vec!["vtt".to_owned()],
                 max_bitrate_bps: Some(40_000_000),
                 strip_embedded_subtitles: false,
+                supports_embedded_subtitles: false,
             },
             "mpv" => Self {
                 name: "Finsh mpv".to_owned(),
@@ -796,12 +836,17 @@ impl DeviceProfile {
                     "ass".to_owned(),
                     "ssa".to_owned(),
                     "srt".to_owned(),
+                    "subrip".to_owned(),
                     "vtt".to_owned(),
                     "pgssub".to_owned(),
+                    "pgs".to_owned(),
                     "dvdsub".to_owned(),
+                    "dvbsub".to_owned(),
+                    "vobsub".to_owned(),
                 ],
                 max_bitrate_bps: None,
                 strip_embedded_subtitles: false,
+                supports_embedded_subtitles: true,
             },
             "ios" | "macos" => Self {
                 name: format!("Finsh {platform}"),
@@ -817,6 +862,7 @@ impl DeviceProfile {
                 subtitle_formats: vec!["vtt".to_owned(), "srt".to_owned()],
                 max_bitrate_bps: None,
                 strip_embedded_subtitles: false,
+                supports_embedded_subtitles: false,
             },
             _ => Self::baseline(format!("Finsh {platform}")),
         }
@@ -1334,6 +1380,16 @@ pub struct PlaybackPlan {
     pub subtitle_tracks: Vec<TrackInfo>,
     /// Chapter markers, if available.
     pub chapters: Vec<ChapterInfo>,
+    /// Source video width in pixels, if reported by Jellyfin.
+    #[serde(default)]
+    pub source_width: Option<u32>,
+    /// Source video height in pixels, if reported by Jellyfin.
+    #[serde(default)]
+    pub source_height: Option<u32>,
+    /// Source media bitrate in bits per second, if reported by Jellyfin.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "number | null"))]
+    pub source_bitrate_bps: Option<u64>,
 }
 
 fn redact_url_query(url: &str) -> Cow<'_, str> {
@@ -1355,6 +1411,9 @@ impl std::fmt::Debug for PlaybackPlan {
             .field("audio_tracks", &self.audio_tracks)
             .field("subtitle_tracks", &self.subtitle_tracks)
             .field("chapters", &self.chapters)
+            .field("source_width", &self.source_width)
+            .field("source_height", &self.source_height)
+            .field("source_bitrate_bps", &self.source_bitrate_bps)
             .finish()
     }
 }
@@ -1557,6 +1616,9 @@ mod tests {
             audio_tracks: vec![],
             subtitle_tracks: vec![],
             chapters: vec![],
+            source_width: None,
+            source_height: None,
+            source_bitrate_bps: None,
         };
         let plan_dbg = format!("{plan:?}");
         assert!(!plan_dbg.contains("secret-tok"));
@@ -1571,5 +1633,35 @@ mod tests {
         assert_eq!(clamp_score_0_100(f32::NAN), None);
         assert_eq!(clamp_score_0_100(f32::INFINITY), None);
         assert_eq!(clamp_score_0_100(f32::NEG_INFINITY), None);
+    }
+
+    #[test]
+    fn linux_device_profile_advertises_probed_4k_and_surround_codecs() {
+        let profile = DeviceProfile::for_linux(LinuxGStreamerCaps {
+            qtdemux: true,
+            matroskademux: true,
+            hevc: true,
+            vp9: true,
+            av1: true,
+            flac: true,
+            ac3: true,
+            eac3: true,
+            dts: true,
+            truehd: true,
+        });
+        assert!(profile.direct_play_containers.contains(&"mp4".to_owned()));
+        assert!(profile.direct_play_containers.contains(&"mkv".to_owned()));
+        for codec in ["h264", "hevc", "vp9", "av1"] {
+            assert!(
+                profile.video_codecs.iter().any(|c| c == codec),
+                "missing video codec {codec}"
+            );
+        }
+        for codec in ["aac", "mp3", "opus", "flac", "ac3", "eac3", "dts", "truehd"] {
+            assert!(
+                profile.audio_codecs.iter().any(|c| c == codec),
+                "missing audio codec {codec}"
+            );
+        }
     }
 }

@@ -2,9 +2,20 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod external_mpv;
+#[cfg(target_os = "linux")]
+mod mpv_gl;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use external_mpv::{ExternalMpv, ExternalMpvStatus, is_external_mpv_available};
+#[cfg(target_os = "linux")]
+pub use mpv_gl::{MpvGlEvent, MpvGlPlayer, init_mpv_locale, is_embedded_mpv_available};
+
+/// On non-Linux platforms, embedded `libmpv` OpenGL rendering is not yet wired.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn is_embedded_mpv_available() -> bool {
+    false
+}
 
 /// On `wasm32`, out-of-process `mpv` is never available.
 #[cfg(target_arch = "wasm32")]

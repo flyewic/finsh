@@ -333,6 +333,12 @@ pub(crate) struct MediaStreamDto {
     pub(crate) is_default: bool,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub(crate) is_external: bool,
+    #[serde(default)]
+    pub(crate) width: Option<i64>,
+    #[serde(default)]
+    pub(crate) height: Option<i64>,
+    #[serde(default)]
+    pub(crate) bit_rate: Option<i64>,
 }
 
 fn parse_media_streams(streams: Vec<MediaStreamDto>) -> (Vec<TrackInfo>, Vec<TrackInfo>) {
@@ -348,6 +354,7 @@ fn parse_media_streams(streams: Vec<MediaStreamDto>) -> (Vec<TrackInfo>, Vec<Tra
             language: stream.language,
             codec: stream.codec.unwrap_or_else(|| "unknown".to_owned()),
             is_default: stream.is_default,
+            is_external: stream.is_external,
         };
         match stream.stream_type.as_str() {
             "Audio" => audio_tracks.push(track),
@@ -554,6 +561,8 @@ pub(crate) struct DeviceProfileDto {
     pub(crate) name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) max_streaming_bitrate: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) max_static_bitrate: Option<u64>,
     pub(crate) direct_play_profiles: Vec<DirectPlayProfileDto>,
     pub(crate) transcoding_profiles: Vec<TranscodingProfileDto>,
     pub(crate) subtitle_profiles: Vec<SubtitleProfileDto>,
@@ -605,6 +614,10 @@ pub(crate) struct SubtitleProfileDto {
     pub(crate) method: &'static str,
 }
 
+/// Default streaming bitrate ceiling (120 Mbps) sent when Auto/Original is selected
+/// so Jellyfin does not fall back to a 40 Mbps limit and downscale 4K remuxes to 1080p.
+const DEFAULT_MAX_STREAMING_BITRATE: u64 = 120_000_000;
+
 impl DeviceProfileDto {
     pub(crate) fn from_profile(profile: &DeviceProfile, mode: DirectPlayMode) -> Self {
         let video_codecs = profile.video_codecs.join(",");
@@ -613,47 +626,78 @@ impl DeviceProfileDto {
             DirectPlayMode::Allow => vec![DirectPlayProfileDto {
                 container: profile.direct_play_containers.join(","),
                 media_type: "Video",
-                video_codec: video_codecs.clone(),
-                audio_codec: audio_codecs.clone(),
+                video_codec: video_codecs,
+                audio_codec: audio_codecs,
             }],
             DirectPlayMode::RemuxOnly => Vec::new(),
         };
-        let video_codec = if video_codecs.is_empty() {
+        // Restrict MPEG-TS HLS transcoding profiles to codecs compatible with the
+        // MPEG-TS muxer so Jellyfin never attempts to mux vp9/av1/flac/alac/truehd/opus into `.ts`.
+        let ts_video_codecs: Vec<&str> = profile
+            .video_codecs
+            .iter()
+            .map(String::as_str)
+            .filter(|c| matches!(*c, "h264" | "hevc"))
+            .collect();
+        let video_codec = if ts_video_codecs.is_empty() {
             "h264".to_owned()
         } else {
-            video_codecs
+            ts_video_codecs.join(",")
         };
-        let audio_codec = if audio_codecs.is_empty() {
+        let ts_audio_codecs: Vec<&str> = profile
+            .audio_codecs
+            .iter()
+            .map(String::as_str)
+            .filter(|c| matches!(*c, "aac" | "mp3" | "ac3" | "eac3" | "dts"))
+            .collect();
+        let audio_codec = if ts_audio_codecs.is_empty() {
             "aac,mp3".to_owned()
         } else {
-            audio_codecs
+            ts_audio_codecs.join(",")
         };
+        let transcoding_profiles = vec![TranscodingProfileDto {
+            container: "ts",
+            media_type: "Video",
+            video_codec,
+            audio_codec,
+            protocol: "hls",
+            context: "Streaming",
+            max_audio_channels: "8",
+            min_segments: 1,
+            segment_length: 6,
+            break_on_non_key_frames: true,
+            copy_timestamps: true,
+        }];
+        let max_streaming_bitrate = Some(
+            profile
+                .max_bitrate_bps
+                .unwrap_or(DEFAULT_MAX_STREAMING_BITRATE),
+        );
         Self {
             name: profile.name.clone(),
-            max_streaming_bitrate: profile.max_bitrate_bps,
+            max_streaming_bitrate,
+            max_static_bitrate: max_streaming_bitrate,
             direct_play_profiles,
-            transcoding_profiles: vec![TranscodingProfileDto {
-                container: "ts",
-                media_type: "Video",
-                video_codec,
-                audio_codec,
-                protocol: "hls",
-                context: "Streaming",
-                max_audio_channels: "2",
-                min_segments: 1,
-                segment_length: 6,
-                break_on_non_key_frames: true,
-                copy_timestamps: true,
-            }],
+            transcoding_profiles,
             subtitle_profiles: {
-                let mut profiles: Vec<SubtitleProfileDto> = profile
-                    .subtitle_formats
-                    .iter()
-                    .map(|format| SubtitleProfileDto {
-                        format: format.clone(),
-                        method: "External",
-                    })
-                    .collect();
+                let mut profiles = Vec::new();
+                for format in &profile.subtitle_formats {
+                    if profile.supports_embedded_subtitles {
+                        profiles.push(SubtitleProfileDto {
+                            format: format.clone(),
+                            method: "Embed",
+                        });
+                    }
+                    if !matches!(
+                        format.as_str(),
+                        "pgssub" | "pgs" | "dvdsub" | "dvbsub" | "vobsub"
+                    ) {
+                        profiles.push(SubtitleProfileDto {
+                            format: format.clone(),
+                            method: "External",
+                        });
+                    }
+                }
                 for image_fmt in ["pgssub", "pgs", "dvdsub", "dvbsub", "vobsub"] {
                     if !profile.subtitle_formats.iter().any(|f| f == image_fmt) {
                         profiles.push(SubtitleProfileDto {
@@ -683,7 +727,12 @@ impl<'a> PlaybackInfoRequestDto<'a> {
         Self {
             user_id: &user_id.0,
             start_time_ticks: ms_to_ticks(request.start_position_ms),
-            max_streaming_bitrate: request.device_profile.max_bitrate_bps,
+            max_streaming_bitrate: Some(
+                request
+                    .device_profile
+                    .max_bitrate_bps
+                    .unwrap_or(DEFAULT_MAX_STREAMING_BITRATE),
+            ),
             audio_stream_index: request.audio_stream_index,
             subtitle_stream_index,
             auto_open_live_stream: live_stream == LiveStreamMode::AutoOpen,
@@ -707,6 +756,8 @@ pub(crate) struct MediaSourceInfoDto {
     pub(crate) id: String,
     #[serde(default)]
     pub(crate) container: Option<String>,
+    #[serde(default)]
+    pub(crate) bitrate: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_opt_ticks")]
     pub(crate) run_time_ticks: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -814,6 +865,22 @@ impl PlaybackInfoResponseDto {
             (PlayMethod::Transcode, url)
         };
 
+        let positive_u32 =
+            |v: Option<i64>| v.and_then(|n| (n > 0).then(|| u32::try_from(n).ok())?);
+        let positive_u64 =
+            |v: Option<i64>| v.and_then(|n| (n > 0).then(|| u64::try_from(n).ok())?);
+        let (source_width, source_height, video_bitrate) = source
+            .media_streams
+            .iter()
+            .find(|s| s.stream_type == "Video")
+            .map_or((None, None, None), |v| {
+                (
+                    positive_u32(v.width),
+                    positive_u32(v.height),
+                    positive_u64(v.bit_rate),
+                )
+            });
+        let source_bitrate_bps = positive_u64(source.bitrate).or(video_bitrate);
         let (audio_tracks, subtitle_tracks) = parse_media_streams(source.media_streams);
         let resolved_chapters = parse_chapters(source.chapters);
 
@@ -827,6 +894,9 @@ impl PlaybackInfoResponseDto {
             audio_tracks,
             subtitle_tracks,
             chapters: resolved_chapters,
+            source_width,
+            source_height,
+            source_bitrate_bps,
         })
     }
 }
@@ -855,6 +925,7 @@ pub(crate) struct PlaybackReportDto<'a> {
     pub(crate) play_method: &'static str,
     pub(crate) position_ticks: u64,
     pub(crate) is_paused: bool,
+    pub(crate) can_seek: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) audio_stream_index: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -875,6 +946,7 @@ impl<'a> From<&'a PlaybackReport> for PlaybackReportDto<'a> {
             play_method,
             position_ticks: ms_to_ticks(report.position_ms),
             is_paused: report.is_paused,
+            can_seek: true,
             audio_stream_index: report.audio_stream_index,
             subtitle_stream_index: report.subtitle_stream_index,
         }
@@ -1062,5 +1134,66 @@ mod tests {
         assert_eq!(detail.item.resume_ms, 0);
         assert_eq!(detail.chapters.len(), 1);
         assert_eq!(detail.chapters[0].start_ms, 0);
+    }
+
+    #[test]
+    fn playback_info_request_defaults_to_120mbps_and_ts_hls() {
+        let req = PlaybackRequest {
+            item_id: ItemId("mov-4k".to_owned()),
+            device_profile: DeviceProfile::for_linux(finsh_core::LinuxGStreamerCaps {
+                qtdemux: true,
+                matroskademux: true,
+                hevc: true,
+                truehd: true,
+                ..Default::default()
+            }),
+            start_position_ms: 0,
+            audio_stream_index: None,
+            subtitle_selection: SubtitleSelection::Off,
+        };
+        let user_id = UserId("u1".to_owned());
+        let dto = PlaybackInfoRequestDto::from_request(
+            &user_id,
+            &req,
+            DirectPlayMode::Allow,
+            LiveStreamMode::AutoOpen,
+        );
+        assert_eq!(dto.max_streaming_bitrate, Some(120_000_000));
+        assert_eq!(dto.device_profile.max_streaming_bitrate, Some(120_000_000));
+        assert_eq!(dto.device_profile.max_static_bitrate, Some(120_000_000));
+        assert_eq!(dto.device_profile.transcoding_profiles.len(), 1);
+        assert_eq!(dto.device_profile.transcoding_profiles[0].container, "ts");
+        assert_eq!(dto.device_profile.transcoding_profiles[0].protocol, "hls");
+        assert_eq!(
+            dto.device_profile.transcoding_profiles[0].max_audio_channels,
+            "8"
+        );
+    }
+
+    #[test]
+    fn playback_info_request_respects_explicit_bitrate_cap() {
+        let mut profile = DeviceProfile::for_linux(finsh_core::LinuxGStreamerCaps {
+            qtdemux: false,
+            matroskademux: true,
+            ..Default::default()
+        });
+        profile.max_bitrate_bps = Some(20_000_000);
+        let req = PlaybackRequest {
+            item_id: ItemId("mov-1".to_owned()),
+            device_profile: profile,
+            start_position_ms: 0,
+            audio_stream_index: None,
+            subtitle_selection: SubtitleSelection::Off,
+        };
+        let user_id = UserId("u1".to_owned());
+        let dto = PlaybackInfoRequestDto::from_request(
+            &user_id,
+            &req,
+            DirectPlayMode::Allow,
+            LiveStreamMode::AutoOpen,
+        );
+        assert_eq!(dto.max_streaming_bitrate, Some(20_000_000));
+        assert_eq!(dto.device_profile.transcoding_profiles.len(), 1);
+        assert_eq!(dto.device_profile.transcoding_profiles[0].container, "ts");
     }
 }

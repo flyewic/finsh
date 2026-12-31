@@ -110,6 +110,9 @@ test("reports carry whole milliseconds in the bridge's field names", () => {
     audio_tracks: [],
     subtitle_tracks: [],
     chapters: [{ name: "Opening", start_ms: 0 }],
+    source_width: null,
+    source_height: null,
+    source_bitrate_bps: null,
   });
   const report = { plan, positionMs: 1234.56, isPaused: true, audioIndex: 1, subtitleIndex: null };
   expect(JSON.parse(reportJson(report))).toEqual({

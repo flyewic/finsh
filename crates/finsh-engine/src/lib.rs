@@ -2099,6 +2099,9 @@ mod tests {
                 audio_tracks: vec![],
                 subtitle_tracks: vec![],
                 chapters: vec![],
+                source_width: None,
+                source_height: None,
+                source_bitrate_bps: None,
             })
         }
 

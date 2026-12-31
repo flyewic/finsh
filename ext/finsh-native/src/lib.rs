@@ -23,6 +23,8 @@ use finsh_engine::{
 use nsh_core::prelude::*;
 
 mod bridge;
+#[cfg(target_os = "linux")]
+mod mpv_view;
 
 #[cfg(target_arch = "wasm32")]
 use bridge::WASM_UNAVAILABLE;
@@ -42,6 +44,16 @@ fn native(registry: &mut Registry) {
     registry.module::<FinshMeta>().class::<FinshSession>();
 }
 
+/// Registers Finsh's Linux native GTK 4 components (embedded `libmpv` OpenGL surface).
+#[native_components(linux)]
+fn linux_components(components: &nsh_platform_linux::Components) {
+    finsh_player::init_mpv_locale();
+    components.register(
+        "finsh/mpv",
+        std::rc::Rc::new(|cx| Box::new(mpv_view::MpvGlComponent::new(cx))),
+    );
+}
+
 /// Pure metadata and validation helpers exposed to TSX.
 #[derive(Debug)]
 #[module]
@@ -52,6 +64,11 @@ impl FinshMeta {
     /// Returns the crate version of `finsh-native`.
     pub fn version() -> String {
         env!("CARGO_PKG_VERSION").to_owned()
+    }
+
+    /// Returns `true` when embedded `libmpv` OpenGL playback is available on this host.
+    pub fn embedded_mpv_available() -> bool {
+        finsh_player::is_embedded_mpv_available()
     }
 
     /// Normalizes a Jellyfin server URL or returns an empty string if invalid.

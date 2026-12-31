@@ -490,7 +490,13 @@ fn linux_gstreamer_caps() -> LinuxGStreamerCaps {
             qtdemux: has("qtdemux"),
             matroskademux: has("matroskademux"),
             hevc: has("avdec_h265") || has("vah265dec"),
+            vp9: has("vp9dec") || has("avdec_vp9") || has("vavp9dec"),
+            av1: has("dav1ddec") || has("av1dec") || has("vaav1dec"),
             flac: has("flacdec"),
+            ac3: has("avdec_ac3") || has("a52dec"),
+            eac3: has("avdec_eac3"),
+            dts: has("avdec_dca") || has("dtsdec"),
+            truehd: has("avdec_truehd"),
         }
     })
 }

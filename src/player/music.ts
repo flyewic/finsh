@@ -1,6 +1,7 @@
 import { batch, computed, signal } from "nsh";
 import { source } from "../store";
 import type { MediaItem } from "../types";
+import { clearSystemMedia, updateSystemMedia } from "./mediaSession";
 
 const queueSignal = signal<MediaItem[]>([]);
 const indexSignal = signal(0);
@@ -21,6 +22,42 @@ export const musicPlayKey = () => playKeySignal();
 export const hasPrevTrack = computed(() => indexSignal() > 0);
 export const hasNextTrack = computed(() => indexSignal() + 1 < queueSignal().length);
 
+const MUSIC_MEDIA_OWNER = Symbol("finsh.music");
+
+function syncMusicMediaSession() {
+  const track = currentTrack();
+  if (!track) {
+    clearSystemMedia(MUSIC_MEDIA_OWNER);
+    return;
+  }
+  updateSystemMedia(
+    MUSIC_MEDIA_OWNER,
+    {
+      title: track.title,
+      artist: track.subtitle ?? null,
+    },
+    pausedSignal() ? "paused" : "playing",
+    {
+      play: () => {
+        if (!currentTrack()) return;
+        if (errorSignal()) {
+          loadAt(indexSignal());
+          return;
+        }
+        pausedSignal.set(false);
+        syncMusicMediaSession();
+      },
+      pause: () => pauseMusic(),
+      stop: () => stopMusic(),
+    },
+  );
+}
+
+/** Re-publishes music metadata to OS media controls if a music track is still loaded. */
+export function restoreMusicMediaSession() {
+  if (currentTrack()) syncMusicMediaSession();
+}
+
 function loadAt(idx: number) {
   const track = queueSignal()[idx];
   if (!track) {
@@ -37,6 +74,7 @@ function loadAt(idx: number) {
     streamUrlSignal.set(url);
     playKeySignal.update((k) => k + 1);
   });
+  syncMusicMediaSession();
 }
 
 /** Starts playing `tracks` from `startIndex` in the persistent mini-player. */
@@ -56,10 +94,14 @@ export function toggleMusicPaused() {
     return;
   }
   pausedSignal.set(!pausedSignal());
+  syncMusicMediaSession();
 }
 
 export function pauseMusic() {
-  if (currentTrack()) pausedSignal.set(true);
+  if (currentTrack()) {
+    pausedSignal.set(true);
+    syncMusicMediaSession();
+  }
 }
 
 export function nextTrack() {
@@ -81,6 +123,7 @@ export function stopMusic() {
     streamUrlSignal.set("");
     errorSignal.set("");
   });
+  clearSystemMedia(MUSIC_MEDIA_OWNER);
 }
 
 export function onMusicLoad(durationSeconds: number) {
@@ -100,4 +143,5 @@ export function onMusicError(message: string) {
     errorSignal.set(message || "Couldn't play this track.");
     pausedSignal.set(true);
   });
+  syncMusicMediaSession();
 }

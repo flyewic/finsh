@@ -43,4 +43,16 @@ subtitle_tracks: Array<TrackInfo>,
 /**
  * Chapter markers, if available.
  */
-chapters: Array<ChapterInfo>, };
+chapters: Array<ChapterInfo>, 
+/**
+ * Source video width in pixels, if reported by Jellyfin.
+ */
+source_width: number | null, 
+/**
+ * Source video height in pixels, if reported by Jellyfin.
+ */
+source_height: number | null, 
+/**
+ * Source media bitrate in bits per second, if reported by Jellyfin.
+ */
+source_bitrate_bps: number | null, };

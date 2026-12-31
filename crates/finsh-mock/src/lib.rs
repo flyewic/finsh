@@ -1394,6 +1394,8 @@ fn sort_mock_items(items: &mut [MockItem], sort_by: &str, sort_order: &str) {
 }
 
 fn handle_playback_info(req: Request, state: &Arc<Mutex<MockCatalog>>, item_id: &str, body: &str) {
+    const MOCK_SOURCE_BITRATE_BPS: u64 = 20_000_000;
+
     let found = state
         .lock()
         .ok()
@@ -1405,18 +1407,23 @@ fn handle_playback_info(req: Request, state: &Arc<Mutex<MockCatalog>>, item_id: 
 
     let req_json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let max_bitrate = req_json.get("MaxStreamingBitrate").and_then(Value::as_u64);
+    let bitrate_capped = max_bitrate.is_some_and(|bps| bps < MOCK_SOURCE_BITRATE_BPS);
     let supported_containers = req_json
         .pointer("/DeviceProfile/DirectPlayProfiles/0/Container")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let supports_direct_play = max_bitrate.is_none()
+    let supports_direct_play = !bitrate_capped
         && supported_containers
             .split(',')
             .any(|c| c.trim().eq_ignore_ascii_case(&item.container));
 
     let play_session_id = format!("mock-ps-{item_id}");
     let media_source_id = format!("ms-{item_id}");
-    let bitrate_q = max_bitrate.map_or_else(String::new, |bps| format!("&VideoBitrate={bps}"));
+    let bitrate_q = if bitrate_capped {
+        max_bitrate.map_or_else(String::new, |bps| format!("&VideoBitrate={bps}"))
+    } else {
+        String::new()
+    };
     let transcoding_url = if supports_direct_play {
         Value::Null
     } else {
@@ -1435,7 +1442,7 @@ fn handle_playback_info(req: Request, state: &Arc<Mutex<MockCatalog>>, item_id: 
                 "Container": item.container,
                 "RunTimeTicks": item.run_time_ticks,
                 "SupportsDirectPlay": supports_direct_play,
-                "SupportsDirectStream": !supports_direct_play && max_bitrate.is_none(),
+                "SupportsDirectStream": !supports_direct_play && !bitrate_capped,
                 "TranscodingUrl": transcoding_url,
                 "MediaStreams": item.media_streams,
                 "Chapters": item.chapters

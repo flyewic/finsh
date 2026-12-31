@@ -17,9 +17,11 @@ import { currentWindow, isAvailable as hasWindows } from "nsh/desktop";
 import { persistedSignal } from "../data/persisted";
 import { episodeCode, clock } from "../format";
 import { InfoPanel } from "../player/InfoPanel";
-import { launchExternalMpv, pollExternalMpvStatus, stopExternalMpv, useExternalMpv } from "../player/backend";
-import { pauseMusic } from "../player/music";
-import { createPlayback, QUALITY_OPTIONS } from "../player/playback";
+import { launchExternalMpv, pollExternalMpvStatus, stopExternalMpv, useEmbeddedMpv, useExternalMpv } from "../player/backend";
+import { clearSystemMedia, updateSystemMedia } from "../player/mediaSession";
+import { MpvNativeVideo } from "../player/MpvNativeVideo";
+import { pauseMusic, restoreMusicMediaSession } from "../player/music";
+import { createPlayback, qualityOptionsFor } from "../player/playback";
 import { SeekPreview } from "../player/SeekPreview";
 import { TrackMenu } from "../player/TrackMenu";
 import { loadAdjacentEpisodes } from "../player/upNext";
@@ -149,7 +151,9 @@ export function Player(props: { request: PlayRequest }) {
   const { request } = props; // A route's request never changes.
   const active = FocusScope();
   let seekPlayer: ((seconds: number) => void) | null = null;
-  const playback = createPlayback(request, (seconds) => seekPlayer?.(seconds));
+  const playback = createPlayback(request, (seconds) => seekPlayer?.(seconds), {
+    nativeTracks: useEmbeddedMpv,
+  });
   const muted = signal(false);
   const size = signal<{ width: number; height: number } | null>(null);
   const stalls = signal(0);
@@ -262,12 +266,37 @@ export function Player(props: { request: PlayRequest }) {
     }, 0);
   };
   const toggleFullScreen = () => window?.setMode(fullScreen() ? "normal" : "fullScreen");
+  const mediaOwner = Symbol("finsh.player");
+  untracked(pauseMusic);
+
   cleanup(() => {
     disposed = true;
     clearTimeout(closeTimer);
     clearTimeout(hideTimer);
     clearInterval(countdownTimer);
+    if (clearSystemMedia(mediaOwner)) restoreMusicMediaSession();
     if (window && !wasFullScreen && fullScreen()) window.setMode("normal");
+  });
+
+  effect(() => {
+    const state =
+      playback.status() !== "ready" ? "none" : playback.paused() ? "paused" : "playing";
+    updateSystemMedia(
+      mediaOwner,
+      {
+        title: request.title,
+        artist: request.subtitle ?? null,
+      },
+      state,
+      {
+        play: () => {
+          cancelUpNextCountdown();
+          playback.setPaused(false);
+        },
+        pause: () => playback.setPaused(true),
+        stop: close,
+      },
+    );
   });
 
   const bind = (keys: string[], run: () => void) => {
@@ -337,7 +366,6 @@ export function Player(props: { request: PlayRequest }) {
   bind(["m"], () => muted.set(!muted()));
   bind(["shift+p"], () => goToEpisode(prevEpisode()));
   bind(["shift+n"], () => goToEpisode(nextEpisode()));
-  untracked(pauseMusic);
   const toggleInfo = () => infoShown.set(!infoShown());
   bind(["i"], toggleInfo);
   if (window) bind(["f"], toggleFullScreen);
@@ -377,6 +405,22 @@ export function Player(props: { request: PlayRequest }) {
     { value: NO_SUBTITLES, title: "Off" },
     ...subtitleTracks().map((track) => ({ value: track.index, title: track.title })),
   ]);
+  const qualityOptions = computed(() => qualityOptionsFor(playback.plan(), playback.quality()));
+  const mpvAudioTrack = computed(() => {
+    if (playback.plan()?.playMethod !== "direct_play") return null;
+    const idx = playback.audio();
+    if (idx === null) return null;
+    const pos = audioTracks().findIndex((t) => t.index === idx);
+    return pos >= 0 ? pos + 1 : null;
+  });
+  const mpvSubtitleTrack = computed(() => {
+    if (playback.plan()?.playMethod !== "direct_play") return null;
+    const idx = playback.subtitle();
+    if (idx === null) return null;
+    const embedded = subtitleTracks().filter((t) => !t.isExternal);
+    const pos = embedded.findIndex((t) => t.index === idx);
+    return pos >= 0 ? pos + 1 : null;
+  });
 
   return (
     <View
@@ -391,32 +435,70 @@ export function Player(props: { request: PlayRequest }) {
           <If
             when={useExternalMpv()}
             else={
-              <Video
-                ref={(node) => {
-                  seekPlayer = node ? (seconds) => node.seek(seconds) : null;
-                }}
-                testID="player-video"
-                src={url()}
-                paused={playback.paused()}
-                muted={muted() || volume() === 0}
-                volume={muted() ? 0 : volume()}
-                class="absolute inset-0 object-contain"
-                onLoad={({ duration, size: pixels }) => {
-                  size.set(pixels);
-                  playback.onLoad(duration);
-                }}
-                onProgress={({ currentTime }) => playback.onProgress(currentTime)}
-                onBuffer={({ isBuffering }) => {
-                  // The first one is the video starting.
-                  if (isBuffering && playback.status() === "ready") stalls.update((n) => n + 1);
-                  playback.onBuffer(isBuffering);
-                }}
-                onError={({ message }) => playback.onError(message)}
-                onEnd={() => {
-                  playback.onEnd();
-                  startUpNextCountdown();
-                }}
-              />
+              <If
+                when={useEmbeddedMpv()}
+                else={
+                  <Video
+                    ref={(node) => {
+                      const prev = seekPlayer;
+                      if (node) seekPlayer = (seconds) => node.seek(seconds);
+                      else if (seekPlayer === prev) seekPlayer = null;
+                    }}
+                    testID="player-video"
+                    src={url()}
+                    paused={playback.paused()}
+                    muted={muted() || volume() === 0}
+                    volume={muted() ? 0 : volume()}
+                    class="absolute inset-0 object-contain"
+                    onLoad={({ duration, size: pixels }) => {
+                      size.set(pixels);
+                      playback.onLoad(duration);
+                    }}
+                    onProgress={({ currentTime }) => playback.onProgress(currentTime)}
+                    onBuffer={({ isBuffering }) => {
+                      // The first one is the video starting.
+                      if (isBuffering && playback.status() === "ready") stalls.update((n) => n + 1);
+                      playback.onBuffer(isBuffering);
+                    }}
+                    onError={({ message }) => playback.onError(message)}
+                    onEnd={() => {
+                      playback.onEnd();
+                      startUpNextCountdown();
+                    }}
+                  />
+                }
+              >
+                <MpvNativeVideo
+                  ref={(node) => {
+                    seekPlayer = node ? (seconds) => node.seek(seconds) : null;
+                  }}
+                  testID="player-video"
+                  src={url()}
+                  paused={playback.paused()}
+                  muted={muted() || volume() === 0}
+                  volume={muted() ? 0 : volume()}
+                  audioTrack={mpvAudioTrack()}
+                  subtitleTrack={mpvSubtitleTrack()}
+                  class="absolute inset-0"
+                  onLoad={({ duration, size: pixels }) => {
+                    if (pixels.width > 0 && pixels.height > 0) size.set(pixels);
+                    playback.onLoad(duration);
+                  }}
+                  onResize={(pixels) => {
+                    if (pixels.width > 0 && pixels.height > 0) size.set(pixels);
+                  }}
+                  onProgress={({ currentTime }) => playback.onProgress(currentTime)}
+                  onBuffer={({ isBuffering }) => {
+                    if (isBuffering && playback.status() === "ready") stalls.update((n) => n + 1);
+                    playback.onBuffer(isBuffering);
+                  }}
+                  onError={({ message }) => playback.onError(message)}
+                  onEnd={() => {
+                    playback.onEnd();
+                    startUpNextCountdown();
+                  }}
+                />
+              </If>
             }
           >
             <ExternalMpvPlayer
@@ -728,7 +810,7 @@ export function Player(props: { request: PlayRequest }) {
               <TrackMenu
                 icon="settings"
                 label="Quality"
-                options={QUALITY_OPTIONS}
+                options={qualityOptions()}
                 value={playback.quality()}
                 onChange={playback.setQuality}
                 onOpenChange={menuChange}

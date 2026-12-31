@@ -10,23 +10,23 @@
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" "x86_64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      nshVersion = "0.10.1";
+      nshVersion = "0.12.0";
       nshSources = {
         x86_64-linux = {
           asset = "nsh-linux-x86_64.tar.gz";
-          sha256 = "2db39dbf996459f477d34d7ab95e730ec4af1902965fd0b6cb9ea34bc1a18ed6";
+          sha256 = "51bfac1ad4a0cda659142aa786fb90de2f141ef26c8c93571348c13a9a693cb0";
         };
         aarch64-linux = {
           asset = "nsh-linux-arm64.tar.gz";
-          sha256 = "5930aa77a4ad1d809f06dabf4dafd65f474e6ac0e751d51923c14e68a4e3acbf";
+          sha256 = "f944b07238214d1e625d49dde7a15652d838f759e44524fbe62a3a9ba0d3cbf3";
         };
         aarch64-darwin = {
           asset = "nsh-macos-arm64.tar.gz";
-          sha256 = "cc5d47a2b914517ccf87d1077562daf8c4f1849ae2bd5a885290642f1aa50678";
+          sha256 = "630bf19f5a5c056029a3d6d87053ba3432773b0d5abc936663c8932dd75ed5b2";
         };
         x86_64-darwin = {
           asset = "nsh-macos-x86_64.tar.gz";
-          sha256 = "c30785be36c32b79ab788fd0aa60a2b316a4bb188a43daf3311490b36f7835e3";
+          sha256 = "c916ac8ee3759f7e00db51b7b743e4acc367d6373632f37e61d9b019d578a10f";
         };
       };
 
@@ -56,6 +56,8 @@
         gst_all_1.gst-plugins-ugly
         gst_all_1.gst-libav
         libGL
+        libepoxy
+        mpv-unwrapped
         vulkan-loader
         wayland
         libxkbcommon
@@ -140,6 +142,7 @@
               "''${gappsWrapperArgs[@]}" \
               --prefix GIO_EXTRA_MODULES : "${pkgs.glib-networking}/lib/gio/modules" \
               --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${gstPluginPath}" \
+              --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [ pkgs.mpv-unwrapped pkgs.libepoxy pkgs.libGL ]}" \
               --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.mpv ]}"
           '';
 
@@ -218,6 +221,8 @@
               glib-networking
               harfbuzz
               fontconfig
+              libepoxy
+              mpv-unwrapped
               vulkan-loader
               pipewire
               gst_all_1.gstreamer
@@ -230,6 +235,7 @@
 
             shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules''${GIO_EXTRA_MODULES:+:$GIO_EXTRA_MODULES}"
+              export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.mpv-unwrapped pkgs.libepoxy pkgs.libGL ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
               export GST_PLUGIN_SYSTEM_PATH_1_0="${pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" ([
                 pkgs.pipewire
               ] ++ (with pkgs.gst_all_1; [

@@ -23,15 +23,72 @@ const IMAGE_CODECS = new Set(["pgssub", "pgs", "dvdsub", "dvbsub", "vobsub", "hd
 const isImage = (track: Track | undefined) => !!track && IMAGE_CODECS.has(track.codec.toLowerCase());
 
 const QUALITY_KEY = "finsh.quality";
-export const QUALITY_OPTIONS: { value: number; title: string }[] = [
-  { value: 0, title: "Auto (Original)" },
-  { value: 40_000_000, title: "4K · 40 Mbps" },
-  { value: 20_000_000, title: "1080p · 20 Mbps" },
-  { value: 10_000_000, title: "1080p · 10 Mbps" },
-  { value: 6_000_000, title: "720p · 6 Mbps" },
-  { value: 3_000_000, title: "720p · 3 Mbps" },
-  { value: 1_500_000, title: "480p · 1.5 Mbps" },
+
+interface QualityPreset {
+  value: number;
+  /** Nominal tier height (2160, 1080, 720, 480) for filtering against source dimensions. */
+  tierHeight: number;
+  title: string;
+}
+
+const QUALITY_PRESETS: QualityPreset[] = [
+  { value: 0, tierHeight: 0, title: "Auto (Original)" },
+  { value: 120_000_000, tierHeight: 2160, title: "4K · 120 Mbps" },
+  { value: 80_000_000, tierHeight: 2160, title: "4K · 80 Mbps" },
+  { value: 40_000_000, tierHeight: 2160, title: "4K · 40 Mbps" },
+  { value: 20_000_000, tierHeight: 1080, title: "1080p · 20 Mbps" },
+  { value: 10_000_000, tierHeight: 1080, title: "1080p · 10 Mbps" },
+  { value: 6_000_000, tierHeight: 720, title: "720p · 6 Mbps" },
+  { value: 3_000_000, tierHeight: 720, title: "720p · 3 Mbps" },
+  { value: 1_500_000, tierHeight: 480, title: "480p · 1.5 Mbps" },
 ];
+
+export const QUALITY_OPTIONS: { value: number; title: string }[] = QUALITY_PRESETS.map(({ value, title }) => ({
+  value,
+  title,
+}));
+
+/** Maps actual pixel dimensions (including 2.39:1 letterbox crops like 3840x1600) to a nominal tier height. */
+function sourceTierHeight(width?: number, height?: number): number | undefined {
+  if (!width && !height) return undefined;
+  const w = width ?? 0;
+  const h = height ?? 0;
+  if (w >= 3600 || h >= 2000) return 2160;
+  if (w >= 1800 || h >= 1000) return 1080;
+  if (w >= 1200 || h >= 700) return 720;
+  return 480;
+}
+
+function tierLabel(tierHeight: number): string {
+  return tierHeight >= 2160 ? "4K" : `${tierHeight}p`;
+}
+
+function formatMbps(bps: number): string {
+  const mbps = bps / 1_000_000;
+  return mbps >= 10 ? `${Math.round(mbps)} Mbps` : `${mbps.toFixed(1)} Mbps`;
+}
+
+/** Quality menu options tailored to the active media source's resolution and bitrate. */
+export function qualityOptionsFor(
+  plan: PlaybackPlan | null,
+  activeQuality = 0,
+): { value: number; title: string }[] {
+  const tier = sourceTierHeight(plan?.sourceWidth, plan?.sourceHeight);
+  const sourceBitrate = plan?.sourceBitrateBps && plan.sourceBitrateBps > 0 ? plan.sourceBitrateBps : undefined;
+
+  const autoParts: string[] = [];
+  if (tier) autoParts.push(tierLabel(tier));
+  if (sourceBitrate) autoParts.push(formatMbps(sourceBitrate));
+  const autoTitle = autoParts.length ? `Auto (${autoParts.join(" · ")})` : "Auto (Original)";
+
+  return QUALITY_PRESETS.flatMap((preset) => {
+    if (preset.value === 0) return [{ value: 0, title: autoTitle }];
+    if (preset.value === activeQuality) return [{ value: preset.value, title: preset.title }];
+    if (tier !== undefined && preset.tierHeight > tier) return [];
+    if (sourceBitrate !== undefined && preset.value >= sourceBitrate) return [];
+    return [{ value: preset.value, title: preset.title }];
+  });
+}
 
 const preferredQuality = persistedSignal<number>(QUALITY_KEY, 0, (raw) => {
   const saved = Number(raw);
@@ -43,7 +100,12 @@ void preferredQuality.load();
  * One playback of one item: negotiates the stream, follows the `<Video>` that
  * plays it and reports to the server. `seekTo` moves that video, in seconds.
  */
-export function createPlayback(request: PlayRequest, seekTo: (seconds: number) => void) {
+export function createPlayback(
+  request: PlayRequest,
+  seekTo: (seconds: number) => void,
+  options?: { nativeTracks?: () => boolean },
+) {
+  const nativeTracks = options?.nativeTracks ?? (() => false);
   const library = source();
   const plan = signal<PlaybackPlan | null>(null);
   const url = signal("");
@@ -76,6 +138,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   let confirmed = { audio: null as number | null, subtitle: null as number | null, quality: quality() };
   /** Retained across retries so burned-in subtitle state survives `plan.set(null)`. */
   let lastSubtitleTracks: Track[] = [];
+  let lastPlayMethod: PlaybackPlan["playMethod"] | undefined;
   let settling: { targetMs: number; until: number } | undefined;
   let file: Playable | undefined;
   let playlistAbort: AbortController | undefined;
@@ -177,6 +240,7 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     const id = ++run;
     ended = false;
     lastSubtitleTracks = next.subtitleTracks;
+    lastPlayMethod = next.playMethod;
     settleLoad();
     report("stopped");
     batch(() => {
@@ -228,19 +292,25 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     let next = await resolve(audio() ?? undefined, burn);
     if (!next) return;
     lastSubtitleTracks = next.subtitleTracks;
+    lastPlayMethod = next.playMethod;
     if (!chosen) {
       chosen = true;
       const pick = (tracks: Track[]) => tracks.find((track) => track.isDefault);
       audio.set((pick(next.audioTracks) ?? next.audioTracks[0])?.index ?? null);
       const captions = pick(next.subtitleTracks);
       if (captions) subtitle.set(captions.index);
-      if (isImage(captions)) {
-        next = await resolve(audio() ?? undefined, subtitle());
-        if (!next) return;
-        lastSubtitleTracks = next.subtitleTracks;
-        if (next.playMethod !== "transcode") subtitle.set(null);
-      } else if (captions) {
-        void loadCues(next, captions.index);
+      const handlesNativeSub =
+        nativeTracks() && next.playMethod === "direct_play" && !captions?.isExternal;
+      if (!handlesNativeSub) {
+        if (isImage(captions)) {
+          next = await resolve(audio() ?? undefined, subtitle());
+          if (!next) return;
+          lastSubtitleTracks = next.subtitleTracks;
+          lastPlayMethod = next.playMethod;
+          if (next.playMethod !== "transcode") subtitle.set(null);
+        } else if (captions) {
+          void loadCues(next, captions.index);
+        }
       }
       confirmed = { audio: audio(), subtitle: subtitle(), quality: quality() };
       void loadExtras(next);
@@ -250,8 +320,18 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   }
 
   const track = (tracks: Track[] | undefined, index: number | null) => tracks?.find((item) => item.index === index);
+  const isNativeSub = (activePlan: PlaybackPlan | null, subTrack: Track | undefined) =>
+    nativeTracks() && activePlan?.playMethod === "direct_play" && !subTrack?.isExternal;
+
   /** The subtitle track the server draws into the video, if one is on. */
-  const burnedIn = () => (isImage(track(plan()?.subtitleTracks ?? lastSubtitleTracks, subtitle())) ? subtitle() : null);
+  const burnedIn = () => {
+    const activeMethod = plan()?.playMethod ?? lastPlayMethod;
+    const subTrack = track(plan()?.subtitleTracks ?? lastSubtitleTracks, subtitle());
+    if (nativeTracks() && (activeMethod === "direct_play" || (activeMethod === undefined && quality() === 0)) && !subTrack?.isExternal) {
+      return null;
+    }
+    return isImage(subTrack) ? subtitle() : null;
+  };
 
   /** Swaps to a stream with other tracks or bitrate in place. Says so when the server answers with the same one. */
   async function swap(
@@ -262,7 +342,9 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
   ) {
     const current = plan();
     if (!current) return;
-    const burn = isImage(track(current.subtitleTracks, subtitleIndex)) ? subtitleIndex : null;
+    const targetSub = track(current.subtitleTracks, subtitleIndex);
+    const tryNativeDirect = nativeTracks() && bitrateBps === 0 && !targetSub?.isExternal;
+    let burn = !tryNativeDirect && isImage(targetSub) ? subtitleIndex : null;
     batch(() => {
       audio.set(audioIndex);
       subtitle.set(subtitleIndex);
@@ -273,17 +355,44 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     let next: PlaybackPlan | undefined;
     try {
       next = await resolve(audioIndex ?? undefined, burn, bitrateBps);
+      // If we tried Direct Play without burn-in for an image subtitle on native mpv
+      // and Jellyfin still returned non-direct_play, re-resolve with burn-in.
+      if (next && tryNativeDirect && isImage(targetSub) && next.playMethod !== "direct_play") {
+        burn = subtitleIndex;
+        next = await resolve(audioIndex ?? undefined, burn, bitrateBps);
+      }
     } finally {
       swapInFlight--;
     }
     if (!next) return;
-    // Only a transcode has the subtitles in its picture.
-    const drawn = burn === null || next.playMethod === "transcode";
+    // Only a transcode has the subtitles in its picture (unless native mpv handles embedded tracks).
+    const handlesNativeSub = isNativeSub(next, track(next.subtitleTracks, subtitleIndex));
+    const drawn = burn === null || next.playMethod === "transcode" || handlesNativeSub;
+    const qualityChanged = confirmed.quality !== bitrateBps;
     if (drawn && next.streamUrl !== current.streamUrl) {
-      const qualityChanged = confirmed.quality !== bitrateBps;
       confirmed = { audio: audioIndex, subtitle: subtitleIndex, quality: bitrateBps };
       if (qualityChanged) preferredQuality.set(bitrateBps);
+      if (handlesNativeSub || subtitleIndex === null || isImage(track(next.subtitleTracks, subtitleIndex))) {
+        cueRun++;
+        cueAbort?.abort();
+        cues.set([]);
+      } else {
+        void loadCues(next, subtitleIndex);
+      }
       return show(next);
+    }
+    // Already Direct Playing the original file under the newly chosen bitrate ceiling.
+    if (
+      qualityChanged &&
+      audioIndex === confirmed.audio &&
+      subtitleIndex === confirmed.subtitle &&
+      next.playMethod === "direct_play" &&
+      next.streamUrl === current.streamUrl
+    ) {
+      confirmed = { ...confirmed, quality: bitrateBps };
+      preferredQuality.set(bitrateBps);
+      buffering.set(false);
+      return;
     }
     const fallback = confirmed;
     batch(() => {
@@ -384,10 +493,23 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
       paused.set(nextPaused);
       report("progress");
     },
+    setPaused(nextPaused: boolean) {
+      if (status() !== "ready" || paused() === nextPaused) return;
+      if (!nextPaused) ended = false;
+      paused.set(nextPaused);
+      report("progress");
+    },
     seek,
     skip: (ms: number) => seek(positionMs() + ms),
     setAudio(index: number) {
       if (index === audio()) return;
+      const current = plan();
+      if (nativeTracks() && current?.playMethod === "direct_play") {
+        audio.set(index);
+        confirmed.audio = index;
+        report("progress");
+        return;
+      }
       void swap(index, subtitle(), quality(), "This stream can't switch audio on this device.");
     },
     setQuality(bitrateBps: number) {
@@ -397,6 +519,16 @@ export function createPlayback(request: PlayRequest, seekTo: (seconds: number) =
     setSubtitle(index: number | null) {
       const current = plan();
       if (!current || index === subtitle()) return;
+      const targetSub = track(current.subtitleTracks, index);
+      if (isNativeSub(current, targetSub)) {
+        cueRun++;
+        cueAbort?.abort();
+        cues.set([]);
+        subtitle.set(index);
+        confirmed.subtitle = index;
+        report("progress");
+        return;
+      }
       const wasBurnedIn = burnedIn() !== null;
       const image = isImage(track(current.subtitleTracks, index));
       cueRun++;
