@@ -2,9 +2,10 @@ import { batch, computed, context, type Resource, signal } from "nsh";
 import { createNavStack } from "nsh/base";
 import { FinshSession } from "finsh-native";
 import { passwordSignIn, quickConnect } from "./data/auth";
-import { BridgeError, call, errorText, liveSource, toAccount, toPublicUser, type WireAccount, type WirePublicUser } from "./data/bridge";
+import { BridgeError, call, callResult, errorText, liveSource, toAccount, toPublicUser, type WireAccount, type WirePublicUser } from "./data/bridge";
 import { persistedSignal } from "./data/persisted";
 import type { Source } from "./data/source";
+import * as Res from "./std/result";
 import { cardSubtitle, cardTitle } from "./format";
 import type { HomeHub, MediaItem, SavedAccount, SeerrTitle } from "./types";
 
@@ -157,14 +158,17 @@ const RECENT_KEY = "recent-accounts";
 const recent = persistedSignal<string[]>(
   RECENT_KEY,
   [],
-  (raw) => {
-    try {
-      const ids: unknown = JSON.parse(raw);
-      return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : undefined;
-    } catch {
-      return undefined;
-    }
-  },
+  (raw) =>
+    Res.match(
+      Res.tryCatch(
+        (): unknown => JSON.parse(raw),
+        () => undefined,
+      ),
+      {
+        ok: (ids) => (Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : undefined),
+        err: () => undefined,
+      },
+    ),
   (ids) => JSON.stringify(ids),
 );
 
@@ -188,21 +192,18 @@ let accountsRun = 0;
 /** Reads the saved sign-ins. Without them there's still the sign-in form, so a failure stays quiet. */
 export async function loadAccounts() {
   const run = ++accountsRun;
-  try {
-    await recent.load();
-    const list = (await call<WireAccount[]>(session.listAccountsJson())).map(toAccount);
-    if (run !== accountsRun) return;
-    batch(() => {
-      savedAccounts.set(list);
-      // The session only tells its name and address.
-      const same = list.filter((saved) => saved.serverUrl === session.serverUrl && saved.name === session.username);
-      if (!same.some((saved) => saved.id === activeId())) activeId.set(same[0]?.id ?? null);
-      const id = activeId();
-      if (id && mode() === "signedIn") remember(id);
-    });
-  } catch {
-    // Keep the previously loaded accounts on transient errors.
-  }
+  await recent.load();
+  const result = await callResult<WireAccount[]>(session.listAccountsJson());
+  if (!result.ok || run !== accountsRun) return;
+  const list = result.value.map(toAccount);
+  batch(() => {
+    savedAccounts.set(list);
+    // The session only tells its name and address.
+    const same = list.filter((saved) => saved.serverUrl === session.serverUrl && saved.name === session.username);
+    if (!same.some((saved) => saved.id === activeId())) activeId.set(same[0]?.id ?? null);
+    const id = activeId();
+    if (id && mode() === "signedIn") remember(id);
+  });
 }
 
 export const openAccounts = (notice?: string) => rootNav.push({ name: "accounts", notice });
@@ -216,7 +217,7 @@ export async function switchAccount(saved: SavedAccount) {
 }
 
 /** The saved sign-in no longer works: what the form needs to renew it. */
-export const expired = (error: unknown) => error instanceof BridgeError && error.detail === "not signed in";
+export const expired = (error: unknown) => error instanceof BridgeError && error.code === "unauthorized";
 export const prefillFor = (saved: SavedAccount): ConnectPrefill => ({
   serverUrl: saved.serverUrl,
   username: saved.name,
@@ -224,12 +225,14 @@ export const prefillFor = (saved: SavedAccount): ConnectPrefill => ({
 
 /** Switches from anywhere in the app, and goes where a failure can be dealt with. */
 export async function swapTo(saved: SavedAccount) {
-  try {
-    await switchAccount(saved);
-  } catch (error) {
-    if (expired(error)) openConnect(prefillFor(saved));
-    else openAccounts(errorText(error));
+  const switched = await callResult(session.switchAccountJson(saved.serverId, saved.userId));
+  if (switched.ok) {
+    activeId.set(saved.id);
+    enter(readAccount());
+    return;
   }
+  if (expired(switched.error)) openConnect(prefillFor(saved));
+  else openAccounts(errorText(switched.error));
 }
 
 /** Back to the account used before this one. */

@@ -1,4 +1,5 @@
 import { batch, effect, type ReadonlyListSource, signal, untracked } from "nsh";
+import * as Res from "../std/result";
 import { dataVersion, source } from "../store";
 import type { ItemQuery, MediaItem } from "../types";
 
@@ -50,6 +51,16 @@ export interface Pager {
   retry: () => void;
 }
 
+type PagerStatus =
+  | { readonly status: "idle" }
+  | { readonly status: "loading" }
+  | { readonly status: "ready" }
+  | { readonly status: "failed"; readonly error: unknown };
+
+const IDLE: PagerStatus = { status: "idle" };
+const LOADING: PagerStatus = { status: "loading" };
+const READY: PagerStatus = { status: "ready" };
+
 /**
  * Pages of a library or a search, loaded as the user scrolls. A new query keeps
  * the old items until its first page arrives. Answers to an older query are dropped.
@@ -58,8 +69,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
   const items = signal<MediaItem[]>([]);
   const listSource = signal<PagerListSource>(new PagerListSource([]));
   const total = signal(0);
-  const state = signal<"idle" | "loading" | "ready">("idle");
-  const error = signal<unknown>(undefined);
+  const status = signal<PagerStatus>(IDLE);
   let next = 0;
   let run = 0;
   const seen = new Set<string>();
@@ -81,10 +91,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
   async function load(current: PagerQuery, start: number, limit = pageSize) {
     const id = ++run;
     const lib = source();
-    batch(() => {
-      state.set("loading");
-      error.set(undefined);
-    });
+    status.set(LOADING);
 
     // Stale-while-revalidate: hydrate first page of a library/genre/favorites browse from SQLite.
     let liveDone = false;
@@ -109,35 +116,37 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
         .catch(() => {});
     }
 
-    try {
-      const page = await lib.items({ ...current, start, limit });
-      liveDone = true;
-      if (id !== run) return;
-      next = start + page.items.length;
-      const kept = start ? items() : [];
-      if (!start) seen.clear();
-      const added: MediaItem[] = [];
-      for (const item of page.items) {
-        if (seen.has(item.id)) continue;
-        seen.add(item.id);
-        added.push(item);
-      }
-      batch(() => {
-        // A library that changed between pages can repeat an item.
-        if (kept.length) appendItems(kept, added);
-        else replaceItems(added);
-        total.set(page.items.length ? page.total : next);
-        state.set("ready");
-      });
-    } catch (cause) {
-      if (id !== run) return;
+    const pageResult = await Res.tryCatchAsync(
+      () => lib.items({ ...current, start, limit }),
+      (cause) => cause,
+    );
+    liveDone = true;
+    if (id !== run) return;
+    if (!pageResult.ok) {
       batch(() => {
         // Items of another query would contradict the filters on screen.
         if (!start) replaceItems([]);
-        error.set(cause);
-        state.set("ready");
+        status.set({ status: "failed", error: pageResult.error });
       });
+      return;
     }
+    const page = pageResult.value;
+    next = start + page.items.length;
+    const kept = start ? items() : [];
+    if (!start) seen.clear();
+    const added: MediaItem[] = [];
+    for (const item of page.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      added.push(item);
+    }
+    batch(() => {
+      // A library that changed between pages can repeat an item.
+      if (kept.length) appendItems(kept, added);
+      else replaceItems(added);
+      total.set(page.items.length ? page.total : next);
+      status.set(READY);
+    });
   }
 
   effect(() => {
@@ -155,8 +164,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
       batch(() => {
         replaceItems([]);
         total.set(0);
-        error.set(undefined);
-        state.set("idle");
+        status.set(IDLE);
       });
     });
   });
@@ -165,17 +173,20 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
     items: () => items(),
     listSource: () => listSource(),
     total: () => total(),
-    loading: () => state() === "loading",
+    loading: () => status().status === "loading",
     /** The first page of the first query is still on its way. */
-    starting: () => state() === "loading" && items().length === 0,
-    error: () => error(),
+    starting: () => status().status === "loading" && items().length === 0,
+    error: () => {
+      const current = status();
+      return current.status === "failed" ? current.error : undefined;
+    },
     loadMore() {
       const current = query();
-      if (current && state() === "ready" && !error() && next < total()) void load(current, next);
+      if (current && status().status === "ready" && next < total()) void load(current, next);
     },
     retry() {
       const current = query();
-      if (current && state() !== "loading") void load(current, items().length ? next : 0);
+      if (current && status().status !== "loading") void load(current, items().length ? next : 0);
     },
   };
 }

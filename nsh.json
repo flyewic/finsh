@@ -9,7 +9,7 @@
     "ios": "assets/icon/square.svg",
     "android": {
       "foreground": "assets/icon/android-foreground.png",
-      "background": "#1a1a1e",
+      "background": "#141417",
       "monochrome": "assets/icon/android-monochrome.png"
     },
     "macos": "assets/icon/macos.svg",

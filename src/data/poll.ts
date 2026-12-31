@@ -1,6 +1,11 @@
+import * as Res from "../std/result";
+
 export const pause = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
-    if (signal.aborted) return resolve();
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
     const onAbort = () => {
       clearTimeout(timer);
       resolve();
@@ -37,15 +42,15 @@ export async function pollUntil<T>(options: PollOptions<T>): Promise<T | undefin
     await pause(intervalMs, signal);
     if (signal.aborted) return undefined;
     if (Date.now() > deadline) throw onTimeout();
-    try {
-      const value = await poll();
+    const result = await Res.tryCatchAsync(poll, (cause) => cause);
+    if (result.ok) {
       failures = 0;
       if (signal.aborted) return undefined;
-      if (isDone(value)) return value;
-    } catch (error) {
-      const fatal = onError?.(error);
+      if (isDone(result.value)) return result.value;
+    } else {
+      const fatal = onError?.(result.error);
       if (fatal) throw fatal;
-      if (++failures > maxRetries) throw error;
+      if (++failures > maxRetries) throw result.error;
     }
     if (signal.aborted) return undefined;
   }

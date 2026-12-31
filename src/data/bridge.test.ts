@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { BridgeError, databaseLinks, decode, errorText, reportJson, rewriteFractions, toAccount, toItem, toPlan } from "./bridge";
+import { BridgeError, databaseLinks, decode, decodeResult, errorText, reportJson, rewriteFractions, toAccount, toItem, toPlan } from "./bridge";
 
 const images = {
   primary: (id: string, tag: string, width: number) => `primary/${id}/${tag}/${width}`,
@@ -50,12 +50,30 @@ test("rewriteFractions handles 22+ digit numbers and zero fractions without brea
     '{"big":12345678901234567890125e-1,"neg":-123456789012345678901275e-2,"zero":0e-2,"tiny":-5e-2,"str":"1.2"}',
   );
   expect(JSON.parse(rewritten)).toEqual({
-    big: 1234567890123456789012.5,
-    neg: -1234567890123456789012.75,
+    big: Number("1234567890123456789012.5"),
+    neg: Number("-1234567890123456789012.75"),
     zero: 0,
     tiny: -0.05,
     str: "1.2",
   });
+});
+
+test("decodeResult returns typed Result with structured error codes", () => {
+  const good = decodeResult<number[]>('{"ok":"true","data":[1,2]}');
+  expect(good).toEqual({ ok: true, value: [1, 2] });
+
+  const bad = decodeResult('{"ok":"false","error":"network error: io: Connection refused"}');
+  expect(bad.ok).toBe(false);
+  if (!bad.ok) {
+    expect(bad.error.code).toBe("network");
+    expect(bad.error.message).toBe("Couldn't reach the server. Check the address and your connection.");
+  }
+
+  const invalid = decodeResult("{not json");
+  expect(invalid.ok).toBe(false);
+  if (!invalid.ok) {
+    expect(invalid.error.code).toBe("protocol");
+  }
 });
 
 test("decode rejects malformed envelopes", () => {
