@@ -30,7 +30,7 @@
         };
       };
 
-      finshVersion = "0.2.2";
+      finshVersion = "0.2.3";
       finshSources = {
         x86_64-linux = {
           asset = "finsh-${finshVersion}-linux-x86_64.tar.gz";
