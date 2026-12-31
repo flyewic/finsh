@@ -1,4 +1,6 @@
 import { signal, Storage } from "nsh";
+import * as Opt from "../std/option";
+import * as Res from "../std/result";
 
 export interface PersistedSignal<T> {
   (): T;
@@ -21,16 +23,14 @@ export function persistedSignal<T>(
   let hydration: Promise<void> | undefined;
 
   const load = (): Promise<void> => {
-    hydration ??= (async () => {
-      try {
-        const raw = await Storage.getItem(key);
-        if (dirty || raw === null || raw === undefined) return;
-        const parsed = parse(raw);
-        if (parsed !== undefined) value.set(parsed);
-      } catch {
-        // Storage unavailable; keep the initial value.
-      }
-    })();
+    hydration ??= Res.tryCatchAsync(
+      () => Storage.getItem(key),
+      () => null,
+    ).then((result) => {
+      if (dirty || !result.ok) return;
+      const parsed = Opt.andThen(Opt.fromNullable(result.value), (raw) => Opt.fromNullable(parse(raw)));
+      if (parsed.some) value.set(parsed.value);
+    });
     return hydration;
   };
 

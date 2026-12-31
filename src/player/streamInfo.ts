@@ -1,4 +1,5 @@
 // What the player's info panel says about the stream, read from the plan and its URL.
+import * as Res from "../std/result";
 import type { PlaybackPlan, PlayMethod } from "../types";
 
 const METHODS: Record<PlayMethod, string> = {
@@ -26,13 +27,14 @@ const words = (name: string) => {
   return text.charAt(0).toUpperCase() + text.slice(1);
 };
 
-function unescape(text: string) {
-  try {
-    return decodeURIComponent(text.replace(/\+/g, " "));
-  } catch {
-    return text;
-  }
-}
+const unescape = (text: string) =>
+  Res.unwrapOr(
+    Res.tryCatch(
+      () => decodeURIComponent(text.replace(/\+/g, " ")),
+      () => text,
+    ),
+    text,
+  );
 
 export function streamInfo(plan: PlaybackPlan): StreamInfo {
   const [address = "", search = ""] = plan.streamUrl.split("#")[0]!.split("?");

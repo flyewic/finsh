@@ -14,6 +14,7 @@ import {
   seerrSignIn,
 } from "./data/seerr";
 import { call } from "./data/bridge";
+import * as Res from "./std/result";
 import { mode, session } from "./store";
 import type { ItemDetail, SeerrStatus, SeerrTitle } from "./types";
 
@@ -45,15 +46,15 @@ export async function loadIntegrations() {
   });
   if (mode() !== "signedIn") return;
   const [user, saved, caps] = await Promise.all([
-    seerrAccount(session).catch(() => null),
-    ratingKeys(session).catch(() => NO_KEYS),
-    admin.capabilities().catch(() => null),
+    Res.tryCatchAsync(() => seerrAccount(session), () => null),
+    Res.tryCatchAsync(() => ratingKeys(session), () => NO_KEYS),
+    Res.tryCatchAsync(() => admin.capabilities(), () => null),
   ]);
   if (id !== run) return;
   batch(() => {
-    account.set(user);
-    keys.set(saved);
-    adminCaps.set(caps);
+    account.set(Res.unwrapOr(user, null));
+    keys.set(Res.unwrapOr(saved, NO_KEYS));
+    adminCaps.set(Res.unwrapOr(caps, null));
   });
 }
 
@@ -86,5 +87,12 @@ export async function setRatingKeys(tvdb: string, mdblist: string) {
 export async function ratingsFor(item: ItemDetail) {
   if (item.kind !== "movie" && item.kind !== "series") return [];
   if (!Object.keys(item.providerIds).length) return [];
-  return externalRatings(session, item.kind, item.providerIds).catch(() => []);
+  const kind = item.kind;
+  return Res.unwrapOr(
+    await Res.tryCatchAsync(
+      () => externalRatings(session, kind, item.providerIds),
+      () => [],
+    ),
+    [],
+  );
 }
