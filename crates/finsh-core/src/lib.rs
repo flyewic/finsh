@@ -29,18 +29,22 @@ pub enum CoreError {
 
 /// Unique identifier for a configured Jellyfin server.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ServerId(pub String);
 
 /// Unique identifier for a Jellyfin user account.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct UserId(pub String);
 
 /// Unique identifier for a Jellyfin media item.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ItemId(pub String);
 
 /// Connection profile for a Jellyfin server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ServerProfile {
     /// Stable local identifier.
     pub id: ServerId,
@@ -115,6 +119,7 @@ pub struct ServerInfo {
 
 /// Active Quick Connect authorization challenge.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct QuickConnectState {
     /// Opaque polling secret returned by `POST /QuickConnect/Initiate`.
     pub secret: String,
@@ -192,6 +197,7 @@ fn escape_header_value(raw: &str) -> Cow<'_, str> {
 
 /// Active authenticated session summary safe to expose to UI layers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SessionSummary {
     /// Connected server.
     pub server: ServerProfile,
@@ -210,6 +216,7 @@ impl SessionSummary {
 
 /// Saved multi-server / multi-profile account entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AccountProfile {
     /// Target Jellyfin server.
     pub server: ServerProfile,
@@ -239,6 +246,7 @@ impl AccountProfile {
 
 /// Publicly visible user account returned by `GET /Users/Public` for profile-picker login.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct PublicUser {
     /// Jellyfin user ID.
     pub id: UserId,
@@ -291,6 +299,7 @@ pub fn clamp_score_0_100(score: f32) -> Option<u8> {
 
 /// Top-level Jellyfin library collection type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryKind {
     /// Feature films.
@@ -307,6 +316,7 @@ pub enum LibraryKind {
 
 /// A top-level Jellyfin library view shown in navigation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct LibraryView {
     /// Jellyfin collection item ID.
     pub id: ItemId,
@@ -318,6 +328,7 @@ pub struct LibraryView {
 
 /// Media item category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum MediaKind {
     /// Standalone movie.
@@ -342,6 +353,7 @@ pub enum MediaKind {
 
 /// Lightweight media card model shared between engine, cache, and UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct MediaItem {
     /// Jellyfin item ID.
     pub id: ItemId,
@@ -354,8 +366,10 @@ pub struct MediaItem {
     /// Release year if known.
     pub year: Option<u16>,
     /// Total duration in milliseconds if known.
+    #[cfg_attr(feature = "ts-export", ts(type = "number | null"))]
     pub runtime_ms: Option<u64>,
     /// Current resume position in milliseconds.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub resume_ms: u64,
     /// Whether the user has marked this item played.
     pub played: bool,
@@ -379,6 +393,7 @@ pub struct MediaItem {
 
 /// Cast or crew credit attached to a media item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct PersonInfo {
     /// Jellyfin person ID (used for avatar image URLs).
     pub id: ItemId,
@@ -394,6 +409,7 @@ pub struct PersonInfo {
 
 /// Trickplay sprite-sheet metadata for timeline scrubbing previews (Jellyfin 10.9+).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct TrickplayInfo {
     /// Media source ID this trickplay set belongs to.
     pub media_source_id: String,
@@ -413,6 +429,7 @@ pub struct TrickplayInfo {
 
 /// Full item details shown on the Item Detail screen.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ItemDetail {
     /// Core card fields.
     pub item: MediaItem,
@@ -439,6 +456,7 @@ pub struct ItemDetail {
     /// Chapter markers, if available.
     pub chapters: Vec<ChapterInfo>,
     /// External metadata provider IDs (`Imdb`, `Tmdb`, `Tvdb`, `AniList`, etc.).
+    #[cfg_attr(feature = "ts-export", ts(type = "Record<string, string>"))]
     pub provider_ids: BTreeMap<String, String>,
     /// Trickplay sprite-sheet metadata for timeline preview scrubbing, if available.
     pub trickplay: Option<TrickplayInfo>,
@@ -446,6 +464,7 @@ pub struct ItemDetail {
 
 /// Sort field for library queries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum LibrarySort {
     /// Alphabetical by sort name.
@@ -460,6 +479,7 @@ pub enum LibrarySort {
 
 /// Sort direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SortOrder {
     /// Ascending order.
@@ -470,6 +490,7 @@ pub enum SortOrder {
 
 /// Paginated library browse or search request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct LibraryQuery {
     /// Optional parent library/folder ID.
     #[serde(default)]
@@ -534,6 +555,7 @@ impl Default for LibraryQuery {
 
 /// Paginated slice returned to UI views to keep bridge payloads bounded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct PagedResult<T> {
     /// Items in this page.
     pub items: Vec<T>,
@@ -545,6 +567,7 @@ pub struct PagedResult<T> {
 
 /// Per-library "Recently Added" row shown on the Home overview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct LibraryLatest {
     /// Source library metadata.
     pub library: LibraryView,
@@ -554,6 +577,7 @@ pub struct LibraryLatest {
 
 /// Home hub payload aggregating the primary rows shown on launch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct HomeHub {
     /// Top-level libraries.
     pub libraries: Vec<LibraryView>,
@@ -569,6 +593,7 @@ pub struct HomeHub {
 
 /// Audio or subtitle stream metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct TrackInfo {
     /// Stream index reported by Jellyfin.
     pub index: u32,
@@ -800,6 +825,7 @@ impl DeviceProfile {
 
 /// How Jellyfin is delivering the resolved media stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PlayMethod {
     /// Original file streamed directly without container remuxing or transcoding.
@@ -812,10 +838,12 @@ pub enum PlayMethod {
 
 /// Chapter marker within a media item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ChapterInfo {
     /// Chapter title (e.g. `Intro`, `Chapter 1`).
     pub name: String,
     /// Start offset in milliseconds.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub start_ms: u64,
 }
 
@@ -841,6 +869,7 @@ pub enum FavoriteMark {
 
 /// Jellyfin 10.10+ media segment category for Skip Intro / Skip Credits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum MediaSegmentKind {
     /// Opening title sequence.
@@ -859,17 +888,21 @@ pub enum MediaSegmentKind {
 
 /// Timed segment within a playable item (`GET /MediaSegments/{itemId}`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct MediaSegment {
     /// Segment classification.
     pub kind: MediaSegmentKind,
     /// Segment start offset in milliseconds.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub start_ms: u64,
     /// Segment end offset in milliseconds.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub end_ms: u64,
 }
 
 /// Media category used by Seerr (Jellyseerr / Overseerr / Seerr).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SeerrMediaType {
     /// Feature film.
@@ -880,6 +913,7 @@ pub enum SeerrMediaType {
 
 /// Availability / request lifecycle status reported by Seerr.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SeerrStatus {
     /// Not yet requested or in library.
@@ -898,8 +932,10 @@ pub enum SeerrStatus {
 
 /// Discover or search item returned by Seerr.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SeerrItem {
     /// TMDB identifier.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub tmdb_id: u64,
     /// Movie or TV series.
     pub media_type: SeerrMediaType,
@@ -919,10 +955,13 @@ pub struct SeerrItem {
 
 /// Media request entry returned by Seerr (`GET /api/v1/request`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SeerrRequest {
     /// Seerr request ID.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub id: u64,
     /// TMDB ID of requested media.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub tmdb_id: u64,
     /// Movie or TV series.
     pub media_type: SeerrMediaType,
@@ -938,6 +977,7 @@ pub struct SeerrRequest {
 
 /// TV season metadata returned by Seerr (`GET /api/v1/tv/{tmdbId}`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SeerrSeason {
     /// 1-based season number.
     pub season_number: u32,
@@ -949,6 +989,7 @@ pub struct SeerrSeason {
 
 /// Summary of whether Seerr is configured for the active Finsh account.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SeerrAccountStatus {
     /// Whether Seerr credentials are active for this account.
     pub configured: bool,
@@ -960,6 +1001,7 @@ pub struct SeerrAccountStatus {
 
 /// Summary of which external ratings providers have API keys saved.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct RatingsStatus {
     /// Whether a TVDB v4 API key is saved.
     pub tvdb: bool,
@@ -969,6 +1011,7 @@ pub struct RatingsStatus {
 
 /// Auto-discovered Jellyfin plugin admin configuration page (`GET /web/ConfigurationPages`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminPluginPage {
     /// Internal page slug (e.g. `introskipper`).
     pub name: String,
@@ -988,6 +1031,7 @@ pub struct AdminPluginPage {
 
 /// Admin capability manifest for the active Jellyfin account and server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminCapabilities {
     /// Whether the active account has `Policy.IsAdministrator == true`.
     pub is_admin: bool,
@@ -1007,6 +1051,7 @@ pub struct AdminCapabilities {
 
 /// Active client session shown on the Admin Dashboard (`GET /Sessions`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminSession {
     /// Jellyfin session ID (used for remote Stop / Message actions).
     pub id: String,
@@ -1025,8 +1070,10 @@ pub struct AdminSession {
     /// Whether playback is currently paused.
     pub is_paused: bool,
     /// Current playback offset in milliseconds.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub position_ms: u64,
     /// Total item duration in milliseconds, if known.
+    #[cfg_attr(feature = "ts-export", ts(type = "number | null"))]
     pub runtime_ms: Option<u64>,
     /// ISO-8601 last activity timestamp.
     pub last_activity_date: Option<String>,
@@ -1034,8 +1081,10 @@ pub struct AdminSession {
 
 /// Server activity log entry (`GET /System/ActivityLog/Entries`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminActivityEntry {
     /// Entry ID.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub id: u64,
     /// Headline message.
     pub name: String,
@@ -1051,6 +1100,7 @@ pub struct AdminActivityEntry {
 
 /// Self-describing Jellyfin scheduled task (`GET /ScheduledTasks`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminScheduledTask {
     /// Task ID used with `POST/DELETE /ScheduledTasks/Running/{id}`.
     pub id: String,
@@ -1072,6 +1122,7 @@ pub struct AdminScheduledTask {
 
 /// Configured Jellyfin library / virtual folder (`GET /Library/VirtualFolders`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminVirtualFolder {
     /// Library display name.
     pub name: String,
@@ -1089,6 +1140,7 @@ pub struct AdminVirtualFolder {
 
 /// Installed Jellyfin server plugin (`GET /Plugins`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminPlugin {
     /// Plugin GUID.
     pub id: String,
@@ -1104,10 +1156,12 @@ pub struct AdminPlugin {
 
 /// Server log file metadata (`GET /System/Logs`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminLogFile {
     /// Log filename (e.g. `log_20261220.log`).
     pub name: String,
     /// File size in bytes.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub size_bytes: u64,
     /// ISO-8601 modification timestamp.
     pub date_modified: String,
@@ -1115,6 +1169,7 @@ pub struct AdminLogFile {
 
 /// Server user entry shown in Admin Users (`GET /Users`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminUser {
     /// Jellyfin user ID.
     pub id: String,
@@ -1132,6 +1187,7 @@ pub struct AdminUser {
 
 /// Subset of Jellyfin user policy fields toggled from the admin dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminUserPolicyUpdate {
     /// Whether the user has administrator privileges.
     pub is_admin: bool,
@@ -1141,6 +1197,7 @@ pub struct AdminUserPolicyUpdate {
 
 /// Registered client device (`GET /Devices`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminDevice {
     /// Device ID (used with `DELETE /Devices?id=...`).
     pub id: String,
@@ -1158,6 +1215,7 @@ pub struct AdminDevice {
 
 /// Aggregated snapshot for the Finsh Admin Dashboard.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AdminDashboard {
     /// Server info, permissions, and auto-discovered plugin pages.
     pub capabilities: AdminCapabilities,
@@ -1175,12 +1233,14 @@ pub struct AdminDashboard {
 
 /// External multi-source ratings (TVDB, IMDb, Rotten Tomatoes, Metacritic, TMDB, AniList).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ExternalRatings {
     /// TVDB score (0..=10 or normalized).
     pub tvdb_score: Option<f32>,
     /// IMDb score (0..=10).
     pub imdb_score: Option<f32>,
     /// IMDb vote count.
+    #[cfg_attr(feature = "ts-export", ts(type = "number | null"))]
     pub imdb_votes: Option<u64>,
     /// Rotten Tomatoes Tomatometer (0..=100).
     pub rotten_tomatoes_critics: Option<u8>,
@@ -1196,14 +1256,19 @@ pub struct ExternalRatings {
 
 /// Summary statistics for the local metadata and image cache.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct CacheStats {
     /// Number of cached media items (indexed for FTS5 search).
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub item_count: u64,
     /// Number of cached full item detail records.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub detail_count: u64,
     /// Number of cached artwork files on disk.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub image_count: u64,
     /// Total bytes occupied by cached artwork files on disk.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub image_bytes: u64,
 }
 
@@ -1248,6 +1313,7 @@ pub struct PlaybackRequest {
 
 /// Negotiated playback plan returned by Jellyfin `PlaybackInfo`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct PlaybackPlan {
     /// Item ID being played.
     pub item_id: ItemId,
@@ -1260,6 +1326,7 @@ pub struct PlaybackPlan {
     /// Fully qualified stream URL ready for the player.
     pub stream_url: String,
     /// Total duration in milliseconds if known.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub duration_ms: u64,
     /// Available audio tracks for this media source.
     pub audio_tracks: Vec<TrackInfo>,
@@ -1294,6 +1361,7 @@ impl std::fmt::Debug for PlaybackPlan {
 
 /// Playback progress payload posted to `/Sessions/Playing*` endpoints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct PlaybackReport {
     /// Item ID being played.
     pub item_id: ItemId,
@@ -1304,6 +1372,7 @@ pub struct PlaybackReport {
     /// Delivery method active during playback.
     pub play_method: PlayMethod,
     /// Current playback position in milliseconds.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub position_ms: u64,
     /// Whether playback is currently paused.
     pub is_paused: bool,
@@ -1311,6 +1380,67 @@ pub struct PlaybackReport {
     pub audio_stream_index: Option<u32>,
     /// Active subtitle stream index, if any.
     pub subtitle_stream_index: Option<u32>,
+}
+
+/// Exports TypeScript wire definitions for all bridge domain models into `cfg`'s output directory.
+///
+/// # Errors
+///
+/// Returns [`ts_rs::ExportError`] if any type fails to write.
+#[cfg(feature = "ts-export")]
+pub fn export_ts_types(cfg: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
+    use ts_rs::TS as _;
+
+    ServerId::export_all(cfg)?;
+    UserId::export_all(cfg)?;
+    ItemId::export_all(cfg)?;
+    ServerProfile::export_all(cfg)?;
+    QuickConnectState::export_all(cfg)?;
+    SessionSummary::export_all(cfg)?;
+    AccountProfile::export_all(cfg)?;
+    PublicUser::export_all(cfg)?;
+    LibraryKind::export_all(cfg)?;
+    LibraryView::export_all(cfg)?;
+    MediaKind::export_all(cfg)?;
+    MediaItem::export_all(cfg)?;
+    PersonInfo::export_all(cfg)?;
+    TrickplayInfo::export_all(cfg)?;
+    ItemDetail::export_all(cfg)?;
+    LibrarySort::export_all(cfg)?;
+    SortOrder::export_all(cfg)?;
+    LibraryQuery::export_all(cfg)?;
+    PagedResult::<MediaItem>::export_all(cfg)?;
+    LibraryLatest::export_all(cfg)?;
+    HomeHub::export_all(cfg)?;
+    TrackInfo::export_all(cfg)?;
+    PlayMethod::export_all(cfg)?;
+    ChapterInfo::export_all(cfg)?;
+    MediaSegmentKind::export_all(cfg)?;
+    MediaSegment::export_all(cfg)?;
+    SeerrMediaType::export_all(cfg)?;
+    SeerrStatus::export_all(cfg)?;
+    SeerrItem::export_all(cfg)?;
+    SeerrRequest::export_all(cfg)?;
+    SeerrSeason::export_all(cfg)?;
+    SeerrAccountStatus::export_all(cfg)?;
+    RatingsStatus::export_all(cfg)?;
+    AdminPluginPage::export_all(cfg)?;
+    AdminCapabilities::export_all(cfg)?;
+    AdminSession::export_all(cfg)?;
+    AdminActivityEntry::export_all(cfg)?;
+    AdminScheduledTask::export_all(cfg)?;
+    AdminVirtualFolder::export_all(cfg)?;
+    AdminPlugin::export_all(cfg)?;
+    AdminLogFile::export_all(cfg)?;
+    AdminUser::export_all(cfg)?;
+    AdminUserPolicyUpdate::export_all(cfg)?;
+    AdminDevice::export_all(cfg)?;
+    AdminDashboard::export_all(cfg)?;
+    ExternalRatings::export_all(cfg)?;
+    CacheStats::export_all(cfg)?;
+    PlaybackPlan::export_all(cfg)?;
+    PlaybackReport::export_all(cfg)?;
+    Ok(())
 }
 
 #[cfg(test)]

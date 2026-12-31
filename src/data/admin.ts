@@ -1,6 +1,13 @@
 import type { FinshSession } from "finsh-native";
 import { isSafeHttpUrl } from "../format";
 import { call } from "./bridge";
+import type {
+  AdminCapabilities as WireCapabilities,
+  AdminDashboard as WireDashboard,
+  AdminDevice as WireAdminDevice,
+  AdminLogFile as WireLogFile,
+  AdminUser as WireAdminUser,
+} from "./wire";
 
 export interface AdminPluginPage {
   name: string;
@@ -104,110 +111,6 @@ export interface AdminDashboard {
   tasks: AdminScheduledTask[];
   libraries: AdminVirtualFolder[];
   plugins: AdminPlugin[];
-}
-
-interface WirePluginPage {
-  name: string;
-  display_name: string;
-  menu_section?: string | null;
-  menu_icon?: string | null;
-  plugin_id?: string | null;
-  enable_in_main_menu: boolean;
-  web_url: string;
-}
-
-interface WireCapabilities {
-  is_admin: boolean;
-  server_name: string;
-  server_version: string;
-  operating_system?: string | null;
-  can_restart: boolean;
-  can_shutdown: boolean;
-  plugin_pages: WirePluginPage[];
-}
-
-interface WireSession {
-  id: string;
-  user_name?: string | null;
-  client: string;
-  device_name: string;
-  now_playing_title?: string | null;
-  now_playing_subtitle?: string | null;
-  play_method?: string | null;
-  is_paused: boolean;
-  position_ms: number;
-  runtime_ms?: number | null;
-  last_activity_date?: string | null;
-}
-
-interface WireActivity {
-  id: number;
-  name: string;
-  short_overview?: string | null;
-  severity: string;
-  date: string;
-  kind: string;
-}
-
-interface WireTask {
-  id: string;
-  name: string;
-  category: string;
-  description?: string | null;
-  state: string;
-  current_progress_percent?: number | null;
-  last_execution_status?: string | null;
-  last_execution_end?: string | null;
-}
-
-interface WireFolder {
-  name: string;
-  item_id?: string | null;
-  collection_type?: string | null;
-  locations: string[];
-  refresh_status?: string | null;
-  refresh_progress?: number | null;
-}
-
-interface WirePlugin {
-  id: string;
-  name: string;
-  version: string;
-  status: string;
-  description?: string | null;
-}
-
-interface WireLogFile {
-  name: string;
-  size_bytes: number;
-  date_modified: string;
-}
-
-interface WireAdminUser {
-  id: string;
-  name: string;
-  is_admin: boolean;
-  is_disabled: boolean;
-  last_activity_date?: string | null;
-  primary_image_tag?: string | null;
-}
-
-interface WireAdminDevice {
-  id: string;
-  name: string;
-  app_name: string;
-  app_version: string;
-  last_user_name?: string | null;
-  date_last_activity?: string | null;
-}
-
-interface WireDashboard {
-  capabilities: WireCapabilities;
-  sessions: WireSession[];
-  activity: WireActivity[];
-  tasks: WireTask[];
-  libraries: WireFolder[];
-  plugins: WirePlugin[];
 }
 
 const toAdminUser = (u: WireAdminUser): AdminUser => ({

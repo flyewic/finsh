@@ -4,6 +4,7 @@ import { toRatings, toTitle, unique } from "./seerr";
 const none = {
   tvdb_score: null,
   imdb_score: null,
+  imdb_votes: null,
   rotten_tomatoes_critics: null,
   rotten_tomatoes_audience: null,
   metacritic: null,
@@ -21,7 +22,16 @@ test("ratings keep the order and the writing of their sites, and drop what's mis
 });
 
 test("a movie and a show with one TMDB id stay apart, repeats don't", () => {
-  const wire = { tmdb_id: 1, media_type: "movie" as const, title: null, poster_url: null, rating: 0, status: "unknown" as const };
+  const wire = {
+    id: 10,
+    tmdb_id: 1,
+    media_type: "movie" as const,
+    title: null,
+    poster_url: null,
+    rating: 0,
+    status: "unknown" as const,
+    requested_by: null,
+  };
   const movie = toTitle(wire);
   expect(movie.title).toBe("Untitled");
   expect(movie.rating).toBe(undefined);

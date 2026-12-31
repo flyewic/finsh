@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 
-use crate::deps;
+use crate::{codegen, deps};
 
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -39,6 +39,7 @@ impl Drop for TempDataDir {
 pub(crate) fn run() -> Result<()> {
     run_cmd("cargo", &["fmt", "--all", "--", "--check"], &[])?;
     deps::run()?;
+    codegen::run(codegen::Mode::Check)?;
     run_cmd(
         "cargo",
         &[
