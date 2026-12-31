@@ -32,7 +32,15 @@ const watchedOptions: { value: Watched; label: string }[] = [
 const FAVORITE_KINDS: MediaKind[] = ["movie", "series", "episode", "album"];
 
 /** A grid of everything in a library or a genre, with ways to narrow and order it. */
-function Browse(props: { title: string; noun: string; parentId?: string; genre?: string; favorites?: boolean; watchable: boolean }) {
+function Browse(props: {
+  title: string;
+  noun: string;
+  parentId?: string;
+  genre?: string;
+  favorites?: boolean;
+  watchable: boolean;
+  shape?: "poster" | "square";
+}) {
   const sort = signal<Sort>("added");
   const watched = signal<Watched>("all");
   const pager = createPager(() => ({
@@ -47,6 +55,7 @@ function Browse(props: { title: string; noun: string; parentId?: string; genre?:
     <MediaGrid
       testID="library-grid"
       pager={pager}
+      shape={props.shape}
       header={
         <PageHeader
           title={props.title}
@@ -88,6 +97,7 @@ export function Library(props: { id: string }) {
       noun={noun[library()?.kind ?? "other"]}
       parentId={id}
       watchable={library()?.kind !== "music"}
+      shape={library()?.kind === "music" ? "square" : "poster"}
     />
   );
 }

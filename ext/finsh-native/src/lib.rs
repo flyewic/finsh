@@ -31,7 +31,8 @@ use bridge::{
     default_identity, device_profile_for_host, encode_result, finish_auth_blocking,
     install_seerr_auth, offload_blocking, parse_csv_item_ids, parse_positive_u64,
     resolve_cache_dir, resolve_data_dir, run_engine_blocking, run_with_creds,
-    run_with_public_server, run_with_seerr, snapshot_creds, snapshot_ratings, with_server_meta,
+    run_with_public_server, run_with_seerr, snapshot_creds, snapshot_creds_with_epoch,
+    snapshot_ratings, spawn_cache_write, with_server_meta,
 };
 use bridge::{encode_err, encode_ok};
 
@@ -692,10 +693,11 @@ impl FinshSession {
                 Err(err) => return encode_err(err),
             };
             offload_blocking(move || {
-                let (api, server, user_id, token) = match snapshot_creds(&engine) {
-                    Ok(c) => c,
-                    Err(err) => return encode_err(err),
-                };
+                let (api, server, user_id, token, expected_epoch) =
+                    match snapshot_creds_with_epoch(&engine) {
+                        Ok(c) => c,
+                        Err(err) => return encode_err(err),
+                    };
                 let mut query: LibraryQuery = match serde_json::from_str(&query_json) {
                     Ok(q) => q,
                     Err(err) => return encode_err(format!("invalid library query: {err}")),
@@ -706,26 +708,38 @@ impl FinshSession {
                 }
                 match api.query_items(&server, &token, &user_id, &query) {
                     Ok(page) => {
-                        if let Ok(mut guard) = engine.lock() {
-                            drop(guard.save_media_items_cache(&server.id, &user_id, &page.items));
-                            let is_browse_first_page = query.start_index == 0
-                                && query
-                                    .search_term
-                                    .as_deref()
-                                    .is_none_or(|s| s.trim().is_empty());
-                            if is_browse_first_page
-                                && let Ok(serialized) = serde_json::to_string(&page)
-                            {
-                                let bucket = library_page_cache_bucket(&query);
-                                drop(guard.save_account_json_cache(
+                        let encoded = encode_ok(&page);
+                        let is_browse_first_page = query.start_index == 0
+                            && query
+                                .search_term
+                                .as_deref()
+                                .is_none_or(|s| s.trim().is_empty());
+                        let bucket =
+                            is_browse_first_page.then(|| library_page_cache_bucket(&query));
+                        let bg_engine = Arc::clone(&engine);
+                        spawn_cache_write(move || {
+                            if let Ok(mut guard) = bg_engine.lock() {
+                                if guard.cache_epoch() != expected_epoch {
+                                    return;
+                                }
+                                drop(guard.save_media_items_cache(
                                     &server.id,
                                     &user_id,
-                                    &bucket,
-                                    &serialized,
+                                    &page.items,
                                 ));
+                                if let Some(bucket) = bucket
+                                    && let Ok(serialized) = serde_json::to_string(&page)
+                                {
+                                    drop(guard.save_account_json_cache(
+                                        &server.id,
+                                        &user_id,
+                                        &bucket,
+                                        &serialized,
+                                    ));
+                                }
                             }
-                        }
-                        encode_ok(page)
+                        });
+                        encoded
                     }
                     Err(err) => encode_err(err.to_string()),
                 }

@@ -172,6 +172,39 @@ where
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn cache_writer_pool() -> Option<&'static Mutex<mpsc::Sender<BlockingJob>>> {
+    static POOL: OnceLock<Option<Mutex<mpsc::Sender<BlockingJob>>>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<BlockingJob>();
+        let spawned = thread::Builder::new()
+            .name("finsh-cache-writer".to_owned())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)));
+                }
+            })
+            .is_ok();
+        spawned.then(|| Mutex::new(tx))
+    })
+    .as_ref()
+}
+
+/// Dispatches a fire-and-forget cache write onto a dedicated single-thread FIFO worker
+/// so SQLite writes preserve arrival order without starving foreground I/O workers.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn_cache_write<F>(work: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    let job: BlockingJob = Box::new(work);
+    if let Some(pool) = cache_writer_pool()
+        && let Ok(tx) = pool.lock()
+    {
+        drop(tx.send(job));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn snapshot_api(engine: &Mutex<NativeEngine>) -> Result<HttpJellyfinClient, String> {
     let guard = engine
         .lock()
@@ -188,6 +221,23 @@ pub(crate) fn snapshot_creds(
         .map_err(|_poisoned| "engine lock poisoned".to_owned())?;
     let (server, user_id, token) = guard.active_credentials().map_err(|err| err.to_string())?;
     Ok((guard.clone_http_client(), server, user_id, token))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn snapshot_creds_with_epoch(
+    engine: &Mutex<NativeEngine>,
+) -> Result<(HttpJellyfinClient, ServerProfile, UserId, String, u64), String> {
+    let guard = engine
+        .lock()
+        .map_err(|_poisoned| "engine lock poisoned".to_owned())?;
+    let (server, user_id, token) = guard.active_credentials().map_err(|err| err.to_string())?;
+    Ok((
+        guard.clone_http_client(),
+        server,
+        user_id,
+        token,
+        guard.cache_epoch(),
+    ))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

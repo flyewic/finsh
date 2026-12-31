@@ -413,7 +413,7 @@ impl JellyfinClient for HttpJellyfinClient {
             SortOrder::Descending => "Descending",
         };
         let mut url = format!(
-            "{}/Users/{}/Items?Recursive=true&StartIndex={}&Limit={}&SortBy={sort_by}&SortOrder={sort_order}&Fields=Overview&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
+            "{}/Users/{}/Items?Recursive=true&StartIndex={}&Limit={}&SortBy={sort_by}&SortOrder={sort_order}&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb",
             server.base_url,
             urlencoding::encode(&user_id.0),
             query.start_index,

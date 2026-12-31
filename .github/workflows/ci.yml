@@ -51,16 +51,21 @@ jobs:
         id: cache-nsh
         uses: actions/cache@v4
         with:
-          path: ~/.local/bin/nsh
-          key: nsh-${{ runner.os }}-${{ env.NSH_VERSION }}
+          path: |
+            ~/.local/bin/nsh
+            ~/.nsh/bin
+          key: nsh-v2-${{ runner.os }}-${{ env.NSH_VERSION }}
 
       - name: Install NSH CLI
-        if: steps.cache-nsh.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL "https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}/install.sh" | sh
+          if [ ! -x "$HOME/.nsh/bin/nsh" ]; then
+            curl -fsSL "https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}/install.sh" | sh
+          fi
 
       - name: Add NSH CLI to PATH
-        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
 
       - name: Run xtask check
         run: cargo run -p xtask -- check
