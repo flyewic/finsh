@@ -1,4 +1,5 @@
 import { batch, effect, type ReadonlyListSource, signal, untracked } from "nsh";
+import * as Res from "../std/result";
 import { dataVersion, source } from "../store";
 import type { ItemQuery, MediaItem } from "../types";
 
@@ -115,34 +116,37 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
         .catch(() => {});
     }
 
-    try {
-      const page = await lib.items({ ...current, start, limit });
-      liveDone = true;
-      if (id !== run) return;
-      next = start + page.items.length;
-      const kept = start ? items() : [];
-      if (!start) seen.clear();
-      const added: MediaItem[] = [];
-      for (const item of page.items) {
-        if (seen.has(item.id)) continue;
-        seen.add(item.id);
-        added.push(item);
-      }
-      batch(() => {
-        // A library that changed between pages can repeat an item.
-        if (kept.length) appendItems(kept, added);
-        else replaceItems(added);
-        total.set(page.items.length ? page.total : next);
-        status.set(READY);
-      });
-    } catch (cause) {
-      if (id !== run) return;
+    const pageResult = await Res.tryCatchAsync(
+      () => lib.items({ ...current, start, limit }),
+      (cause) => cause,
+    );
+    liveDone = true;
+    if (id !== run) return;
+    if (!pageResult.ok) {
       batch(() => {
         // Items of another query would contradict the filters on screen.
         if (!start) replaceItems([]);
-        status.set({ status: "failed", error: cause });
+        status.set({ status: "failed", error: pageResult.error });
       });
+      return;
     }
+    const page = pageResult.value;
+    next = start + page.items.length;
+    const kept = start ? items() : [];
+    if (!start) seen.clear();
+    const added: MediaItem[] = [];
+    for (const item of page.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      added.push(item);
+    }
+    batch(() => {
+      // A library that changed between pages can repeat an item.
+      if (kept.length) appendItems(kept, added);
+      else replaceItems(added);
+      total.set(page.items.length ? page.total : next);
+      status.set(READY);
+    });
   }
 
   effect(() => {

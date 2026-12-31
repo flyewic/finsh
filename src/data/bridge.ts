@@ -546,8 +546,8 @@ export function liveSource(session: FinshSession): Source {
       return toHub(await call<WireHub>(session.loadHomeHubJson(HOME_ROW_LIMIT)));
     },
     async cachedHome(): Promise<HomeHub | null> {
-      const hub = await call<WireHub | null>(session.loadCachedHomeHubJson());
-      return hub ? toHub(hub) : null;
+      const result = await callResult<WireHub | null>(session.loadCachedHomeHubJson());
+      return result.ok && result.value ? toHub(result.value) : null;
     },
     async items(q) {
       const page = await call<{ items: WireItem[]; total_count: number }>(
@@ -557,25 +557,25 @@ export function liveSource(session: FinshSession): Source {
     },
     async cachedItems(q) {
       if (q.start !== 0 || q.search?.trim()) return null;
-      const page = await call<{ items: WireItem[]; total_count: number } | null>(
+      const result = await callResult<{ items: WireItem[]; total_count: number } | null>(
         session.loadCachedItemsQueryJson(JSON.stringify(toWireQuery(q))),
       );
-      return page ? { items: page.items.map(item), total: page.total_count } : null;
+      return result.ok && result.value ? { items: result.value.items.map(item), total: result.value.total_count } : null;
     },
     detail: async (id) => toDetail(await call<WireDetail>(session.getItemDetailJson(id)), images),
     cachedDetail: async (id) => {
-      const wire = await call<WireDetail | null>(session.loadCachedItemDetailJson(id));
-      return wire ? toDetail(wire, images) : null;
+      const result = await callResult<WireDetail | null>(session.loadCachedItemDetailJson(id));
+      return result.ok && result.value ? toDetail(result.value, images) : null;
     },
     seasons: async (id) => (await call<WireItem[]>(session.getSeasonsJson(id))).map(item),
     cachedSeasons: async (id) => {
-      const wire = await call<WireItem[] | null>(session.loadCachedSeasonsJson(id));
-      return wire ? wire.map(item) : null;
+      const result = await callResult<WireItem[] | null>(session.loadCachedSeasonsJson(id));
+      return result.ok && result.value ? result.value.map(item) : null;
     },
     episodes: async (id, seasonId) => (await call<WireItem[]>(session.getEpisodesJson(id, seasonId))).map(item),
     cachedEpisodes: async (id, seasonId) => {
-      const wire = await call<WireItem[] | null>(session.loadCachedEpisodesJson(id, seasonId));
-      return wire ? wire.map(item) : null;
+      const result = await callResult<WireItem[] | null>(session.loadCachedEpisodesJson(id, seasonId));
+      return result.ok && result.value ? result.value.map(item) : null;
     },
     cachedSearch: async (query, limit = 20) =>
       (await call<WireItem[]>(session.searchCachedItemsJson(query, limit))).map(item),

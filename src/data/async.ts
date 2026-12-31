@@ -1,4 +1,6 @@
 import { cleanup, resource, type Resource, signal } from "nsh";
+import * as Opt from "../std/option";
+import * as Res from "../std/result";
 import { errorText } from "./bridge";
 
 export interface DebouncedSignal {
@@ -76,14 +78,14 @@ export function createAction(): ActionState {
       if (busy() || isDisposed) return undefined;
       busy.set(true);
       if (opts?.clearNotice !== false) notice.set("");
-      try {
-        return await fn();
-      } catch (error) {
-        if (!isDisposed) notice.set(opts?.onError ? opts.onError(error) : errorText(error));
-        return undefined;
-      } finally {
-        if (!isDisposed) busy.set(false);
+      const result = await Res.tryCatchAsync(fn, (error) => error);
+      if (!isDisposed) {
+        busy.set(false);
+        if (!result.ok) {
+          notice.set(opts?.onError ? opts.onError(result.error) : errorText(result.error));
+        }
       }
+      return result.ok ? result.value : undefined;
     },
   };
 }
@@ -104,11 +106,11 @@ export function createCachedResource<T, S>(
   });
 
   if (loadCached) {
-    void loadCached()
-      .then((value) => {
-        if (!disposed && value !== null && value !== undefined) cached.set(value);
-      })
-      .catch(() => {});
+    void Res.tryCatchAsync(loadCached, () => null).then((result) => {
+      if (disposed || !result.ok) return;
+      const present = Opt.fromNullable(result.value);
+      if (present.some) cached.set(present.value);
+    });
   }
 
   const fresh = resource(sourceKey, fetchFresh);

@@ -1,6 +1,6 @@
 import { platform } from "nsh";
 import { FinshMeta, type FinshSession } from "finsh-native";
-import { call, decode } from "../data/bridge";
+import { call, decode, decodeResult } from "../data/bridge";
 import { persistedSignal } from "../data/persisted";
 
 export type PlayerBackendChoice = "system" | "external_mpv";
@@ -65,9 +65,6 @@ export function pollExternalMpvStatus(session: FinshSession): ExternalMpvStatus 
 }
 
 export function stopExternalMpv(session: FinshSession): void {
-  try {
-    decode(session.stopExternalMpvJson());
-  } catch {
-    // Best-effort cleanup on unmount.
-  }
+  // Best-effort cleanup on unmount.
+  void decodeResult(session.stopExternalMpvJson());
 }
