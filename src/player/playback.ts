@@ -19,8 +19,8 @@ const MISSING_PLUGIN =
   "This computer is missing a GStreamer plug-in the video needs. The gst-plugins-good and gst-libav packages cover most files.";
 
 /** Subtitles made of pictures. Only the server can draw them, into the video. */
-const IMAGE_CODECS = ["pgssub", "pgs", "dvdsub", "dvbsub", "vobsub", "hdmv_pgs_subtitle", "dvd_subtitle"];
-const isImage = (track: Track | undefined) => !!track && IMAGE_CODECS.includes(track.codec.toLowerCase());
+const IMAGE_CODECS = new Set(["pgssub", "pgs", "dvdsub", "dvbsub", "vobsub", "hdmv_pgs_subtitle", "dvd_subtitle"]);
+const isImage = (track: Track | undefined) => !!track && IMAGE_CODECS.has(track.codec.toLowerCase());
 
 const QUALITY_KEY = "finsh.quality";
 export const QUALITY_OPTIONS: { value: number; title: string }[] = [

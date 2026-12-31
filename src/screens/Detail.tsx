@@ -86,9 +86,9 @@ function createSeasons(seriesId: string) {
 type Seasons = ReturnType<typeof createSeasons>;
 
 function EpisodeRow(props: { episode: MediaItem; onError: (error: unknown) => void }) {
-  const prefix = () => (props.episode.episodeNumber != null ? `${props.episode.episodeNumber}. ` : "");
+  const prefix = () => (props.episode.episodeNumber !== undefined ? `${props.episode.episodeNumber}. ` : "");
   const accessible = () =>
-    props.episode.episodeNumber != null
+    props.episode.episodeNumber !== undefined
       ? `Play episode ${props.episode.episodeNumber}, ${props.episode.title}`
       : `Play ${props.episode.title}`;
   return (
@@ -132,7 +132,7 @@ function EpisodeRow(props: { episode: MediaItem; onError: (error: unknown) => vo
       </Press>
       <WatchedButton
         item={props.episode}
-        name={props.episode.episodeNumber != null ? `episode ${props.episode.episodeNumber}` : props.episode.title}
+        name={props.episode.episodeNumber !== undefined ? `episode ${props.episode.episodeNumber}` : props.episode.title}
         onError={props.onError}
         class="size-11 shrink-0 pointer-fine:size-9"
       />

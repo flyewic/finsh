@@ -2,7 +2,7 @@
 import type { FinshSession } from "finsh-native";
 import { isSafeHttpUrl } from "../format";
 import type { Maybe, Ratings, SeerrKind, SeerrSeason, SeerrStatus, SeerrTitle } from "../types";
-import { artFor, BridgeError, call } from "./bridge";
+import { artFor, BridgeError, call, callResult } from "./bridge";
 import { pollUntil } from "./poll";
 
 const POLL_MS = 2000;
@@ -65,26 +65,20 @@ export async function seerrSignIn(session: FinshSession, url: string, login: See
   if (login.method === "key") {
     await call(session.configureSeerrJson(url, login.key));
     // A key is stored as it is. Only using it tells whether it works.
-    try {
-      await call(session.seerrDiscoverJson("trending", 1));
-    } catch (error) {
-      try {
-        await call(session.seerrSignOutJson());
-      } catch {
-        // Don't mask the original error.
-      }
-      throw error;
+    const verified = await callResult(session.seerrDiscoverJson("trending", 1));
+    if (!verified.ok) {
+      await callResult(session.seerrSignOutJson());
+      throw verified.error;
     }
     return;
   }
   const signIn = login.method === "jellyfin" ? session.seerrAuthJellyfinJson : session.seerrAuthLocalJson;
-  try {
-    await call(signIn.call(session, url, login.user, login.password));
-  } catch (error) {
-    if (error instanceof BridgeError && error.detail === "seerr authentication failed") {
-      throw new BridgeError("Seerr didn't accept that name and password.", error.detail);
+  const result = await callResult(signIn.call(session, url, login.user, login.password));
+  if (!result.ok) {
+    if (result.error.code === "seerr_unauthorized") {
+      throw new BridgeError("Seerr didn't accept that name and password.", result.error.detail, "seerr_unauthorized");
     }
-    throw error;
+    throw result.error;
   }
 }
 
@@ -117,11 +111,7 @@ export async function seerrPlexSignIn(
   if (!pin.auth_token) return;
   await call(session.seerrAuthPlexJson(url, pin.auth_token));
   if (signal.aborted) {
-    try {
-      await call(session.seerrSignOutJson());
-    } catch {
-      // Best-effort cleanup on abort.
-    }
+    await callResult(session.seerrSignOutJson());
   }
 }
 

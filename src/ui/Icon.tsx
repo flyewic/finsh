@@ -61,11 +61,11 @@ export function Icon(props: { name: IconName; class?: string; size?: number }) {
   // Text grows on a TV, so icons do too, with room on both sides for the difference.
   const grow = () => Math.min(1.6, scale());
   const style = () => {
-    const tv = isTv();
-    if (!tv && props.size === undefined) return undefined;
+    const tvMode = isTv();
+    if (!tvMode && props.size === undefined) return undefined;
     return {
       ...(props.size !== undefined ? { width: props.size, height: props.size } : {}),
-      ...(tv ? { transform: [{ scale: grow() }], marginHorizontal: ((grow() - 1) * iconSize(props.class, props.size)) / 2 } : {}),
+      ...(tvMode ? { transform: [{ scale: grow() }], marginHorizontal: ((grow() - 1) * iconSize(props.class, props.size)) / 2 } : {}),
     };
   };
   return (

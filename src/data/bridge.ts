@@ -2,6 +2,8 @@
 import { platform } from "nsh";
 import type { FinshSession } from "finsh-native";
 import { useExternalMpv } from "../player/backend";
+import { err, ok, type Result } from "../std";
+import * as Res from "../std/result";
 import type {
   Art,
   Chapter,
@@ -120,12 +122,27 @@ export interface QuickConnectState {
   authenticated: boolean;
 }
 
-/** A failed bridge call. `message` is fit to show. */
+export type BridgeErrorCode =
+  | "unauthorized"
+  | "seerr_unauthorized"
+  | "seerr_not_configured"
+  | "seerr_network"
+  | "seerr_conflict"
+  | "seerr_forbidden"
+  | "seerr_protocol"
+  | "network"
+  | "not_found"
+  | "protocol"
+  | "unsupported_platform"
+  | "unknown";
+
+/** A failed bridge call. `message` is fit to show; `code` is safe to branch on. */
 export class BridgeError extends Error {
   constructor(
     message: string,
     /** The error as the engine worded it. */
     readonly detail: string,
+    readonly code: BridgeErrorCode = classify(detail).code,
   ) {
     super(message);
   }
@@ -136,25 +153,60 @@ export const errorText = (error: unknown): string =>
   error instanceof BridgeError ? error.message : "Something went wrong. Try again.";
 
 const FORBIDDEN = "seerr forbidden:";
-function describe(detail: string): string {
+function classify(detail: string): { readonly code: BridgeErrorCode; readonly message: string } {
   if (detail === "authentication failed" || detail === "not signed in") {
-    return "The server no longer accepts this sign-in. Sign out and sign in again.";
+    return {
+      code: "unauthorized",
+      message: "The server no longer accepts this sign-in. Sign out and sign in again.",
+    };
   }
-  if (detail === "seerr authentication failed") return "Seerr no longer accepts this sign-in. Connect it again in Settings.";
-  if (detail === "seerr is not configured") return "Seerr isn't connected. Connect it in Settings.";
-  if (detail.startsWith("seerr network error")) return "Couldn't reach Seerr. Check the address and your connection.";
-  if (detail.startsWith("seerr protocol error: HTTP 409")) return "Someone already requested this.";
+  if (detail === "seerr authentication failed") {
+    return {
+      code: "seerr_unauthorized",
+      message: "Seerr no longer accepts this sign-in. Connect it again in Settings.",
+    };
+  }
+  if (detail === "seerr is not configured") {
+    return { code: "seerr_not_configured", message: "Seerr isn't connected. Connect it in Settings." };
+  }
+  if (detail.startsWith("seerr network error")) {
+    return { code: "seerr_network", message: "Couldn't reach Seerr. Check the address and your connection." };
+  }
+  if (detail.startsWith("seerr protocol error: HTTP 409")) {
+    return { code: "seerr_conflict", message: "Someone already requested this." };
+  }
   // Seerr says which limit or permission is in the way.
   if (detail.startsWith(FORBIDDEN)) {
-    return detail.slice(FORBIDDEN.length).trim() || "Your Seerr account isn't allowed to do that.";
+    return {
+      code: "seerr_forbidden",
+      message: detail.slice(FORBIDDEN.length).trim() || "Your Seerr account isn't allowed to do that.",
+    };
   }
-  if (detail.startsWith("seerr")) return "Seerr sent an answer Finsh doesn't understand.";
-  if (detail.startsWith("network error")) return "Couldn't reach the server. Check the address and your connection.";
-  if (detail.startsWith("protocol error: HTTP 404")) return "The server couldn't find that.";
-  if (detail.startsWith("protocol error")) return "The server sent an answer Finsh doesn't understand.";
-  if (detail.includes("wasm32")) return "Connecting to a server isn't available in the browser yet.";
-  return "Something went wrong. Try again.";
+  if (detail.startsWith("seerr")) {
+    return { code: "seerr_protocol", message: "Seerr sent an answer Finsh doesn't understand." };
+  }
+  if (detail.startsWith("network error")) {
+    return { code: "network", message: "Couldn't reach the server. Check the address and your connection." };
+  }
+  if (detail.startsWith("protocol error: HTTP 404")) {
+    return { code: "not_found", message: "The server couldn't find that." };
+  }
+  if (detail.startsWith("protocol error")) {
+    return { code: "protocol", message: "The server sent an answer Finsh doesn't understand." };
+  }
+  if (detail.includes("wasm32")) {
+    return {
+      code: "unsupported_platform",
+      message: "Connecting to a server isn't available in the browser yet.",
+    };
+  }
+  return { code: "unknown", message: "Something went wrong. Try again." };
 }
+
+const bridgeError = (detail: string, classifiedDetail = detail): BridgeError => {
+  const { code, message } = classify(classifiedDetail);
+  return new BridgeError(message, detail, code);
+};
 
 let misreadsFractionsCache: boolean | undefined;
 /** Evaluated lazily once: GTK sets the locale as it starts, which may be after this file is read. */
@@ -192,21 +244,49 @@ export const rewriteFractions = (json: string): string =>
  */
 const parseJson = (json: string): unknown => JSON.parse(misreadsFractions() ? rewriteFractions(json) : json);
 
-/** Unwraps `{ ok: "true", data } | { ok: "false", error }`. */
-export function decode<T>(json: string): T {
-  const envelope = parseJson(json);
+/** Decodes `{ ok: "true", data } | { ok: "false", error }` into a typed `Result`. */
+export function decodeResult<T>(json: string): Result<T, BridgeError> {
+  const parsed = Res.tryCatch(
+    () => parseJson(json),
+    () => bridgeError("invalid bridge envelope", "protocol error"),
+  );
+  if (!parsed.ok) return parsed;
+  const envelope = parsed.value;
   if (typeof envelope !== "object" || envelope === null) {
-    throw new BridgeError(describe("protocol error"), "invalid bridge envelope");
+    return err(bridgeError("invalid bridge envelope", "protocol error"));
   }
   const record = envelope as Record<string, unknown>;
-  if (record.ok === "true") return record.data as T;
+  if (record.ok === "true") return ok(record.data as T);
   if (record.ok === "false" && typeof record.error === "string") {
-    throw new BridgeError(describe(record.error), record.error);
+    return err(bridgeError(record.error));
   }
-  throw new BridgeError(describe("protocol error"), "invalid bridge envelope");
+  return err(bridgeError("invalid bridge envelope", "protocol error"));
 }
 
-export const call = async <T>(request: Promise<string>): Promise<T> => decode<T>(await request);
+/** Awaits a bridge call and decodes its JSON envelope into a `Result`. */
+export const callResult = async <T>(request: Promise<string>): Promise<Result<T, BridgeError>> => {
+  const raw = await Res.tryCatchAsync(
+    () => request,
+    (cause) =>
+      cause instanceof BridgeError
+        ? cause
+        : bridgeError(cause instanceof Error ? cause.message : "bridge call failed", "unknown"),
+  );
+  return Res.andThen(raw, (json) => decodeResult<T>(json));
+};
+
+/** Unwraps `{ ok: "true", data } | { ok: "false", error }`. */
+export function decode<T>(json: string): T {
+  const result = decodeResult<T>(json);
+  if (result.ok) return result.value;
+  throw result.error;
+}
+
+export const call = async <T>(request: Promise<string>): Promise<T> => {
+  const result = await callResult<T>(request);
+  if (result.ok) return result.value;
+  throw result.error;
+};
 
 const PALETTE: [base: string, glow: string][] = [
   ["#10233f", "#5197ed"],

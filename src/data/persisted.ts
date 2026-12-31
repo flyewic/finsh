@@ -24,7 +24,7 @@ export function persistedSignal<T>(
     hydration ??= (async () => {
       try {
         const raw = await Storage.getItem(key);
-        if (dirty || raw == null) return;
+        if (dirty || raw === null || raw === undefined) return;
         const parsed = parse(raw);
         if (parsed !== undefined) value.set(parsed);
       } catch {

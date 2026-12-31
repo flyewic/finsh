@@ -83,6 +83,16 @@ pub(crate) fn run() -> Result<()> {
     )?;
     run_cmd("nsh", &["check"], &[])?;
 
+    if has_program("oxlint") {
+        run_cmd(
+            "oxlint",
+            &["--deny-warnings", "-c", ".oxlintrc.json", "."],
+            &[],
+        )?;
+    } else {
+        println!("==> skipping oxlint (oxlint not found on PATH)");
+    }
+
     let nsh_temp_data = TempDataDir::new()?;
     let nsh_xdg = nsh_temp_data.0.to_string_lossy().into_owned();
     run_cmd(
@@ -96,6 +106,13 @@ pub(crate) fn run() -> Result<()> {
 
     println!("xtask check: all checks passed");
     Ok(())
+}
+
+fn has_program(program: &str) -> bool {
+    Command::new(program)
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 fn has_wasm32_target() -> bool {

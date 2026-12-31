@@ -1,4 +1,4 @@
-import { cleanup, keymap, Overlay, signal, Text, untracked, View, type ViewRef } from "nsh";
+import { cleanup, keymap, Overlay, signal, Text, untracked, type ViewRef } from "nsh";
 import { Tooltip } from "nsh/base";
 import type { Box } from "../focus";
 import { isTv } from "../layout";

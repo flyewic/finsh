@@ -1,6 +1,6 @@
 import type { FinshSession } from "finsh-native";
 import type { SavedAccount } from "../types";
-import { BridgeError, call, type QuickConnectState } from "./bridge";
+import { BridgeError, call, callResult, type QuickConnectState } from "./bridge";
 import { pause, pollUntil } from "./poll";
 
 export { pause };
@@ -35,13 +35,16 @@ export async function passwordSignIn(
 ) {
   await call(session.probeServerJson(url));
   if (signal.aborted) throw new Cancelled();
-  try {
-    await call(session.signInJson(url, username, password));
-  } catch (error) {
-    if (error instanceof BridgeError && error.detail === "authentication failed") {
-      throw new BridgeError("That username and password don't match an account on this server.", error.detail);
+  const signedIn = await callResult(session.signInJson(url, username, password));
+  if (!signedIn.ok) {
+    if (signedIn.error.code === "unauthorized") {
+      throw new BridgeError(
+        "That username and password don't match an account on this server.",
+        signedIn.error.detail,
+        "unauthorized",
+      );
     }
-    throw error;
+    throw signedIn.error;
   }
   await settle(session, signal, previous);
 }
@@ -58,15 +61,18 @@ export async function quickConnect(
   await call(session.probeServerJson(url));
   if (signal.aborted) throw new Cancelled();
 
-  let challenge: QuickConnectState;
-  try {
-    challenge = await call<QuickConnectState>(session.initiateQuickConnectJson(url));
-  } catch (error) {
-    if (error instanceof BridgeError && !error.detail.startsWith("network error")) {
-      throw new BridgeError("Quick Connect is turned off on this server. Sign in with a password instead.", error.detail);
+  const started = await callResult<QuickConnectState>(session.initiateQuickConnectJson(url));
+  if (!started.ok) {
+    if (started.error.code !== "network") {
+      throw new BridgeError(
+        "Quick Connect is turned off on this server. Sign in with a password instead.",
+        started.error.detail,
+        started.error.code,
+      );
     }
-    throw error;
+    throw started.error;
   }
+  let challenge = started.value;
   if (signal.aborted) throw new Cancelled();
   onCode(challenge.code);
 
@@ -79,8 +85,7 @@ export async function quickConnect(
       poll: () => call<QuickConnectState>(session.pollQuickConnectJson(url, challenge.secret)),
       isDone: (state) => state.authenticated,
       onTimeout: expired,
-      onError: (error) =>
-        error instanceof BridgeError && error.detail.startsWith("protocol error: HTTP 404") ? expired() : undefined,
+      onError: (error) => (error instanceof BridgeError && error.code === "not_found" ? expired() : undefined),
     });
     if (!resolved) throw new Cancelled();
     challenge = resolved;

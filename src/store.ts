@@ -216,7 +216,7 @@ export async function switchAccount(saved: SavedAccount) {
 }
 
 /** The saved sign-in no longer works: what the form needs to renew it. */
-export const expired = (error: unknown) => error instanceof BridgeError && error.detail === "not signed in";
+export const expired = (error: unknown) => error instanceof BridgeError && error.code === "unauthorized";
 export const prefillFor = (saved: SavedAccount): ConnectPrefill => ({
   serverUrl: saved.serverUrl,
   username: saved.name,
