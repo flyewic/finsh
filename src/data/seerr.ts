@@ -1,25 +1,30 @@
 // Seerr: finds and requests what the library doesn't have yet. Its sign-in belongs to the open account.
 import type { FinshSession } from "finsh-native";
 import { isSafeHttpUrl } from "../format";
-import type { Maybe, Ratings, SeerrKind, SeerrSeason, SeerrStatus, SeerrTitle } from "../types";
+import type { Maybe, Ratings, SeerrSeason, SeerrStatus, SeerrTitle } from "../types";
 import { artFor, BridgeError, call, callResult } from "./bridge";
 import { pollUntil } from "./poll";
+import type {
+  ExternalRatings as WireRatings,
+  RatingsStatus as RatingKeys,
+  SeerrAccountStatus,
+  SeerrItem,
+  SeerrRequest,
+  SeerrSeason as WireSeerrSeason,
+} from "./wire";
 
 const POLL_MS = 2000;
 /** Plex drops an unused code after about this long. */
 const PIN_LIFETIME_MS = 15 * 60_000;
 const POLL_RETRIES = 3;
 
-interface WireTitle {
-  tmdb_id: number;
-  media_type: SeerrKind;
-  title: Maybe<string>;
-  year?: Maybe<number>;
-  overview?: Maybe<string>;
-  poster_url: Maybe<string>;
-  rating?: Maybe<number>;
-  status: SeerrStatus;
-}
+type WireTitle =
+  | SeerrItem
+  | (SeerrRequest & {
+      year?: Maybe<number>;
+      overview?: Maybe<string>;
+      rating?: Maybe<number>;
+    });
 
 interface WirePin {
   id: number;
@@ -55,9 +60,7 @@ export type SeerrLogin =
   | { method: "key"; key: string };
 
 export async function seerrAccount(session: FinshSession): Promise<SeerrAccount | null> {
-  const status = await call<{ configured: boolean; base_url: Maybe<string>; display_name: Maybe<string> }>(
-    session.seerrStatusJson(),
-  );
+  const status = await call<SeerrAccountStatus>(session.seerrStatusJson());
   return status.configured ? { url: status.base_url ?? "", name: status.display_name ?? undefined } : null;
 }
 
@@ -121,9 +124,7 @@ export const seerrApi = (session: FinshSession) => ({
   requests: () => titles(session.seerrRequestsJson(REQUESTS)),
   /** Without the specials, which Seerr leaves out of "all seasons" too. */
   async seasons(tmdbId: number): Promise<SeerrSeason[]> {
-    const list = await call<{ season_number: number; name: Maybe<string>; episode_count: Maybe<number> }[]>(
-      session.seerrTvSeasonsJson(tmdbId),
-    );
+    const list = await call<WireSeerrSeason[]>(session.seerrTvSeasonsJson(tmdbId));
     return list
       .filter((season) => season.season_number > 0)
       .map((season) => ({
@@ -143,16 +144,6 @@ export const seerrApi = (session: FinshSession) => ({
 });
 const REQUESTS = 20;
 
-interface WireRatings {
-  tvdb_score: Maybe<number>;
-  imdb_score: Maybe<number>;
-  rotten_tomatoes_critics: Maybe<number>;
-  rotten_tomatoes_audience: Maybe<number>;
-  metacritic: Maybe<number>;
-  tmdb_score: Maybe<number>;
-  anilist_score: Maybe<number>;
-}
-
 /** Only the scores that came back, as their sites write them. */
 export function toRatings(wire: WireRatings): Ratings {
   const tenth = (score: number) => score.toFixed(1);
@@ -169,10 +160,7 @@ export function toRatings(wire: WireRatings): Ratings {
   return all.flatMap(([site, score, write]) => (score ? [{ site, score: write(score) }] : []));
 }
 
-export interface RatingKeys {
-  tvdb: boolean;
-  mdblist: boolean;
-}
+export type { RatingKeys };
 export const ratingKeys = (session: FinshSession) => call<RatingKeys>(session.ratingsStatusJson());
 export const saveRatingKeys = (session: FinshSession, tvdb: string, mdblist: string) =>
   call(session.configureRatingsJson(tvdb, mdblist));

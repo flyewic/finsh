@@ -13,3 +13,5 @@ workspace = true
 [dependencies]
 anyhow = { workspace = true }
 cargo_metadata = { workspace = true }
+finsh-core = { workspace = true, features = ["ts-export"] }
+ts-rs = { workspace = true }

@@ -10,117 +10,37 @@ import type {
   HomeHub,
   ItemDetail,
   ItemQuery,
-  LibraryView,
   Maybe,
   MediaItem,
   MediaKind,
-  PlayMethod,
   PlaybackPlan,
   PlaybackReport,
   PublicUser,
   SavedAccount,
-  SegmentKind,
   Sort,
   Track,
 } from "../types";
 import type { Source } from "./source";
+import type {
+  AccountProfile,
+  CacheStats,
+  ChapterInfo,
+  HomeHub as WireHub,
+  ItemDetail as WireDetail,
+  LibraryQuery,
+  LibrarySort,
+  MediaItem as WireItem,
+  MediaSegment as WireSegment,
+  PagedResult,
+  PlaybackPlan as WirePlan,
+  PlaybackReport as WireReport,
+  PublicUser as WirePublicUser,
+  QuickConnectState,
+  SortOrder,
+  TrackInfo as WireTrack,
+} from "./wire";
 
-interface WireItem {
-  id: string;
-  title: string;
-  subtitle: Maybe<string>;
-  kind: MediaKind;
-  year: Maybe<number>;
-  runtime_ms: Maybe<number>;
-  resume_ms: number;
-  played: boolean;
-  is_favorite: boolean;
-  unplayed_count: Maybe<number>;
-  series_id: Maybe<string>;
-  overview: Maybe<string>;
-  season_number: Maybe<number>;
-  episode_number: Maybe<number>;
-  primary_image_tag: Maybe<string>;
-  backdrop_image_tag: Maybe<string>;
-}
-
-interface WireTrack {
-  index: number;
-  title: string;
-  language: Maybe<string>;
-  codec: string;
-  is_default: boolean;
-}
-
-export interface WirePublicUser {
-  id: string;
-  name: string;
-  primary_image_tag: Maybe<string>;
-  has_password: boolean;
-}
-
-/** A `finsh_core::SessionSummary` too, which has no avatar. */
-export interface WireAccount {
-  server: { id: string; base_url: string };
-  user_id: string;
-  username: string;
-  avatar_tag?: Maybe<string>;
-}
-
-interface WireChapter {
-  name: string;
-  start_ms: number;
-}
-
-interface WireDetail {
-  item: WireItem;
-  overview: Maybe<string>;
-  tagline: Maybe<string>;
-  official_rating: Maybe<string>;
-  community_rating: Maybe<number>;
-  critic_rating: Maybe<number>;
-  genres: string[];
-  studios: string[];
-  people: { id: string; name: string; role: Maybe<string>; kind: string; primary_image_tag: Maybe<string> }[];
-  audio_tracks: WireTrack[];
-  subtitle_tracks: WireTrack[];
-  provider_ids: Record<string, string>;
-  chapters: WireChapter[];
-  trickplay?: Maybe<{
-    media_source_id: string;
-    width: number;
-    height: number;
-    tile_width: number;
-    tile_height: number;
-    thumbnail_count: number;
-    interval_ms: number;
-  }>;
-}
-
-interface WireHub {
-  libraries: LibraryView[];
-  continue_watching: WireItem[];
-  next_up: WireItem[];
-  latest_by_library: { library: LibraryView; items: WireItem[] }[];
-}
-
-interface WirePlan {
-  item_id: string;
-  play_session_id: string;
-  media_source_id: string;
-  play_method: PlayMethod;
-  stream_url: string;
-  duration_ms: number;
-  audio_tracks: WireTrack[];
-  subtitle_tracks: WireTrack[];
-  chapters: WireChapter[];
-}
-
-export interface QuickConnectState {
-  secret: string;
-  code: string;
-  authenticated: boolean;
-}
+export type { AccountProfile as WireAccount, QuickConnectState, WirePublicUser };
 
 export type BridgeErrorCode =
   | "unauthorized"
@@ -351,7 +271,7 @@ const toTrack = (wire: WireTrack): Track => ({
   isDefault: wire.is_default,
 });
 
-const toChapter = (wire: WireChapter): Chapter => ({ name: wire.name, startMs: wire.start_ms });
+const toChapter = (wire: ChapterInfo): Chapter => ({ name: wire.name, startMs: wire.start_ms });
 
 export const toDetail = (wire: WireDetail, images: ImageUrls): ItemDetail => {
   const base = toItem(wire.item, images);
@@ -447,7 +367,7 @@ export const toPublicUser = (wire: WirePublicUser, server: string): PublicUser =
   hasPassword: wire.has_password,
 });
 
-export const toAccount = (wire: WireAccount): SavedAccount => ({
+export const toAccount = (wire: AccountProfile): SavedAccount => ({
   id: `${wire.server.id}:${wire.user_id}`,
   serverId: wire.server.id,
   userId: wire.user_id,
@@ -457,8 +377,8 @@ export const toAccount = (wire: WireAccount): SavedAccount => ({
 });
 
 /** A `finsh_core::PlaybackReport`. Its positions are whole milliseconds. */
-export const reportJson = ({ plan, positionMs, isPaused, audioIndex, subtitleIndex }: PlaybackReport): string =>
-  JSON.stringify({
+export const reportJson = ({ plan, positionMs, isPaused, audioIndex, subtitleIndex }: PlaybackReport): string => {
+  const payload: WireReport = {
     item_id: plan.itemId,
     media_source_id: plan.mediaSourceId,
     play_session_id: plan.playSessionId,
@@ -467,9 +387,11 @@ export const reportJson = ({ plan, positionMs, isPaused, audioIndex, subtitleInd
     is_paused: isPaused,
     audio_stream_index: audioIndex,
     subtitle_stream_index: subtitleIndex,
-  });
+  };
+  return JSON.stringify(payload);
+};
 
-const SORTS: Record<Sort, [by: string, order: "ascending" | "descending"]> = {
+const SORTS: Record<Sort, [by: LibrarySort, order: SortOrder]> = {
   added: ["date_created", "descending"],
   title: ["name", "ascending"],
   year: ["premiere_date", "descending"],
@@ -525,7 +447,7 @@ export function liveSource(session: FinshSession): Source {
     sort,
     start,
     limit,
-  }: ItemQuery) => {
+  }: ItemQuery): LibraryQuery => {
     const [by, order] = SORTS[sort];
     return {
       parent_id: parentId || null,
@@ -550,14 +472,14 @@ export function liveSource(session: FinshSession): Source {
       return result.ok && result.value ? toHub(result.value) : null;
     },
     async items(q) {
-      const page = await call<{ items: WireItem[]; total_count: number }>(
+      const page = await call<PagedResult<WireItem>>(
         session.queryItemsQueryJson(JSON.stringify(toWireQuery(q))),
       );
       return { items: page.items.map(item), total: page.total_count };
     },
     async cachedItems(q) {
       if (q.start !== 0 || q.search?.trim()) return null;
-      const result = await callResult<{ items: WireItem[]; total_count: number } | null>(
+      const result = await callResult<PagedResult<WireItem> | null>(
         session.loadCachedItemsQueryJson(JSON.stringify(toWireQuery(q))),
       );
       return result.ok && result.value ? { items: result.value.items.map(item), total: result.value.total_count } : null;
@@ -580,12 +502,7 @@ export function liveSource(session: FinshSession): Source {
     cachedSearch: async (query, limit = 20) =>
       (await call<WireItem[]>(session.searchCachedItemsJson(query, limit))).map(item),
     cacheStats: async () => {
-      const stats = await call<{
-        item_count: number;
-        detail_count: number;
-        image_count: number;
-        image_bytes: number;
-      }>(session.cacheStatsJson());
+      const stats = await call<CacheStats>(session.cacheStatsJson());
       return {
         itemCount: stats.item_count,
         detailCount: stats.detail_count,
@@ -611,9 +528,11 @@ export function liveSource(session: FinshSession): Source {
     similar: async (id) => (await call<WireItem[]>(session.getSimilarItemsJson(id, SIMILAR_LIMIT))).map(item),
     personItems: async (id) => (await call<WireItem[]>(session.getPersonItemsJson(id, PERSON_LIMIT))).map(item),
     segments: async (id) =>
-      (
-        await call<{ kind: SegmentKind; start_ms: number; end_ms: number }[]>(session.getMediaSegmentsJson(id))
-      ).map(({ kind, start_ms, end_ms }) => ({ kind, startMs: start_ms, endMs: end_ms })),
+      (await call<WireSegment[]>(session.getMediaSegmentsJson(id))).map(({ kind, start_ms, end_ms }) => ({
+        kind,
+        startMs: start_ms,
+        endMs: end_ms,
+      })),
     plan: async (id, startMs, audioIndex = SERVER_DEFAULT, burnIn, maxBitrateBps) =>
       toPlan(
         await call<WirePlan>(

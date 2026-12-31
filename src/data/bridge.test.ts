@@ -136,7 +136,7 @@ test("database links follow the kind and skip what can't be linked", () => {
 });
 
 test("accounts are told apart by server and user", () => {
-  const wire = { server: { id: "s", base_url: "https://a.example/" }, user_id: "u", username: "Ada", avatar_tag: "t" };
+  const wire = { server: { id: "s", name: "Home", base_url: "https://a.example/" }, user_id: "u", username: "Ada", avatar_tag: "t" };
   const account = toAccount(wire);
   expect(account.id).toBe("s:u");
   expect(account.avatarUrl).toBe("https://a.example/Users/u/Images/Primary?tag=t&maxWidth=320");
