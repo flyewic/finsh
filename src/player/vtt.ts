@@ -40,7 +40,7 @@ const plain = (text: string) =>
 const prefixMaxCache = new WeakMap<Cue[], number[]>();
 
 function computePrefixMax(cues: Cue[]): number[] {
-  const maxEnd: number[] = new Array(cues.length);
+  const maxEnd: number[] = Array.from({ length: cues.length });
   let best = -Infinity;
   for (let i = 0; i < cues.length; i++) {
     const end = cues[i]!.endMs;

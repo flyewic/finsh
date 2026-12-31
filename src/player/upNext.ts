@@ -34,7 +34,7 @@ export async function loadAdjacentEpisodes(
 
   let resolvedDetail: ItemDetail | null | undefined = detail;
   let showId = seriesId ?? detail?.seriesId;
-  if (!showId || resolvedDetail?.seasonNumber == null) {
+  if (!showId || resolvedDetail?.seasonNumber === undefined) {
     if (!resolvedDetail) {
       resolvedDetail = await library.detail(itemId).catch(() => null);
       if (resolvedDetail && resolvedDetail.kind !== "episode") return { prev: null, next: null };
@@ -59,7 +59,7 @@ export async function loadAdjacentEpisodes(
   };
 
   let seasonIdx =
-    resolvedDetail?.seasonNumber != null
+    resolvedDetail?.seasonNumber !== undefined
       ? orderedSeasons.findIndex((s) => s.seasonNumber === resolvedDetail!.seasonNumber)
       : -1;
   let currentEpisodes: MediaItem[] = [];

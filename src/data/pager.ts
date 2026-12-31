@@ -50,6 +50,16 @@ export interface Pager {
   retry: () => void;
 }
 
+type PagerStatus =
+  | { readonly status: "idle" }
+  | { readonly status: "loading" }
+  | { readonly status: "ready" }
+  | { readonly status: "failed"; readonly error: unknown };
+
+const IDLE: PagerStatus = { status: "idle" };
+const LOADING: PagerStatus = { status: "loading" };
+const READY: PagerStatus = { status: "ready" };
+
 /**
  * Pages of a library or a search, loaded as the user scrolls. A new query keeps
  * the old items until its first page arrives. Answers to an older query are dropped.
@@ -58,8 +68,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
   const items = signal<MediaItem[]>([]);
   const listSource = signal<PagerListSource>(new PagerListSource([]));
   const total = signal(0);
-  const state = signal<"idle" | "loading" | "ready">("idle");
-  const error = signal<unknown>(undefined);
+  const status = signal<PagerStatus>(IDLE);
   let next = 0;
   let run = 0;
   const seen = new Set<string>();
@@ -81,10 +90,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
   async function load(current: PagerQuery, start: number, limit = pageSize) {
     const id = ++run;
     const lib = source();
-    batch(() => {
-      state.set("loading");
-      error.set(undefined);
-    });
+    status.set(LOADING);
 
     // Stale-while-revalidate: hydrate first page of a library/genre/favorites browse from SQLite.
     let liveDone = false;
@@ -127,15 +133,14 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
         if (kept.length) appendItems(kept, added);
         else replaceItems(added);
         total.set(page.items.length ? page.total : next);
-        state.set("ready");
+        status.set(READY);
       });
     } catch (cause) {
       if (id !== run) return;
       batch(() => {
         // Items of another query would contradict the filters on screen.
         if (!start) replaceItems([]);
-        error.set(cause);
-        state.set("ready");
+        status.set({ status: "failed", error: cause });
       });
     }
   }
@@ -155,8 +160,7 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
       batch(() => {
         replaceItems([]);
         total.set(0);
-        error.set(undefined);
-        state.set("idle");
+        status.set(IDLE);
       });
     });
   });
@@ -165,17 +169,20 @@ export function createPager(query: () => PagerQuery | null, pageSize = PAGE_SIZE
     items: () => items(),
     listSource: () => listSource(),
     total: () => total(),
-    loading: () => state() === "loading",
+    loading: () => status().status === "loading",
     /** The first page of the first query is still on its way. */
-    starting: () => state() === "loading" && items().length === 0,
-    error: () => error(),
+    starting: () => status().status === "loading" && items().length === 0,
+    error: () => {
+      const current = status();
+      return current.status === "failed" ? current.error : undefined;
+    },
     loadMore() {
       const current = query();
-      if (current && state() === "ready" && !error() && next < total()) void load(current, next);
+      if (current && status().status === "ready" && next < total()) void load(current, next);
     },
     retry() {
       const current = query();
-      if (current && state() !== "loading") void load(current, items().length ? next : 0);
+      if (current && status().status !== "loading") void load(current, items().length ? next : 0);
     },
   };
 }
