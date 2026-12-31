@@ -7,6 +7,7 @@ import type {
   AdminDevice as WireAdminDevice,
   AdminLogFile as WireLogFile,
   AdminUser as WireAdminUser,
+  AdminUserPolicyUpdate,
 } from "./wire";
 
 export interface AdminPluginPage {
@@ -218,12 +219,8 @@ export function adminApi(session: FinshSession) {
       await call(session.adminDeleteUserJson(userId));
     },
     updateUserPolicy: async (userId: string, isAdmin: boolean, isDisabled: boolean): Promise<void> => {
-      await call(
-        session.adminUpdateUserPolicyJson(
-          userId,
-          JSON.stringify({ is_admin: isAdmin, is_disabled: isDisabled }),
-        ),
-      );
+      const policy: AdminUserPolicyUpdate = { is_admin: isAdmin, is_disabled: isDisabled };
+      await call(session.adminUpdateUserPolicyJson(userId, JSON.stringify(policy)));
     },
     resetUserPassword: async (userId: string, newPassword: string): Promise<void> => {
       await call(session.adminResetUserPasswordJson(userId, newPassword));
